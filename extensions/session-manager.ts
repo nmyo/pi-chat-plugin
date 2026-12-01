@@ -79,7 +79,21 @@ async function createSchedule(kind: "once" | "daily", when: string, text: string
     await writeFile(`${unitDir}/${name}.timer`, timer, {mode: 0o644});
     await execFileAsync("/usr/bin/systemctl", ["daemon-reload"]);
     await execFileAsync("/usr/bin/systemctl", kind === "once" ? ["start", `${name}.timer`] : ["enable", "--now", `${name}.timer`]);
-    return {ok: true, message: `已创建定时任务 ${name}（平台 ${platform}）。`};
+    // Report the real fire time from systemd. One-off timers expose only a
+    // monotonic deadline, so their next elapse is computed from the current time.
+    let fireAt = "";
+    const format = (epochMs: number) => new Date(epochMs).toLocaleString("zh-CN", {hour12: false, timeZone: "Asia/Shanghai"});
+    try {
+      if (kind === "once") {
+        fireAt = format(Date.now() + (parseDelay(when) ?? 0));
+      } else {
+        const {stdout} = await execFileAsync("/usr/bin/systemctl", ["list-timers", `${name}.timer`, "--no-pager", "--output=json"]);
+        const entry = (JSON.parse(stdout || "[]") as {next?: string}[])[0];
+        const parsed = entry?.next ? Date.parse(entry.next) : NaN;
+        if (Number.isFinite(parsed)) fireAt = format(parsed + new Date().getTimezoneOffset() * 60_000);
+      }
+    } catch { /* the timer exists; the time is only a hint */ }
+    return {ok: true, message: `已创建定时任务 ${name}（平台 ${platform}）${fireAt ? "，触发时间 " + fireAt : ""}。`};
   } catch {
     return {ok: false, message: "创建定时任务失败。"};
   }

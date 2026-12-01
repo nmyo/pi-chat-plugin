@@ -18,9 +18,10 @@ const platformName = platform === 'telegram' ? 'Telegram' : 'QQ';
 // Each bridge is its own channel: replies and scheduled notifications belong to
 // the platform the message came from, never the other bridge.
 const replyTo = `当前消息来自 ${platformName}，所有回复与定时通知都必须发回 ${platformName}，不要使用另一个平台的接口或凭据。\n`;
-const scheduleRule = '定时任务只能通过 /home/pi/pi-schedule.sh 创建（例如：/home/pi/pi-schedule.sh once 5m "提醒内容" 或 /home/pi/pi-schedule.sh daily 09:30 "内容"），不要自己起 sleep 进程或修改其他平台脚本。\n';
+const scheduleRule = '定时任务只能通过 /schedule 命令创建（/schedule once 5m 内容 或 /schedule daily 09:30 内容），不要自己启动 sleep 进程、写 cron，也不要修改其他平台的脚本。\n';
+const timeRule = '禁止推测当前时间或日期；需要时间时必须先执行 date 命令查询，并原样使用查询结果。\n';
 const platformInstruction = '回复用纯文本，不用 Markdown，列举用编号。回答简短，先给结论，不复述已知信息。';
-args.push('--append-system-prompt', SECRET_INSTRUCTION + replyTo + scheduleRule + platformInstruction);
+args.push('--append-system-prompt', SECRET_INSTRUCTION + replyTo + scheduleRule + timeRule + platformInstruction);
 args.push('--no-extensions','-e',path.join(__dirname,'extensions/session-manager.ts'),'-e',path.join(__dirname,'extensions/approval-gate.ts'),'--no-mcp','--no-skills','--no-prompt-templates','--no-context-files','--agent-dir',common.agent_dir,'--session-dir',session,'--continue','--provider',common.provider,'--model',common.model);
 if (process.argv[2] === '--describe') {
   console.log(JSON.stringify({executable:common.node,args,cwd:common.work_dir,model_switch:{request:process.env.PI_MODEL_SWITCH_REQUEST || null,platform,endpoints:{...modelEndpoints,...configuredEndpoints},provider:common.provider,model:common.model}}));
