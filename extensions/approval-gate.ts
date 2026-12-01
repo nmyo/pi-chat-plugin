@@ -11,7 +11,6 @@ const SECRET_PATHS = [
   '/opt/pi-telegram/runtime',
   '.env',
 ];
-const SECRET_ENV = /^(.*_API_KEY|.*_TOKEN|.*_SECRET|.*_PASSWORD|.*_CREDENTIALS|ANTHROPIC_\w*|OPENAI_\w*|DEEPSEEK_\w*|PI_PROVIDER|PI_MODEL|PI_MODEL_SWITCH_REQUEST)$/i;
 const SECRET_NAME = /(api[-_]?key|apikey|secret|token|passw|credential|auth\.json|models\.json|\.env)/i;
 
 // Application-level protection only: this stops accidental disclosure through
@@ -25,10 +24,13 @@ function credentialRisk(toolName: string, input: Record<string, unknown>): strin
     return undefined;
   }
   if (toolName === 'bash') {
+    // Any command mentioning credential names is refused outright instead of
+    // being offered for approval: approval must not be a path to leaking keys.
     const command = typeof input.command === 'string' ? input.command : '';
-    if (/\benv\b/gi.test(command) && SECRET_ENV.test(command)) return '命令可能输出环境变量中的 API 密钥，已拒绝。';
-    if (SECRET_PATHS.some((p) => command.includes(p)) || SECRET_NAME.test(command)) return '命令涉及凭据或认证配置文件，可能暴露 API 密钥，已拒绝。';
-    if (/(printenv|set|export|cat\s+\/proc\/\d+\/environ|\/proc\/self\/environ)/i.test(command)) return '命令可能输出环境变量中的 API 密钥，已拒绝。';
+    if (SECRET_NAME.test(command) || SECRET_PATHS.some((p) => command.includes(p)) || /\$(\{)?\w*(KEY|TOKEN|SECRET|PASSW)/i.test(command) ||
+        /(printenv|\benv\b|set\b|export\b|\/proc\/\w*\/environ|\/proc\/self\/environ)/i.test(command)) {
+      return '命令涉及凭据，已拒绝。';
+    }
     return undefined;
   }
   if (['grep', 'glob', 'find'].includes(toolName) && texts.some((t) => SECRET_NAME.test(t) || SECRET_PATHS.some((p) => t.includes(p)))) {

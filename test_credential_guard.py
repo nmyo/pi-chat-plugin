@@ -23,6 +23,12 @@ class CredentialGuardTests(unittest.TestCase):
         for marker in ['/etc/pi-telegram', 'auth.json', 'models.json', '.env', 'apikey', 'environ', 'printenv', 'models-store.json']:
             self.assertTrue(marker.lower() in self.source.lower(), marker)
 
+    def test_credential_commands_are_refused_without_approval(self):
+        block = self.source[self.source.find('toolName === \'bash\''):]
+        for pattern in ['SECRET_NAME.test(command)', r'\$(\{)?\w*', 'printenv']:
+            self.assertIn(pattern, block, pattern)
+        self.assertIn("return '命令涉及凭据，已拒绝。';", block)
+
     def test_guard_is_fail_closed(self):
         self.assertIn('block: true', self.source)
         self.assertLess(self.source.find('credentialRisk'), self.source.find('} catch'))
