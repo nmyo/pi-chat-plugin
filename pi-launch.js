@@ -20,7 +20,7 @@ args.push('--no-extensions','-e',path.join(__dirname,'extensions/session-manager
 if (process.argv[2] === '--describe') {
   console.log(JSON.stringify({executable:common.node,args,cwd:common.work_dir,model_switch:{request:process.env.PI_MODEL_SWITCH_REQUEST || null,endpoints:{...modelEndpoints,...configuredEndpoints},provider:common.provider,model:common.model}}));
 } else {
-  const child = spawn(common.node,args,{cwd:common.work_dir,env:{...process.env,PI_APPROVAL_HOST_READY:'1',PI_MODEL_SWITCH_REQUEST:process.env.PI_MODEL_SWITCH_REQUEST || '',PI_MODEL_ENDPOINTS:JSON.stringify({...modelEndpoints,...configuredEndpoints})},stdio:'inherit'});
+  const child = spawn(common.node,args,{cwd:common.work_dir,env:{...process.env,PI_APPROVAL_HOST_READY:'1',PI_MODEL_SWITCH_REQUEST:process.env.PI_MODEL_SWITCH_REQUEST || '',PI_MODEL_ENDPOINTS:JSON.stringify({...modelEndpoints,...configuredEndpoints}),PI_DEFAULT_PROVIDER:common.provider,PI_DEFAULT_MODEL:common.model},stdio:'inherit'});
   child.on('error',()=>{console.error('Pi process failed to start');process.exitCode=1;});
   child.on('exit',(code,signal)=>{ if(signal) process.kill(process.pid,signal); else process.exitCode=code ?? 1; });
   for (const signal of ['SIGTERM','SIGINT','SIGHUP']) process.on(signal,()=>child.kill(signal));

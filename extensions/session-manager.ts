@@ -35,6 +35,19 @@ export default function (pi: ExtensionAPI) {
   // One-shot model switch requested by the platform adapter. The file holds no
   // credentials and is bound to this process by PI_MODEL_SWITCH_REQUEST.
   pi.on("session_start", async (_event, ctx) => {
+    // A resumed session may record a model whose provider is unreachable. Reporting
+    // that model while another provider answers is misleading, so fall back to the
+    // bridge default instead of keeping an unusable selection.
+    const active = ctx.model;
+    if (active && !(await probeProvider(ctx, active.provider))) {
+      const defaultProvider = process.env.PI_DEFAULT_PROVIDER || '';
+      const defaultModel = process.env.PI_DEFAULT_MODEL || '';
+      const fallback = defaultProvider && defaultModel ? ctx.modelRegistry.find(defaultProvider, defaultModel) : undefined;
+      if (fallback && fallback.id !== active.id) {
+        await pi.setModel(fallback);
+        ctx.ui.notify(`原模型 ${active.provider}/${active.id} 不可用，已切回 ${defaultProvider}/${defaultModel}。`, "warning");
+      }
+    }
     const path = process.env.PI_MODEL_SWITCH_REQUEST;
     if (!path) return;
     let request: { token?: string; provider?: string; model?: string; label?: string; expires?: number };
@@ -57,7 +70,9 @@ export default function (pi: ExtensionAPI) {
       if (!requested) {
         const lines = models.slice(0, 20).map((m, i) => `${i + 1}. ${label(m)}`);
         if (models.length > 20) lines.push(`…共 ${models.length} 个模型，仅列出前 20 个。`);
-        return notify(`当前模型：${ctx.model ? label(ctx.model) : "未知"}\n可用模型：\n${lines.join("\n")}\n发送 /aimodel <编号> 切换；未配置认证的模型会被拒绝。`);
+        const activeReachable = ctx.model ? await probeProvider(ctx, ctx.model.provider) : true;
+        const state = ctx.model ? label(ctx.model) + (activeReachable ? "" : "（服务不可达）") : "未知";
+        return notify(`当前模型：${state}\n可用模型：\n${lines.join("\n")}\n发送 /aimodel <编号> 切换；服务不可达或未配置认证的模型会被拒绝。`);
       }
       if (!/^[1-9]\d{0,2}$/.test(requested)) return notify("参数无效，发送 /aimodel 查看可用模型。");
       const selected = models[Number(requested) - 1];

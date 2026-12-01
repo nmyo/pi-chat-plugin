@@ -71,7 +71,7 @@ class Pi {
     const args=[path.join(__dirname,'pi-launch.js'),'qq'];
     // Pi reads its own provider credentials from the shared agent directory;
     // the bridge never reads, copies or echoes them.
-    this.proc=spawn('/opt/pi-telegram/node/node',args,{cwd:__dirname,env:{HOME:'/root',PATH:'/opt/pi-telegram/node:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',LANG:'C.UTF-8',PI_APPROVAL_HOST_READY:'1',PI_MODEL_SWITCH_REQUEST:process.env.PI_MODEL_SWITCH_REQUEST || '',PI_MODEL_ENDPOINTS:process.env.PI_MODEL_ENDPOINTS || ''},stdio:['pipe','pipe','ignore']});
+    this.proc=spawn('/opt/pi-telegram/node/node',args,{cwd:__dirname,env:{HOME:'/root',PATH:'/opt/pi-telegram/node:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',LANG:'C.UTF-8',PI_APPROVAL_HOST_READY:'1',PI_MODEL_SWITCH_REQUEST:process.env.PI_MODEL_SWITCH_REQUEST || '',PI_MODEL_ENDPOINTS:process.env.PI_MODEL_ENDPOINTS || '',PI_DEFAULT_PROVIDER:process.env.PI_DEFAULT_PROVIDER || '',PI_DEFAULT_MODEL:process.env.PI_DEFAULT_MODEL || ''},stdio:['pipe','pipe','ignore']});
     const proc=this.proc;
     readline.createInterface({input:proc.stdout,crlfDelay:Infinity}).on('line',line=>{
       let e; try { e=JSON.parse(line); } catch { return; }

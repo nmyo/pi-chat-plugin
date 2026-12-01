@@ -61,7 +61,7 @@ class Pi:
     def __init__(self):
         self.process = None
     def start(self):
-        env = {'HOME': '/root', 'PATH': '/opt/pi-telegram/node:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C.UTF-8', 'PI_APPROVAL_HOST_READY': '1', 'PI_MODEL_SWITCH_REQUEST': os.environ.get('PI_MODEL_SWITCH_REQUEST', ''), 'PI_MODEL_ENDPOINTS': os.environ.get('PI_MODEL_ENDPOINTS', '')}
+        env = {'HOME': '/root', 'PATH': '/opt/pi-telegram/node:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C.UTF-8', 'PI_APPROVAL_HOST_READY': '1', 'PI_MODEL_SWITCH_REQUEST': os.environ.get('PI_MODEL_SWITCH_REQUEST', ''), 'PI_MODEL_ENDPOINTS': os.environ.get('PI_MODEL_ENDPOINTS', ''), 'PI_DEFAULT_PROVIDER': os.environ.get('PI_DEFAULT_PROVIDER', ''), 'PI_DEFAULT_MODEL': os.environ.get('PI_DEFAULT_MODEL', '')}
         root = Path(__file__).resolve().parent
         args = ['/opt/pi-telegram/node/node', str(root / 'pi-launch.js'), 'telegram']
         self.process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=str(root), env=env, text=True, encoding='utf-8', bufsize=1)

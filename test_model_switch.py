@@ -33,6 +33,13 @@ class ModelSwitchRequestTests(unittest.TestCase):
         self.assertIn("probeProvider(ctx, selected.provider)", source)
         self.assertIn("当前不可用：无法连接服务，未切换", source)
 
+    def test_unusable_model_is_replaced_on_session_start(self):
+        source = open("extensions/session-manager.ts", encoding="utf-8").read()
+        self.assertIn("已切回", source)
+        self.assertIn("PI_DEFAULT_PROVIDER", source)
+        self.assertIn("PI_DEFAULT_MODEL", source)
+        self.assertIn("服务不可达", source)
+
 
 if __name__ == "__main__":
     unittest.main()
