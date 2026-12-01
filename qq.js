@@ -222,6 +222,20 @@ async function receiveAttachment(att) {
   return {path: target};
 }
 
+// "1 分钟后提醒我" is a scheduling request, not a task: route it to the bridge's
+// own /schedule command so it works even when the model does not call it.
+function scheduleFromText(text) {
+  const m = /^\s*(?:(?:请)?(?:帮我|给我)?(?:在)?\s*)?(\d+)\s*(秒|s|分钟?|m|小时|h)\s*(?:后|之后)?\s*(?:提醒我|提醒一下我?|通知我|告诉我)\s*[，,]?\s*(.*)$/i.exec(text);
+  if (!m) return null;
+  const amount = Number(m[1]);
+  const unit = m[2].toLowerCase();
+  const delays = unit === '秒' || unit === 's' ? amount + 's'
+    : (unit === '小时' || unit === 'h') ? amount + 'h'
+    : amount + 'm';
+  const message = (m[3] || '').trim() || '时间到了';
+  return '/schedule once ' + delays + ' ' + message;
+}
+
 async function handle(d) {
   if (!d || d.author?.user_openid !== owner || !d.id) return;
   const text=(d.content||'').trim();
@@ -310,6 +324,14 @@ async function connect() {
             await reply(d, '任务失败，请稍后重试。');
           }
         })().catch(()=>console.error('Media processing failed')).finally(()=>{ taskBusy = false; });
+      } else if (scheduleFromText(text)) {
+        // A short natural-language reminder is answered by the bridge itself, so it
+        // does not depend on the model choosing to call /schedule.
+        const command = scheduleFromText(text);
+        taskBusy = true;
+        handle({...d, content: command})
+          .catch(()=>console.error('Schedule request failed'))
+          .finally(()=>{ taskBusy = false; });
       } else if (isCommand(text) && !KNOWN_COMMANDS.includes(text.split(/\s+/)[0])) {
         // Unknown slash commands are answered locally; they never reach Pi.
         reply(d,'无此命令。').catch(()=>console.error('Command reply failed'));

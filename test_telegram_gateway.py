@@ -58,6 +58,12 @@ class TelegramGatewayTests(unittest.TestCase):
         self.assertIn("startswith(APPROVAL_TITLE)", source)
         self.assertNotIn("event.get('title') == '操作审批", source)
 
+    def test_reminder_phrase_maps_to_schedule(self):
+        source = Path('telegram.py').read_text(encoding='utf-8')
+        self.assertIn('def schedule_from_text', source)
+        self.assertIn('SCHEDULE_HINT', source)
+        self.assertIn("return '/schedule once ' + delay", source)
+
     def test_schedule_is_a_known_command(self):
         source = Path('telegram.py').read_text(encoding='utf-8')
         self.assertIn("'/schedule'", source)

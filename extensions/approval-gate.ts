@@ -73,7 +73,9 @@ const DELETE_PATTERNS: RegExp[] = [
   /(^|[\s;&|(])truncate\b/,
   /(^|[\s;&|(])git\s+clean\b/,
   /\bDROP\s+(TABLE|DATABASE)\b/i,
-  />\s*\//,
+  // Overwriting a file outside the workspace risks replacing system files.
+  // Discarding output (2>/dev/null, &>, >/dev/null) is not a deletion.
+  /(^|[^2&])>\s*\/(?!dev\/)/,
 ];
 
 // Bound each string field so a long file body or script still yields a readable

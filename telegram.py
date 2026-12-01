@@ -316,12 +316,30 @@ except Exception as exc:
 offset = None
 # A command is a slash followed by letters and nothing else; "/etc/hosts" or
 # "/var/log 是什么" are paths and messages, not commands.
+def schedule_from_text(text):
+    """Turn a short natural-language reminder into the bridge's /schedule command."""
+    match = SCHEDULE_HINT.match(text)
+    if not match:
+        return None
+    amount = int(match.group(1))
+    unit = match.group(2).lower()
+    if unit in ('秒', 's'):
+        delay = f'{amount}s'
+    elif unit in ('小时', 'h'):
+        delay = f'{amount}h'
+    else:
+        delay = f'{amount}m'
+    message = (match.group(3) or '').strip() or '时间到了'
+    return '/schedule once ' + delay + ' ' + message
+
+
 def is_command(text):
     first = text.split()[0] if text.split() else ''
     return re.fullmatch(r'/[A-Za-z][A-Za-z0-9_-]*', first) is not None
 
 
 APPROVAL_TITLE = '操作审批（具有进程当前权限）'
+SCHEDULE_HINT = re.compile(r'^\s*(?:(?:请)?(?:帮我|给我)?(?:在)?\s*)?(\d+)\s*(秒|s|分钟?|m|小时|h)\s*(?:后|之后)?\s*(?:提醒我|提醒一下我?|通知我|告诉我)\s*[，,]?\s*(.*)$', re.I)
 KNOWN_COMMANDS = {'/start', '/help', '/status', '/restart', '/sessions', '/aimodel', '/schedule'}
 HELP_TEXT = "\n".join([
     "/start 查看连接状态",
@@ -381,6 +399,18 @@ while True:
                 else:
                     busy.acquire()
                     threading.Thread(target=handle_media, args=fetched, daemon=True).start()
+            elif schedule_from_text(text):
+                # Answered by the bridge so it works even if the model does not call
+                # /schedule itself.
+                command = schedule_from_text(text)
+                busy_notice = False
+                with busy_lock:
+                    if busy.acquire(blocking=False):
+                        threading.Thread(target=handle_task, args=(command,), daemon=True).start()
+                    else:
+                        busy_notice = True
+                if busy_notice:
+                    send('已有任务正在运行或等待审批，请处理后重试。')
             elif is_command(text) and text.split()[0] not in KNOWN_COMMANDS:
                 # Only a bare command word is treated as a command; paths such as
                 # /var/log are ordinary messages and reach the model.

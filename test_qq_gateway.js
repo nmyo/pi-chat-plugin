@@ -72,6 +72,8 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   const prompt = replies.find(r=>r.msg_id==='media3');
   assert.ok(prompt && /回复“处理 [0-9a-f]{8}”/.test(prompt.content), 'media asks for confirmation instead of downloading');
   assert.ok(!/"message":"已收到文件/.test(input), 'media is not downloaded before confirmation');
+  send('remind','1分钟后提醒我喝水'); await tick();
+  assert.ok(!replies.some(r=>r.msg_id==='remind' && r.content === '无此命令。'), 'reminder is routed by the bridge');
   send('sched','/schedule once 2m 测试'); await tick();
   assert.ok(!replies.some(r=>r.msg_id==='sched' && r.content === '无此命令。'), '/schedule is a known command');
   send('help','/help'); await tick();
