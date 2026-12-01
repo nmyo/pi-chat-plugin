@@ -7,10 +7,11 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const realRequire = require;
 const replies = [];
+const sockets = [];
 let socket, child;
 class FakeWebSocket {
   static OPEN = 1;
-  constructor() { socket = this; this.handlers = {}; this.readyState = 1; }
+  constructor() { socket = this; this.handlers = {}; this.readyState = 1; sockets.push(this); }
   addEventListener(name, fn) { this.handlers[name] = fn; }
   send() {}
   message(data) { this.handlers.message({data: JSON.stringify(data)}); }
@@ -66,6 +67,11 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   await new Promise(r=>setTimeout(r,50));
   assert.ok(replies.some(r=>r.msg_id==='media2' && r.content.includes('无法获取文件地址')), 'attachment without url is refused: ' + JSON.stringify(replies.filter(r=>r.msg_id==='media2')));
   assert.ok(!/"message":"已收到文件/.test(input), 'refused attachment is not sent to Pi');
+  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'media3',content:'',attachments:[{url:'https://example.invalid/v.mp4',size:2048,content_type:'video',filename:'v.mp4'}],author:{user_openid:'owner'}}});
+  await new Promise(r=>setTimeout(r,80));
+  const prompt = replies.find(r=>r.msg_id==='media3');
+  assert.ok(prompt && /回复“处理 [0-9a-f]{8}”/.test(prompt.content), 'media asks for confirmation instead of downloading');
+  assert.ok(!/"message":"已收到文件/.test(input), 'media is not downloaded before confirmation');
   send('help','/help'); await tick();
   assert.ok(replies.some(r=>r.msg_id==='help' && r.content.includes('/aimodel')), 'help lists commands');
   send('pathlike','/var/log 是什么'); await tick();
@@ -85,4 +91,5 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   assert.ok(errorLogs.length>0, 'failure is reported');
   assert.ok(errorLogs.every(line=>!line.includes('SECRET_MARKER') && !line.includes('SECRET_STACK')), 'error text is not logged');
   console.log('QQ log redaction regression passed');
+  process.exit(0);
 })().catch(e=>{console.error(e); process.exitCode=1; if(child)child.kill();});

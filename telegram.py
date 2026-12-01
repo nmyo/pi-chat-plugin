@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import secrets
 from pathlib import Path
 import pwd
 import shutil
@@ -57,6 +58,26 @@ def system_status():
             f'可用内存：{available / gib:.2f} GiB\n'
             f'Swap 已用：{swap_used / gib:.2f} GiB / {swap_total / gib:.2f} GiB（{swap_percent:.1f}%），剩余 {swap_free / gib:.2f} GiB\n'
             f'根目录硬盘已用：{disk.used / disk_gib:.2f} GiB / {disk.total / disk_gib:.2f} GiB（{disk.used / disk.total * 100:.1f}%），可用 {disk.free / disk_gib:.2f} GiB')
+
+pending_media = {}
+PENDING_TTL_SECONDS = 300
+
+
+def remember_media(kind, value):
+    code = secrets.token_hex(4)
+    pending_media[code] = (time.time(), kind, value)
+    cutoff = time.time() - PENDING_TTL_SECONDS
+    for key in [k for k, v in pending_media.items() if v[0] < cutoff]:
+        pending_media.pop(key, None)
+    return code
+
+
+def take_media(code):
+    entry = pending_media.pop(code, None)
+    if not entry or entry[0] < time.time() - PENDING_TTL_SECONDS:
+        return None
+    return entry[1], entry[2]
+
 
 class Pi:
     def __init__(self):
@@ -152,6 +173,30 @@ def file_id_of(kind, value):
     if kind == 'photo':
         return max(value, key=lambda p: p.get('file_size', 0)).get('file_id')
     return (value or {}).get('file_id')
+
+
+def file_size_of(kind, value):
+    if kind == 'photo':
+        return max((p.get('file_size', 0) for p in value), default=0)
+    return (value or {}).get('file_size', 0) or 0
+
+
+def handle_media(kind, value):
+    try:
+        path, reason = receive_media(kind, value)
+        if not path:
+            send(reason)
+            return
+        images = []
+        if kind == 'photo':
+            try:
+                images.append({'type': 'image', 'data': base64.b64encode(Path(path).read_bytes()).decode(), 'mimeType': 'image/jpeg'})
+            except Exception as exc:
+                logging.warning('Image encode failed (%s)', type(exc).__name__)
+        answer = ask_with_typing('已收到文件：' + path + '\n请根据该文件作答。', images)
+        send(answer)
+    finally:
+        busy.release()
 
 
 def receive_media(kind, value):
@@ -314,25 +359,26 @@ while True:
                 if not kind:
                     send('目前只支持文字、图片和视频消息。')
                     continue
-                if busy.locked():
-                    send('已有任务正在运行或等待审批，请处理后重试。')
+                size = file_size_of(kind, value)
+                if size > MAX_MEDIA_BYTES:
+                    send('文件超过 5G 上限。')
                     continue
-                busy.acquire()
-                path, reason = receive_media(kind, value)
-                if not path:
-                    busy.release()
-                    send(reason)
-                    continue
-                text = '已收到文件：' + path + '\n请根据该文件作答。'
-                images = []
-                if kind == 'photo':
-                    try:
-                        images.append({'type': 'image', 'data': base64.b64encode(Path(path).read_bytes()).decode(), 'mimeType': 'image/jpeg'})
-                    except Exception as exc:
-                        logging.warning('Image encode failed (%s)', type(exc).__name__)
-                send('已收到文件，正在处理。')
-                threading.Thread(target=handle_task, args=(text, images), daemon=True).start()
+                code = remember_media(kind, value)
+                label = '视频' if kind in ('video', 'video_note', 'animation') else ('图片' if kind == 'photo' else '文件')
+                size_text = f'（约 {size / 1048576:.1f} MB）' if size else ''
+                send(f'收到{label}{size_text}。\n回复“处理 {code}”下载并分析，回复“忽略”不保存。')
                 continue
+            elif text == '忽略':
+                send('已忽略，未保存。')
+            elif re.fullmatch(r'处理\s+[0-9a-f]{8}', text):
+                fetched = take_media(text.split()[1])
+                if not fetched:
+                    send('该文件请求不存在或已过期。')
+                elif busy.locked():
+                    send('已有任务正在运行或等待审批，请处理后重试。')
+                else:
+                    busy.acquire()
+                    threading.Thread(target=handle_media, args=fetched, daemon=True).start()
             elif is_command(text) and text.split()[0] not in KNOWN_COMMANDS:
                 # Only a bare command word is treated as a command; paths such as
                 # /var/log are ordinary messages and reach the model.

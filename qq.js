@@ -145,6 +145,27 @@ const httpsClient = require('https');
 const uploadsDir = '/home/pi/uploads/qq';
 const MAX_MEDIA_BYTES = 5 * 1024 ** 3;
 const MIN_FREE_BYTES = 2 * 1024 ** 3;
+// An attachment is only downloaded after the user asks for it.
+const pendingMedia = new Map();
+const MEDIA_TTL_MS = 5 * 60_000;
+
+function rememberMedia(att, msg) {
+  const token = crypto.randomBytes(4).toString('hex');
+  const timer = setTimeout(() => pendingMedia.delete(token), MEDIA_TTL_MS);
+  pendingMedia.set(token, {att, msg, timer});
+  if (pendingMedia.size > 20) {
+    const [oldToken, old] = pendingMedia.entries().next().value;
+    clearTimeout(old.timer); pendingMedia.delete(oldToken);
+  }
+  return token;
+}
+
+function takeMedia(token) {
+  const entry = pendingMedia.get(token);
+  if (!entry) return null;
+  pendingMedia.delete(token); clearTimeout(entry.timer);
+  return entry;
+}
 
 function attachmentOf(d) {
   const list = d && d.attachments;
@@ -196,16 +217,12 @@ async function handle(d) {
   if (!text) {
     const att = attachmentOf(d);
     if (!att) return reply(d,'目前只支持文字、图片和视频消息。');
-    const received = await receiveAttachment(att);
-    if (!received.path) return reply(d, received.reason);
-    await reply(d, '已收到文件，正在处理。');
-    try {
-      const answer = await pi.ask('已收到文件：' + received.path + '\n请根据该文件作答。');
-      await reply(d, answer);
-    } catch {
-      await reply(d, '任务失败，请稍后重试。');
-    }
-    return;
+    const size = Number(att.size || 0);
+    if (size > MAX_MEDIA_BYTES) return reply(d, '文件超过 5G 上限。');
+    if (!att.url) return reply(d, '无法获取文件地址。');
+    const token = rememberMedia(att, d);
+    const label = att.content_type === 'video' ? '视频' : (att.content_type === 'image' ? '图片' : '文件');
+    return reply(d, `收到${label}（约 ${(size / 1048576).toFixed(1)} MB）。\n回复“处理 ${token}”下载并分析，回复“忽略”不保存。`);
   }
   if (text === '/restart') {
     await reply(d, '正在重启 QQ 服务，请稍候。');
@@ -257,6 +274,31 @@ async function connect() {
         // only a short decision notice is sent now and never a fake "no reply".
         reply(d, '已同意，继续执行。').catch(()=>console.error('Approval reply failed'));
         return;
+      } else if (/^处理\s+[0-9a-f]{8}$/.test(text) || text === '忽略') {
+        const entry = text === '忽略' ? null : takeMedia(text.split(/\s+/)[1]);
+        if (text === '忽略') {
+          reply(d, '已忽略，未保存。').catch(()=>console.error('Media reply failed'));
+          return;
+        }
+        if (!entry) {
+          reply(d, '该文件请求不存在或已过期。').catch(()=>console.error('Media reply failed'));
+          return;
+        }
+        if (taskBusy) {
+          reply(d, '已有任务正在运行或等待审批，请处理后重试。').catch(()=>console.error('Busy reply failed'));
+          return;
+        }
+        taskBusy = true;
+        (async () => {
+          const received = await receiveAttachment(entry.att);
+          if (!received.path) return reply(d, received.reason);
+          await reply(d, '已收到文件，正在处理。');
+          try {
+            await reply(d, await pi.ask('已收到文件：' + received.path + '\n请根据该文件作答。'));
+          } catch {
+            await reply(d, '任务失败，请稍后重试。');
+          }
+        })().catch(()=>console.error('Media processing failed')).finally(()=>{ taskBusy = false; });
       } else if (isCommand(text) && !KNOWN_COMMANDS.includes(text.split(/\s+/)[0])) {
         // Unknown slash commands are answered locally; they never reach Pi.
         reply(d,'无此命令。').catch(()=>console.error('Command reply failed'));

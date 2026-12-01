@@ -43,6 +43,16 @@ class TelegramGatewayTests(unittest.TestCase):
         self.assertIn('文件超过 5G 上限。', source)
         self.assertIn('磁盘剩余空间不足，已拒绝接收。', source)
 
+    def test_media_requires_confirmation_before_download(self):
+        source = Path('telegram.py').read_text(encoding='utf-8')
+        self.assertIn('def remember_media', source)
+        self.assertIn('回复“处理 ', source)
+        self.assertIn("elif text == '忽略':", source)
+        self.assertIn('re.fullmatch(r\'处理\\s+[0-9a-f]{8}\', text)', source)
+        # the media branch must not call the downloader directly
+        branch = source[source.index('if not text:'):source.index("elif re.fullmatch(r'处理")]
+        self.assertNotIn('receive_media(', branch)
+
     def test_help_lists_bridge_commands(self):
         source = Path('telegram.py').read_text(encoding='utf-8')
         self.assertIn("'/help'", source)
