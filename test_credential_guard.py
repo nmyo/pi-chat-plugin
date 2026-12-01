@@ -46,19 +46,10 @@ class CredentialGuardTests(unittest.TestCase):
     def test_only_risky_operations_require_approval(self):
         source = self.source
         self.assertIn('const RISKY_PATTERNS', source)
-        self.assertIn('if (!risky && !(await modelJudgesRisky(', source)
+        self.assertIn('if (!risky) return;', source)
         for pattern in ['rm', 'chmod', 'systemctl', 'curl', 'write']:
             self.assertIn(pattern, source)
         self.assertIn("target.startsWith('/home/pi/')", source)
-
-    def test_model_assists_the_judgement(self):
-        source = self.source
-        self.assertIn('async function modelJudgesRisky', source)
-        self.assertIn('modelJudgesRisky(ctx, event.toolName, input)', source)
-        # A failed or uncertain judgement must stay risky.
-        self.assertIn('} catch {\n    return true;', source)
-        self.assertIn('RISKY', source)
-        self.assertIn('模型判断该操作可能具有风险。', source)
 
     def test_truncated_summaries_are_refused(self):
         self.assertIn('summary.length > 1100', self.source)

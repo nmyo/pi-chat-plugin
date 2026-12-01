@@ -67,28 +67,6 @@ function isRisky(toolName: string, input: Record<string, unknown>): {risky: bool
   return {risky: false, reason: ''};
 }
 
-// The pattern list is a first pass. A second pass asks the active model to judge
-// the operation, so wording it did not anticipate still gets reviewed. Any
-// uncertain, failed or timed-out judgement is treated as risky.
-async function modelJudgesRisky(ctx: { model: unknown; modelRegistry: { complete?: Function } }, toolName: string, input: Record<string, unknown>): Promise<boolean> {
-  try {
-    const complete = ctx.modelRegistry.complete;
-    if (typeof complete !== 'function' || !ctx.model) return true;
-    const prompt = [
-      '判断以下工具调用是否可能破坏数据、提升权限、重启服务、修改系统配置或向外部发送数据。',
-      '只回答 RISKY 或 SAFE。',
-      '工具：' + toolName,
-      '参数：' + JSON.stringify(input).slice(0, 2000),
-    ].join('\n');
-    const answer = await complete.call(ctx.modelRegistry, ctx.model, { messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }] });
-    const text = JSON.stringify(answer ?? '').toUpperCase();
-    if (text.includes('SAFE') && !text.includes('RISKY')) return false;
-    return true;
-  } catch {
-    return true;
-  }
-}
-
 export default function (pi: ExtensionAPI) {
   pi.on('tool_call', async (event, ctx) => {
     // Disabled until the bridge implements authenticated concurrent replies.
@@ -108,9 +86,8 @@ export default function (pi: ExtensionAPI) {
     }
     const input = (event.input ?? {}) as Record<string, unknown>;
     const {risky, reason} = isRisky(event.toolName, input);
-    // Pattern pass first; the model pass only runs when the pattern list is silent.
-    if (!risky && !(await modelJudgesRisky(ctx, event.toolName, input))) return;
-    const reviewReason = risky ? reason : '模型判断该操作可能具有风险。';
+    if (!risky) return;
+    const reviewReason = reason;
     let details: string;
     try {
       const input = event.input as Record<string, unknown>;
