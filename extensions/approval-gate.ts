@@ -36,6 +36,37 @@ function credentialRisk(toolName: string, input: Record<string, unknown>): strin
   return undefined;
 }
 
+// Only operations that can destroy data, change privileges, restart services or
+// send data off the host require approval. Everything else runs directly.
+const RISKY_PATTERNS: RegExp[] = [
+  /\brm\b/, /\brmdir\b/, /\bmv\b/, /\bdd\b/, /\bmkfs/, /\bshred\b/, /\btruncate\b/,
+  /\bchmod\b/, /\bchown\b/, /\bchgrp\b/, /\bsudo\b/, /\bsu\b/, /\buseradd\b/, /\buserdel\b/, /\bpasswd\b/,
+  /\bsystemctl\b/, /\bkill(all)?\b/, /\bpkill\b/, /\breboot\b/, /\bshutdown\b/,
+  /\b(curl|wget|nc|ncat|ssh|scp|rsync)\b/, /\bgit\s+(push|reset|clean|checkout|rebase)\b/,
+  /\bdocker\b/, /\bapt(-get)?\b/, /\bpip3?\b.*\binstall\b/, /\bnpm\b.*\binstall\b/,
+  />\s*\/|>>\s*\//, /\btee\b/, /\btruncate\b/, /:>\s*\//,
+];
+
+// Writing outside the workspace can overwrite system files, so it is reviewed
+// unless the target is inside the working tree.
+function writeIsRisky(input: Record<string, unknown>): boolean {
+  const target = typeof input.path === 'string' ? input.path : '';
+  if (!target) return true;
+  return !target.startsWith('/home/pi/');
+}
+
+function isRisky(toolName: string, input: Record<string, unknown>): {risky: boolean; reason: string} {
+  if (toolName === 'bash') {
+    const command = typeof input.command === 'string' ? input.command : '';
+    const hit = RISKY_PATTERNS.find((pattern) => pattern.test(command));
+    return {risky: Boolean(hit), reason: '破坏性、提权、服务或外发操作需要确认。'};
+  }
+  if (toolName === 'write' || toolName === 'edit') {
+    return {risky: writeIsRisky(input), reason: '写入工作目录以外的路径需要确认。'};
+  }
+  return {risky: false, reason: ''};
+}
+
 export default function (pi: ExtensionAPI) {
   pi.on('tool_call', async (event, ctx) => {
     // Disabled until the bridge implements authenticated concurrent replies.
@@ -53,6 +84,8 @@ export default function (pi: ExtensionAPI) {
       if (typeof input.command === 'string' && AUTO_COMMANDS.includes(input.command.trim()) &&
           Object.keys(input).every(key => key === 'command' || key === 'timeout')) return;
     }
+    const {risky, reason} = isRisky(event.toolName, (event.input ?? {}) as Record<string, unknown>);
+    if (!risky) return;
     let details: string;
     try {
       const input = event.input as Record<string, unknown>;
@@ -66,10 +99,10 @@ export default function (pi: ExtensionAPI) {
       return { block: true, reason: '无法生成审批摘要，已拒绝。' };
     }
     if (!ctx.hasUI) {
-      return { block: true, reason: '审批不可用，已拒绝。' };
+      return { block: true, reason: '该操作需要确认，但确认通道不可用，已拒绝。' };
     }
     try {
-      const approved = await ctx.ui.confirm('操作审批（具有进程当前权限）', details, { timeout: 300000 });
+      const approved = await ctx.ui.confirm('操作审批（具有进程当前权限）\n' + reason, details, { timeout: 300000 });
       if (approved !== true) return { block: true, reason: '用户拒绝或审批超时。' };
     } catch {
       return { block: true, reason: '审批失败，已拒绝。' };

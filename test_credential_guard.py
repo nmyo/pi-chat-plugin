@@ -43,6 +43,14 @@ class CredentialGuardTests(unittest.TestCase):
         for probe in ['/root/.pi/agent 是什么结构', '/etc/hosts', 'models.md']:
             self.assertNotRegex(probe, compiled, probe)
 
+    def test_only_risky_operations_require_approval(self):
+        source = self.source
+        self.assertIn('const RISKY_PATTERNS', source)
+        self.assertIn('if (!risky) return;', source)
+        for pattern in ['rm', 'chmod', 'systemctl', 'curl', 'write']:
+            self.assertIn(pattern, source)
+        self.assertIn("target.startsWith('/home/pi/')", source)
+
     def test_truncated_summaries_are_refused(self):
         self.assertIn('summary.length > 1100', self.source)
         self.assertIn('无法完整展示', self.source)
