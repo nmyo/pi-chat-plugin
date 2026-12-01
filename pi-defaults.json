@@ -1,0 +1,8 @@
+{
+  "node": "/opt/pi-telegram/node/node",
+  "cli": "/opt/pi-telegram/runtime/node_modules/@earendil-works/pi-coding-agent/dist/cli.js",
+  "work_dir": "/home/pi",
+  "agent_dir": "/var/lib/pi-telegram/agent",
+  "provider": "deepseek",
+  "model": "deepseek-flash"
+}

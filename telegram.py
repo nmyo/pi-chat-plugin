@@ -2,6 +2,7 @@
 import json
 import logging
 import os
+from pathlib import Path
 import pwd
 import shutil
 import subprocess
@@ -59,9 +60,10 @@ class Pi:
     def __init__(self):
         self.process = None
     def start(self):
-        env = {'HOME': '/root', 'PATH': '/opt/pi-telegram/node:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C.UTF-8', 'PI_APPROVAL_HOST_READY': '1'}
-        args = ['/opt/pi-telegram/node/node', '/opt/pi-telegram/runtime/node_modules/@earendil-works/pi-coding-agent/dist/cli.js', '--mode', 'rpc', '--append-system-prompt', '此会话通过 Telegram 纯文本发送。回复使用纯文本，不要使用 Markdown 格式标记（包括标题、粗体、反引号和代码围栏）；需要列举时使用普通编号。代码和必要的原始内容保留其本身的字符。', '--no-extensions', '-e', '/opt/pi-telegram/plugin/extensions/session-manager.ts', '-e', '/opt/pi-telegram/plugin/extensions/approval-gate.ts', '--no-mcp', '--no-skills', '--no-prompt-templates', '--no-context-files', '--agent-dir', '/var/lib/pi-telegram/agent', '--session-dir', CONFIG['session_dir'], '--continue', '--provider', 'api', '--model', 'gpt-6.1-terra']
-        self.process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd='/home/pi', env=env, text=True, encoding='utf-8', bufsize=1)
+        env = {'HOME': '/root', 'PATH': '/opt/pi-telegram/node:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C.UTF-8', 'PI_APPROVAL_HOST_READY': '1', 'PI_MODEL_SWITCH_REQUEST': os.environ.get('PI_MODEL_SWITCH_REQUEST', '')}
+        root = Path(__file__).resolve().parent
+        args = ['/opt/pi-telegram/node/node', str(root / 'pi-launch.js'), 'telegram']
+        self.process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=str(root), env=env, text=True, encoding='utf-8', bufsize=1)
     def ask(self, message):
         if self.process is None or self.process.poll() is not None:
             self.start()

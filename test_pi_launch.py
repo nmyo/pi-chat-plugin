@@ -1,0 +1,19 @@
+import json
+import os
+import subprocess
+import unittest
+
+class LaunchContractTests(unittest.TestCase):
+    def test_launch_uses_common_pi_settings_and_platform_session(self):
+        env = dict(os.environ, PI_BRIDGE_CONFIG=json.dumps({'common':{'node':'/test/node','cli':'/test/cli','work_dir':'/test/work','agent_dir':'/test/agent','provider':'test-provider','model':'test-model'},'telegram':{'session_dir':'/test/tg'},'qq':{'session_dir':'/test/qq'}}))
+        for platform, session in [('telegram','/test/tg'),('qq','/test/qq')]:
+            result = subprocess.run(['/opt/pi-telegram/node/node','pi-launch.js','--describe',platform], env=env, capture_output=True, text=True, check=True)
+            spec = json.loads(result.stdout)
+            self.assertEqual(spec['executable'],'/test/node')
+            self.assertEqual(spec['cwd'],'/test/work')
+            self.assertEqual(spec['args'][0],'/test/cli')
+            for name,value in [('--session-dir',session),('--agent-dir','/test/agent'),('--provider','test-provider'),('--model','test-model')]:
+                self.assertEqual(spec['args'][spec['args'].index(name)+1], value)
+            self.assertTrue(any(arg.endswith('/extensions/approval-gate.ts') for arg in spec['args']))
+
+if __name__ == '__main__': unittest.main()

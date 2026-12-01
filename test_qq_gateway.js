@@ -26,7 +26,7 @@ function spawn() {
   child.kill = () => { child.exitCode = 0; child.emit('exit'); };
   return child;
 }
-const context = {require(name) { if(name==='fs') return fakeFs; if(name==='child_process') return {spawn,execFile(){}}; return realRequire(name); }, console, WebSocket:FakeWebSocket, AbortSignal, setTimeout, clearTimeout, setInterval, clearInterval, process, fetch:async (url, opts={}) => {
+const context = {__dirname, require(name) { if(name==='fs') return fakeFs; if(name==='child_process') return {spawn,execFile(){}}; return realRequire(name); }, console, WebSocket:FakeWebSocket, AbortSignal, setTimeout, clearTimeout, setInterval, clearInterval, process, fetch:async (url, opts={}) => {
   if (url.includes('getAppAccessToken')) return {ok:true,json:async()=>({access_token:'fake',expires_in:3600})};
   if (url.endsWith('/gateway')) return {ok:true,json:async()=>({url:'wss://fake'})};
   replies.push(JSON.parse(opts.body)); return {ok:true,json:async()=>({})};
@@ -47,4 +47,15 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   child.stdout.write(JSON.stringify({type:'agent_settled'})+'\n'); await tick();
   send('third','third task'); await tick(); assert.match(input,/third task/, 'new task accepted after completion');
   child.kill(); console.log('QQ gateway busy/approval regression passed');
+  const errorLogs=[]; const originalError=console.error; console.error=(...args)=>errorLogs.push(args.map(String).join(' '));
+  context.process={...process, exit(){}};
+  const originalFetch=context.fetch;
+  context.fetch=async()=>{ const error=new Error('SECRET_MARKER'); error.stack='SECRET_STACK'; throw error; };
+  socket.handlers.close({code:1006});
+  await new Promise(r=>setTimeout(r,20));
+  context.fetch=originalFetch;
+  console.error=originalError;
+  assert.ok(errorLogs.length>0, 'failure is reported');
+  assert.ok(errorLogs.every(line=>!line.includes('SECRET_MARKER') && !line.includes('SECRET_STACK')), 'error text is not logged');
+  console.log('QQ log redaction regression passed');
 })().catch(e=>{console.error(e); process.exitCode=1; if(child)child.kill();});

@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "description": "Pi session extension and independently deployed Telegram/QQ bridges",
-  "files": ["extensions", "telegram.py", "qq.js", "approval.py", "README.md", "docs/deployment.md", "!README.md.bak"],
+  "files": ["extensions", "telegram.py", "qq.js", "approval.py", "pi-launch.js", "pi-defaults.json", "README.md", "docs/deployment.md", "!README.md.bak"],
   "peerDependencies": { "@earendil-works/pi-coding-agent": "*" },
   "keywords": ["pi-package"],
   "pi": { "extensions": ["./extensions/session-manager.ts"] }
