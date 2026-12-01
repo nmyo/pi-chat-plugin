@@ -7,6 +7,9 @@ const SECRET_PATHS = [
   '/root/.pi/agent/models.json',
 ];
 const SECRET_NAME = /(auth|models)\.json/i;
+// Anything that could name the agent credential directory or those files,
+// including split string literals and shell expansions.
+const SECRET_REFERENCE = /(\.pi[\/\\]+agent|auth["'\s+]*\.?["'\s+]*json|models["'\s+]*\.?["'\s+]*json|PI_CODING_AGENT_DIR)/i;
 
 // Application-level protection only: this stops accidental disclosure through
 // the agent, not a root process that deliberately reads credentials.
@@ -22,10 +25,16 @@ function credentialRisk(toolName: string, input: Record<string, unknown>): strin
     // Commands touching the auth file are refused outright instead of being
     // offered for approval: approval must not be a path to leaking keys.
     const command = typeof input.command === 'string' ? input.command : '';
-    if (SECRET_PATHS.some((p) => command.includes(p)) || SECRET_NAME.test(command)) {
+    const allText = Object.values(input).filter((value): value is string => typeof value === 'string').join('\n');
+    if (SECRET_PATHS.some((p) => command.includes(p)) || SECRET_REFERENCE.test(command) || SECRET_REFERENCE.test(allText)) {
       return '命令涉及认证或模型配置文件，已拒绝。';
     }
     return undefined;
+  }
+  // Any other tool that references the credential directory or files is
+  // refused as well, so no path through another tool reaches them.
+  if (texts.some((t) => SECRET_REFERENCE.test(t))) {
+    return '操作涉及认证或模型配置文件，已拒绝。';
   }
   if (['grep', 'glob', 'find'].includes(toolName) && texts.some((t) => SECRET_NAME.test(t) || SECRET_PATHS.some((p) => t.includes(p)))) {
     return '搜索范围涉及认证或模型配置文件，已拒绝。';
