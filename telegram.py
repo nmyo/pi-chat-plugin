@@ -200,6 +200,7 @@ try:
 except Exception as exc:
     logging.warning('Startup notification failed (%s)', type(exc).__name__)
 offset = None
+KNOWN_COMMANDS = {'/start', '/status', '/restart', '/sessions', '/aimodel', '/approve', '/deny'}
 busy = threading.Lock()
 busy_lock = threading.Lock()
 def handle_task(text):
@@ -247,6 +248,10 @@ while True:
                         send('已同意。' if operation is not None else '已拒绝。')
                     else:
                         send('审批不存在、已过期或已处理。')
+            elif text.startswith('/') and text.split()[0] not in KNOWN_COMMANDS:
+                # Unknown slash commands are answered locally; they must never
+                # reach the model or trigger an approval prompt.
+                send('无此命令。')
             elif text == '/start':
                 send('已连接独立 Pi 会话，具有主机 root 操作权限。')
             elif text == '/status':

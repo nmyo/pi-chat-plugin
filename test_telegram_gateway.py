@@ -19,6 +19,13 @@ class TelegramGatewayTests(unittest.TestCase):
         self.assertIn("'action': 'typing'", source)
         self.assertIn('send(ask_with_typing(text))', source)
 
+    def test_unknown_command_is_answered_locally(self):
+        source = Path('telegram.py').read_text(encoding='utf-8')
+        self.assertIn("send('无此命令。')", source)
+        index = source.index("send('无此命令。')")
+        self.assertLess(source.index('KNOWN_COMMANDS = '), index)
+        self.assertIn("text.split()[0] not in KNOWN_COMMANDS", source)
+
     def test_busy_task_and_denial(self):
         updates = queue.Queue()
         sent = queue.Queue()
