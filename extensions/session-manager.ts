@@ -1,6 +1,35 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { readdir, lstat, readFile } from "node:fs/promises";
 import { dirname, join, resolve, basename } from "node:path";
+import { connect } from "node:net";
+
+// A switch only records the choice locally. Probe the provider endpoint first so
+// an unreachable service is reported as unavailable instead of "switched".
+function configuredEndpoints(): Record<string, string> {
+  // The bridge passes known provider endpoints; a provider without one is not probed.
+  try { return JSON.parse(process.env.PI_MODEL_ENDPOINTS || '{}') as Record<string, string>; } catch { return {}; }
+}
+
+async function probeProvider(ctx: { modelRegistry: { getProviderAuth(id: string): Promise<{ baseUrl?: string } | undefined> } }, providerId: string): Promise<boolean> {
+  const endpoints = configuredEndpoints();
+  let baseUrl: string | undefined = endpoints[providerId];
+  if (!baseUrl) {
+    try { baseUrl = (await ctx.modelRegistry.getProviderAuth(providerId))?.baseUrl; } catch { return true; }
+  }
+  // Only probe endpoints the bridge explicitly configured; built-in providers are trusted.
+  if (!baseUrl || !endpoints[providerId]) return true;
+  try {
+    const { hostname, port } = new URL(baseUrl);
+    await new Promise<void>((resolve, reject) => {
+      const socket = connect({ host: hostname, port: Number(port || (baseUrl.startsWith('https:') ? 443 : 80)) });
+      const done = (error?: Error) => { socket.destroy(); error ? reject(error) : resolve(); };
+      socket.setTimeout(5000, () => done(new Error('timeout')));
+      socket.once('connect', () => done());
+      socket.once('error', done);
+    });
+    return true;
+  } catch { return false; }
+}
 
 export default function (pi: ExtensionAPI) {
   // One-shot model switch requested by the platform adapter. The file holds no
@@ -30,9 +59,13 @@ export default function (pi: ExtensionAPI) {
         if (models.length > 20) lines.push(`…共 ${models.length} 个模型，仅列出前 20 个。`);
         return notify(`当前模型：${ctx.model ? label(ctx.model) : "未知"}\n可用模型：\n${lines.join("\n")}\n发送 /aimodel <编号> 切换；未配置认证的模型会被拒绝。`);
       }
-      if (!/^[1-9]\d{0,2}$/.test(requested)) return notify("参数无效，发送 /model 查看可用模型。");
+      if (!/^[1-9]\d{0,2}$/.test(requested)) return notify("参数无效，发送 /aimodel 查看可用模型。");
       const selected = models[Number(requested) - 1];
-      if (!selected) return notify("编号超出范围，发送 /model 查看可用模型。");
+      if (!selected) return notify("编号超出范围，发送 /aimodel 查看可用模型。");
+      // Switching only records the choice; an unreachable endpoint would report
+      // success and fail on the next task, so check reachability first.
+      const reachable = await probeProvider(ctx, selected.provider);
+      if (!reachable) return notify(`${label(selected)} 当前不可用：无法连接服务，未切换。`);
       const ok = await pi.setModel(selected);
       notify(ok ? `已切换到 ${label(selected)}。` : "模型切换失败：缺少该模型的认证配置。");
     },

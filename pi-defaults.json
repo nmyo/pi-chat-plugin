@@ -4,5 +4,10 @@
   "work_dir": "/home/pi",
   "agent_dir": "/root/.pi/agent",
   "provider": "deepseek",
-  "model": "deepseek-flash"
+  "model": "deepseek-flash",
+  "models": {
+    "api": {
+      "baseUrl": "https://pi.example.inv/v1"
+    }
+  }
 }

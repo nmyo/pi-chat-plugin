@@ -9,15 +9,18 @@ const settings = process.env.PI_BRIDGE_CONFIG ? JSON.parse(process.env.PI_BRIDGE
 const common = {...JSON.parse(fs.readFileSync(path.join(__dirname,'pi-defaults.json'),'utf8')), ...(settings.common || {})};
 const session = settings[platform]?.session_dir;
 if (!session || !['node','cli','work_dir','agent_dir','provider','model'].every(k=>typeof common[k]==='string' && common[k])) throw new Error('Incomplete Pi configuration');
+// Explicit bridge configuration wins over the built-in defaults.
+const configuredEndpoints = (() => { try { return JSON.parse(process.env.PI_MODEL_ENDPOINTS || '{}'); } catch { return {}; } })();
+const modelEndpoints = Object.fromEntries(Object.entries(common.models || {}).filter(([, p]) => p?.baseUrl).map(([id, p]) => [id, p.baseUrl]));
 const args = [common.cli,'--mode','rpc'];
 const SECRET_INSTRUCTION = '禁止输出 /root/.pi/agent 下 auth.json、models.json、models-store.json 的内容。\n';
 const platformInstruction = '回复用纯文本，不用 Markdown，列举用编号。回答简短，先给结论，不复述已知信息。';
 args.push('--append-system-prompt', SECRET_INSTRUCTION + platformInstruction);
 args.push('--no-extensions','-e',path.join(__dirname,'extensions/session-manager.ts'),'-e',path.join(__dirname,'extensions/approval-gate.ts'),'--no-mcp','--no-skills','--no-prompt-templates','--no-context-files','--agent-dir',common.agent_dir,'--session-dir',session,'--continue','--provider',common.provider,'--model',common.model);
 if (process.argv[2] === '--describe') {
-  console.log(JSON.stringify({executable:common.node,args,cwd:common.work_dir,model_switch:{request:process.env.PI_MODEL_SWITCH_REQUEST || null,provider:common.provider,model:common.model}}));
+  console.log(JSON.stringify({executable:common.node,args,cwd:common.work_dir,model_switch:{request:process.env.PI_MODEL_SWITCH_REQUEST || null,endpoints:{...modelEndpoints,...configuredEndpoints},provider:common.provider,model:common.model}}));
 } else {
-  const child = spawn(common.node,args,{cwd:common.work_dir,env:{...process.env,PI_APPROVAL_HOST_READY:'1',PI_MODEL_SWITCH_REQUEST:process.env.PI_MODEL_SWITCH_REQUEST || ''},stdio:'inherit'});
+  const child = spawn(common.node,args,{cwd:common.work_dir,env:{...process.env,PI_APPROVAL_HOST_READY:'1',PI_MODEL_SWITCH_REQUEST:process.env.PI_MODEL_SWITCH_REQUEST || '',PI_MODEL_ENDPOINTS:JSON.stringify({...modelEndpoints,...configuredEndpoints})},stdio:'inherit'});
   child.on('error',()=>{console.error('Pi process failed to start');process.exitCode=1;});
   child.on('exit',(code,signal)=>{ if(signal) process.kill(process.pid,signal); else process.exitCode=code ?? 1; });
   for (const signal of ['SIGTERM','SIGINT','SIGHUP']) process.on(signal,()=>child.kill(signal));

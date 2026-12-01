@@ -23,5 +23,16 @@ class ModelSwitchRequestTests(unittest.TestCase):
                 self.assertNotIn("secret", json.dumps(spec).lower())
 
 
+    def test_unreachable_provider_endpoint_blocks_the_switch(self):
+        # The bridge reports a configured endpoint; an unreachable host must stop
+        # the switch instead of claiming the model is active.
+        env = dict(os.environ, PI_MODEL_ENDPOINTS='{"api":"https://127.0.0.1:1/v1"}')
+        out = subprocess.run(["/opt/pi-telegram/node/node", "pi-launch.js", "--describe", "telegram"], env=env, capture_output=True, text=True, check=True).stdout
+        self.assertEqual(json.loads(out)["model_switch"]["endpoints"].get("api"), "https://127.0.0.1:1/v1")
+        source = open("extensions/session-manager.ts", encoding="utf-8").read()
+        self.assertIn("probeProvider(ctx, selected.provider)", source)
+        self.assertIn("当前不可用：无法连接服务，未切换", source)
+
+
 if __name__ == "__main__":
     unittest.main()
