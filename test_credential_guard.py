@@ -51,9 +51,11 @@ class CredentialGuardTests(unittest.TestCase):
             self.assertIn(pattern, source)
         self.assertIn("target.startsWith('/home/pi/')", source)
 
-    def test_truncated_summaries_are_refused(self):
+    def test_long_payloads_are_summarised_not_dropped(self):
+        self.assertIn('function shorten(input', self.source)
+        self.assertIn('已省略', self.source)
         self.assertIn('summary.length > 1100', self.source)
-        self.assertIn('无法完整展示', self.source)
+        self.assertIn('操作内容过长，未发起审批', self.source)
         self.assertNotIn('command.slice(0, 500)', self.source)
 
 

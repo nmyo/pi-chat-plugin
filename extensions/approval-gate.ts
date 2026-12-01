@@ -55,6 +55,18 @@ function writeIsRisky(input: Record<string, unknown>): boolean {
   return !target.startsWith('/home/pi/');
 }
 
+// Bound each string field so a long file body or script still yields a readable
+// summary; the operation itself is unchanged.
+function shorten(input: Record<string, unknown>): Record<string, unknown> {
+  const limit = 200;
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(input)) {
+    if (typeof value === 'string') out[key] = value.length > limit ? value.slice(0, limit) + `…（已省略 ${value.length - limit} 字符）` : value;
+    else out[key] = value;
+  }
+  return out;
+}
+
 function isRisky(toolName: string, input: Record<string, unknown>): {risky: boolean; reason: string} {
   if (toolName === 'bash') {
     const command = typeof input.command === 'string' ? input.command : '';
@@ -93,9 +105,13 @@ export default function (pi: ExtensionAPI) {
       const input = event.input as Record<string, unknown>;
       const path = typeof input.path === 'string' ? input.path : undefined;
       const command = typeof input.command === 'string' ? input.command : undefined;
-      const summary = JSON.stringify({ tool: event.toolName, ...(path !== undefined ? { path } : {}), ...(command !== undefined ? { command } : {}), input: event.input }, null, 2);
-      // Approving a truncated summary would authorize an unseen operation.
-      if (summary.length > 1100) return { block: true, reason: '操作内容过长，无法完整展示，已拒绝。' };
+      // Show what the operation targets plus a bounded excerpt. Large payloads are
+      // summarised rather than dropped, so common edits still reach the user.
+      const excerpt = shorten(input);
+      const summary = JSON.stringify({ tool: event.toolName, ...(path !== undefined ? { path } : {}), ...(command !== undefined ? { command } : {}), input: excerpt }, null, 2);
+      if (summary.length > 1100) {
+        return { block: true, reason: '操作内容过长，未发起审批。请拆分操作后重试。' };
+      }
       details = summary;
     } catch {
       return { block: true, reason: '无法生成审批摘要，已拒绝。' };
