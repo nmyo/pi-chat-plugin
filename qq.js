@@ -40,11 +40,9 @@ class Pi {
   constructor() { this.proc = null; this.pending = null; }
   start() {
     const args=[path.join(__dirname,'pi-launch.js'),'qq'];
-    // Provider credentials are inherited from the service environment; they are
-    // only passed to the Pi child and never read, logged or echoed here.
-    const env={HOME:'/root',PATH:'/opt/pi-telegram/node:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',LANG:'C.UTF-8',PI_APPROVAL_HOST_READY:'1',PI_MODEL_SWITCH_REQUEST:process.env.PI_MODEL_SWITCH_REQUEST || ''};
-    for (const [key,value] of Object.entries(process.env)) if (/_API_KEY$/.test(key) && value) env[key]=value;
-    this.proc=spawn('/opt/pi-telegram/node/node',args,{cwd:__dirname,env,stdio:['pipe','pipe','ignore']});
+    // Pi reads its own provider credentials from the shared agent directory;
+    // the bridge never reads, copies or echoes them.
+    this.proc=spawn('/opt/pi-telegram/node/node',args,{cwd:__dirname,env:{HOME:'/root',PATH:'/opt/pi-telegram/node:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',LANG:'C.UTF-8',PI_APPROVAL_HOST_READY:'1',PI_MODEL_SWITCH_REQUEST:process.env.PI_MODEL_SWITCH_REQUEST || ''},stdio:['pipe','pipe','ignore']});
     const proc=this.proc;
     readline.createInterface({input:proc.stdout,crlfDelay:Infinity}).on('line',line=>{
       let e; try { e=JSON.parse(line); } catch { return; }
