@@ -341,9 +341,9 @@ function scheduleConnect(attempt = 0) {
     catch { console.error('Gateway connection failed'); scheduleConnect(attempt + 1); }
   }, delay);
 }
-const isEntryPoint = typeof require !== 'undefined' && typeof module !== 'undefined' && require.main === module;
-if (isEntryPoint && process.env.PI_NOTIFY_TEXT) {
-  // Invoked by a scheduled unit: send once and exit.
+// A scheduled unit runs this same file with --notify and PI_NOTIFY_TEXT, so the
+// sender is the bridge itself rather than a second implementation.
+if (typeof module !== 'undefined' && typeof require !== 'undefined' && require.main === module && process.argv.includes('--notify') && process.env.PI_NOTIFY_TEXT) {
   notifyActive(process.env.PI_NOTIFY_TEXT)
     .then(()=>process.exit(0))
     .catch(err=>{ console.error('Scheduled send failed: ' + (err && err.message ? err.message.slice(0, 20) : 'error')); process.exit(1); });

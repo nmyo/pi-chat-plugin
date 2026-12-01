@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { readdir, lstat, readFile, mkdir, writeFile } from "node:fs/promises";
+import { readdir, lstat, readFile, mkdir, writeFile, access } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
@@ -39,9 +39,10 @@ async function probeProvider(ctx: { modelRegistry: { getProviderAuth(id: string)
 // Scheduling reuses the bridge that received the message: the job only runs the
 // platform's own send entry point, never a second implementation.
 const SCHEDULE_DIR = "/var/lib/pi-telegram/schedule";
-const PLATFORM_SENDER: Record<string, string> = {
-  telegram: "/opt/pi-telegram/plugin/notify.py",
-  qq: "/opt/pi-telegram/plugin/notify-qq.js",
+// Each platform uses its own bridge entry point; no side implementation exists.
+const PLATFORM_SENDER: Record<string, {file: string; args: string}> = {
+  telegram: {file: "/opt/pi-telegram/plugin/notify.py", args: "/usr/bin/python3"},
+  qq: {file: "/opt/pi-telegram/plugin/qq.js", args: "/opt/pi-telegram/node/node"},
 };
 
 function schedulePlatform(): string {
@@ -60,14 +61,15 @@ async function createSchedule(kind: "once" | "daily", when: string, text: string
   const platform = schedulePlatform();
   const sender = PLATFORM_SENDER[platform];
   if (!sender) return {ok: false, message: "当前平台不支持定时任务。"};
+  try { await access(sender.file); } catch { return {ok: false, message: "当前平台缺少发送入口，无法创建定时任务。"}; }
   if (!text.trim()) return {ok: false, message: "定时内容不能为空。"};
   const name = `pi-${kind}-${Date.now()}`;
   const unitDir = "/etc/systemd/system";
   const service = [
     "[Unit]", `Description=Pi scheduled ${kind} message`, "", "[Service]", "Type=oneshot",
     platform === "qq"
-      ? `Environment=PI_NOTIFY_TEXT=${JSON.stringify(text)}\nExecStart=/opt/pi-telegram/node/node ${sender}`
-      : `ExecStart=/usr/bin/python3 ${sender} ${JSON.stringify(text)}`,
+      ? `Environment=PI_NOTIFY_TEXT=${JSON.stringify(text)}\nExecStart=${sender.args} ${sender.file} --notify`
+      : `ExecStart=${sender.args} ${sender.file} ${JSON.stringify(text)}`,
     "", "",
   ].join("\n");
   const timer = kind === "once"
