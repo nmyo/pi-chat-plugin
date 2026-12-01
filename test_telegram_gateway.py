@@ -17,7 +17,7 @@ class TelegramGatewayTests(unittest.TestCase):
         source = Path('telegram.py').read_text(encoding='utf-8')
         self.assertIn("sendChatAction", source)
         self.assertIn("'action': 'typing'", source)
-        self.assertIn('send(ask_with_typing(text))', source)
+        self.assertIn('send(ask_with_typing(text, images))', source)
 
     def test_unknown_command_is_answered_locally(self):
         source = Path('telegram.py').read_text(encoding='utf-8')

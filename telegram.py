@@ -1,4 +1,5 @@
 #!/usr/bin/python3
+import base64
 import json
 import logging
 import os
@@ -65,10 +66,13 @@ class Pi:
         root = Path(__file__).resolve().parent
         args = ['/opt/pi-telegram/node/node', str(root / 'pi-launch.js'), 'telegram']
         self.process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=str(root), env=env, text=True, encoding='utf-8', bufsize=1)
-    def ask(self, message):
+    def ask(self, message, images=None):
         if self.process is None or self.process.poll() is not None:
             self.start()
-        self.process.stdin.write(json.dumps({'id': 'telegram', 'type': 'prompt', 'message': message}, ensure_ascii=False) + '\n')
+        payload = {'id': 'telegram', 'type': 'prompt', 'message': message}
+        if images:
+            payload['images'] = images
+        self.process.stdin.write(json.dumps(payload, ensure_ascii=False) + '\n')
         self.process.stdin.flush()
         texts, errors = [], []
         for line in self.process.stdout:
@@ -232,7 +236,7 @@ def handle_callback(callback):
         logging.warning('Approval message update failed (%s)', type(exc).__name__)
 
 
-def ask_with_typing(message):
+def ask_with_typing(message, images=None):
     stop = threading.Event()
     def show_typing():
         while not stop.is_set():
@@ -245,7 +249,7 @@ def ask_with_typing(message):
     worker = threading.Thread(target=show_typing, daemon=True)
     worker.start()
     try:
-        return pi.ask(message)
+        return pi.ask(message, images)
     finally:
         stop.set()
 
@@ -282,9 +286,9 @@ HELP_TEXT = "\n".join([
 ])
 busy = threading.Lock()
 busy_lock = threading.Lock()
-def handle_task(text):
+def handle_task(text, images=None):
     try:
-        send(ask_with_typing(text))
+        send(ask_with_typing(text, images))
     except Exception as exc:
         logging.error('Task failed (%s)', type(exc).__name__)
     finally:
@@ -313,12 +317,22 @@ while True:
                 if busy.locked():
                     send('已有任务正在运行或等待审批，请处理后重试。')
                     continue
+                busy.acquire()
                 path, reason = receive_media(kind, value)
                 if not path:
+                    busy.release()
                     send(reason)
                     continue
                 text = '已收到文件：' + path + '\n请根据该文件作答。'
+                images = []
+                if kind == 'photo':
+                    try:
+                        images.append({'type': 'image', 'data': base64.b64encode(Path(path).read_bytes()).decode(), 'mimeType': 'image/jpeg'})
+                    except Exception as exc:
+                        logging.warning('Image encode failed (%s)', type(exc).__name__)
                 send('已收到文件，正在处理。')
+                threading.Thread(target=handle_task, args=(text, images), daemon=True).start()
+                continue
             elif is_command(text) and text.split()[0] not in KNOWN_COMMANDS:
                 # Only a bare command word is treated as a command; paths such as
                 # /var/log are ordinary messages and reach the model.

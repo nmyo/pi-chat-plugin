@@ -198,6 +198,7 @@ async function handle(d) {
     if (!att) return reply(d,'目前只支持文字、图片和视频消息。');
     const received = await receiveAttachment(att);
     if (!received.path) return reply(d, received.reason);
+    await reply(d, '已收到文件，正在处理。');
     try {
       const answer = await pi.ask('已收到文件：' + received.path + '\n请根据该文件作答。');
       await reply(d, answer);
