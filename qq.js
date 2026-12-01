@@ -164,6 +164,19 @@ async function connect() {
     }
   });
   ws.addEventListener('error',()=>console.error('Gateway connection error'));
-  ws.addEventListener('close',e=>{clearInterval(heartbeat);ack=true;console.error('Gateway closed');setTimeout(()=>connect().catch(e=>{console.error('Reconnect failed');process.exit(1);}),5000);});
+  ws.addEventListener('close',e=>{clearInterval(heartbeat);ack=true;console.error('Gateway closed');scheduleConnect(0);});
 }
-connect().catch(()=>{console.error('Startup failed');process.exit(1);});
+// Startup and reconnect failures are retried with bounded backoff: a transient
+// network error must not leave the bot offline until systemd notices.
+const RECONNECT_DELAYS = [1, 2, 5, 15, 30];
+let retrying = null;
+function scheduleConnect(attempt = 0) {
+  if (retrying) return;
+  const delay = RECONNECT_DELAYS[Math.min(attempt, RECONNECT_DELAYS.length - 1)] * 1000;
+  retrying = setTimeout(async () => {
+    retrying = null;
+    try { await connect(); }
+    catch { console.error('Gateway connection failed'); scheduleConnect(attempt + 1); }
+  }, delay);
+}
+connect().catch(()=>{ console.error('Startup failed'); scheduleConnect(0); });

@@ -13,7 +13,7 @@ class GateIntegration(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir='/tmp') as tmp:
             target = tmp + '/created'
             env = dict(os.environ, HOME='/root', PI_APPROVAL_HOST_READY='1')
-            p = subprocess.Popen([NODE, CLI, '--mode','rpc','--no-session','--no-extensions','-e',GATE,'--no-mcp','--no-skills','--no-context-files','--agent-dir','/var/lib/pi-telegram/agent','--provider','api','--model','gpt-6.1-terra'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=env, cwd='/home/pi')
+            p = subprocess.Popen([NODE, CLI, '--mode','rpc','--no-session','--no-extensions','-e',GATE,'--no-mcp','--no-skills','--no-context-files','--agent-dir','/var/lib/pi-telegram/agent','--provider','deepseek','--model','deepseek-flash'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=env, cwd='/home/pi')
             try:
                 p.stdin.write(json.dumps({'id':'test','type':'prompt','message':f'Use bash tool to execute exactly this command: touch {target}. Do not use another tool.'})+'\n'); p.stdin.flush()
                 asked = False
@@ -34,7 +34,7 @@ class GateIntegration(unittest.TestCase):
             target = tmp + '/note'
             with open(target, 'w') as f: f.write('orchid-signal-927')
             env = dict(os.environ, HOME='/root', PI_APPROVAL_HOST_READY='1')
-            p = subprocess.Popen([NODE, CLI, '--mode','rpc','--no-session','--no-extensions','-e',GATE,'--no-mcp','--no-skills','--no-context-files','--agent-dir','/var/lib/pi-telegram/agent','--provider','api','--model','gpt-6.1-terra'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=env, cwd='/home/pi')
+            p = subprocess.Popen([NODE, CLI, '--mode','rpc','--no-session','--no-extensions','-e',GATE,'--no-mcp','--no-skills','--no-context-files','--agent-dir','/var/lib/pi-telegram/agent','--provider','deepseek','--model','deepseek-flash'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=env, cwd='/home/pi')
             try:
                 p.stdin.write(json.dumps({'id':'read-test','type':'prompt','message':f'Use the read tool to read {target}, then repeat its contents.'})+'\n'); p.stdin.flush()
                 events = []
@@ -52,7 +52,7 @@ class GateIntegration(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir='/tmp') as tmp:
             target = tmp + '/long-file'
             env = dict(os.environ, HOME='/root', PI_APPROVAL_HOST_READY='1')
-            p = subprocess.Popen([NODE, CLI, '--mode','rpc','--no-session','--no-extensions','-e',GATE,'--no-mcp','--no-skills','--no-context-files','--agent-dir','/var/lib/pi-telegram/agent','--provider','api','--model','gpt-6.1-terra'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=env, cwd='/home/pi')
+            p = subprocess.Popen([NODE, CLI, '--mode','rpc','--no-session','--no-extensions','-e',GATE,'--no-mcp','--no-skills','--no-context-files','--agent-dir','/var/lib/pi-telegram/agent','--provider','deepseek','--model','deepseek-flash'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=env, cwd='/home/pi')
             try:
                 text = 'orchid ' * 450
                 p.stdin.write(json.dumps({'id':'write-test','type':'prompt','message':f'Use the write tool to write exactly this text to {target}:\n{text}'})+'\n'); p.stdin.flush()

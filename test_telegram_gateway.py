@@ -40,8 +40,7 @@ class TelegramGatewayTests(unittest.TestCase):
             def __enter__(self): return self
             def __exit__(self, *args): pass
             def read(self): return json.dumps(self.data).encode()
-        def urlopen(req_or_url, timeout=None, *args, **kwargs):
-            req = req_or_url if hasattr(req_or_url, 'full_url') else type('Req', (), {'full_url': req_or_url, 'data': json.dumps(kwargs.get('data')).encode()})()
+        def urlopen(req, timeout=None):
             method = req.full_url.rsplit('/', 1)[-1]
             body = json.loads(req.data)
             if method == 'getUpdates':

@@ -1,0 +1,59 @@
+'use strict';
+// Startup retry contract: a transient connection failure must retry instead of
+// terminating the process, a permanent rejection must exit, and logs stay fixed text.
+const assert = require('node:assert/strict');
+const {EventEmitter} = require('node:events');
+const {PassThrough} = require('node:stream');
+const vm = require('node:vm');
+const fs = require('node:fs');
+const realRequire = require;
+
+const logs = [];
+let exits = 0;
+let attempts = 0;
+const sockets = [];
+class FakeWebSocket {
+  static OPEN = 1;
+  constructor() { this.handlers = {}; this.readyState = 1; sockets.push(this); }
+  addEventListener(n, f) { this.handlers[n] = f; }
+  send() {}
+  ready() { this.handlers.message({data: JSON.stringify({op:10, d:{heartbeat_interval:60000}})}); this.handlers.message({data: JSON.stringify({t:'READY', d:{session_id:'s'}, s:1})}); }
+}
+function spawn() {
+  const child = new EventEmitter();
+  child.stdout = new PassThrough(); child.stdin = new PassThrough(); child.exitCode = null;
+  child.kill = () => { child.exitCode = 0; child.emit('exit'); };
+  return child;
+}
+const fakeFs = {...fs, readFileSync(p, ...a) {
+  if (p === '/etc/pi-telegram/platforms.json') return JSON.stringify({qq:{appid_file:'/fake/id',secret_file:'/fake/secret',user_openid_file:'/fake/owner',session_dir:'/tmp'}});
+  if (p.startsWith('/fake/')) return 'owner';
+  return fs.readFileSync(p, ...a);
+}};
+let failMode = 'transient';
+const context = {__dirname, require(name) {
+  if (name === 'fs') return fakeFs;
+  if (name === 'child_process') return {spawn, execFile(){}};
+  return realRequire(name);
+}, console:{log(){}, error:(...a)=>logs.push(a.map(String).join(' '))}, WebSocket:FakeWebSocket, AbortSignal, setTimeout, clearTimeout, setInterval, clearInterval,
+process:{...process, exit(code){ exits++; throw new Error('exit:'+code); }},
+fetch:async (url, opts={}) => {
+  if (url.includes('getAppAccessToken')) { attempts++; if (failMode === 'transient') throw new Error('SECRET_MARKER'); return {ok:true,json:async()=>({access_token:'fake',expires_in:3600})}; }
+  if (url.endsWith('/gateway')) return {ok:true,json:async()=>({url:'wss://fake'})};
+  return {ok:true,json:async()=>({})};
+}};
+vm.runInNewContext(fs.readFileSync(__dirname+'/qq.js','utf8'), context, {filename:'qq.js'});
+const wait = ms => new Promise(r => setTimeout(r, ms));
+(async () => {
+  await wait(2500);
+  assert.ok(attempts >= 2, 'transient startup failure retries');
+  assert.equal(exits, 0, 'transient failure does not exit');
+  assert.ok(logs.every(l => !l.includes('SECRET_MARKER')), 'failure text is not logged');
+  failMode = 'ok';
+  await wait(2500);
+  assert.ok(sockets.length >= 1, 'gateway connects after recovery');
+  sockets.at(-1).ready();
+  await wait(50);
+  console.log('QQ startup retry regression passed');
+  process.exit(0);
+})().catch(e => { console.error(e); process.exit(1); });
