@@ -21,6 +21,7 @@ const DENY_WORDS = ['拒绝', '否', 'n', 'no', 'deny'];
 const KNOWN_COMMANDS = ['/start', '/help', '/status', '/restart', '/sessions', '/aimodel'];
 const HELP_TEXT = '/start 查看连接状态\n/aimodel 查看或切换模型\n/sessions 管理和清理会话\n/status 查看系统负载、内存和硬盘\n/restart 重启服务';
 let activeMessage = null;
+let taskMessage = null;
 async function http(url, options={}) {
   const r = await fetch(url, {...options, signal: AbortSignal.timeout(20000)});
   if (!r.ok) throw new Error('HTTP '+r.status);
@@ -32,14 +33,37 @@ async function getToken() {
   if (!r.access_token) throw new Error('Missing access token');
   token = r.access_token; expires = Date.now() + Math.max(0, Number(r.expires_in)-300)*1000; return token;
 }
+// QQ passive replies are bound to the user message that triggered them and are
+// limited in number. Every message keeps its own sequence counter so an approval
+// notice never consumes the task result's last allowed reply.
+const replySeq = new Map();
+function nextSeq(msgId) {
+  const next = (replySeq.get(msgId) || 0) + 1;
+  replySeq.set(msgId, next);
+  if (replySeq.size > 500) replySeq.delete(replySeq.keys().next().value);
+  return next;
+}
+async function postReply(auth, msgId, seq, content) {
+  return http('https://api.bot.qq.com/v2/users/'+encodeURIComponent(owner)+'/messages', {method:'POST',headers:{Authorization:'QQBot '+auth,'Content-Type':'application/json'},body:JSON.stringify({msg_type:0,msg_id:msgId,msg_seq:seq,content})});
+}
 async function reply(msg, text) {
   const auth = await getToken();
   text = text || '（没有收到模型回复）';
-  // QQ passive replies are limited; avoid sending more than four chunks.
   const chunks = Array.from(text.matchAll(/[\s\S]{1,1500}/gu), m=>m[0]);
   if (chunks.length > 4) { chunks.length = 4; chunks[3] += '\n（内容过长，已截断）'; }
-  for (let i=0;i<chunks.length;i++) await http('https://api.bot.qq.com/v2/users/'+encodeURIComponent(owner)+'/messages', {method:'POST',headers:{Authorization:'QQBot '+auth,'Content-Type':'application/json'},body:JSON.stringify({msg_type:0,msg_id:msg.id,msg_seq:i+1,content:chunks[i]})});
+  for (const chunk of chunks) {
+    const seq = nextSeq(msg.id);
+    try {
+      await postReply(auth, msg.id, seq, chunk);
+    } catch (err) {
+      // A failed passive reply is retried once with a fresh sequence number.
+      const detail = (err && err.message) || 'unknown';
+      if (process.env.PI_QQ_DEBUG === '1') console.error('SEND FAILED seq=' + seq + ' len=' + chunk.length + ' error=' + detail);
+      await postReply(auth, msg.id, nextSeq(msg.id), chunk);
+    }
+  }
 }
+
 class Pi {
   constructor() { this.proc = null; this.pending = null; }
   start() {
@@ -50,6 +74,7 @@ class Pi {
     const proc=this.proc;
     readline.createInterface({input:proc.stdout,crlfDelay:Infinity}).on('line',line=>{
       let e; try { e=JSON.parse(line); } catch { return; }
+      if (process.env.PI_QQ_DEBUG === '1') console.error('EVENT ' + (JSON.parse(line).type || '') + ' pending=' + !!this.pending);
       const p=this.pending; if (!p) return;
       if(e.type==='extension_ui_request') {
         if(e.method==='notify') p.text.push(e.message || '');
@@ -125,10 +150,14 @@ async function handle(d) {
   if (text === '/start') return reply(d, '已连接独立 QQ Pi 会话，具有主机 root 操作权限。');
   if (text === '/status') return reply(d, await systemStatus());
   activeMessage = d;
+  taskMessage = d;
   try {
     const answer = await pi.ask(text);
     await reply(d, answer);
-  } finally { activeMessage = null; }
+  } catch {
+    // The task outcome must always be visible; details stay out of the chat.
+    await reply(d, '任务失败，请稍后重试。').catch(()=>{});
+  } finally { activeMessage = null; taskMessage = null; }
 }
 async function connect() {
   const auth=await getToken();
