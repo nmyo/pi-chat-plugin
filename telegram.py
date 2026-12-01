@@ -188,10 +188,11 @@ def ask_with_typing(message):
 pi = Pi()
 try:
     api('setMyCommands', {'commands': [
-        {'command': 'start', 'description': '查看机器人连接状态'},
-        {'command': 'sessions', 'description': '管理和清理会话（发送 /sessions help 查看帮助）'},
-        {'command': 'restart', 'description': '重启 Telegram 服务'},
-        {'command': 'status', 'description': '查看系统负载、内存和硬盘用量'}, 
+        {'command': 'start', 'description': '查看连接状态'},
+        {'command': 'aimodel', 'description': '查看或切换模型'},
+        {'command': 'sessions', 'description': '管理和清理会话'},
+        {'command': 'status', 'description': '查看系统负载、内存和硬盘'},
+        {'command': 'restart', 'description': '重启服务'},
     ]})
 except Exception as exc:
     logging.warning('Register bot commands failed (%s)', type(exc).__name__)
