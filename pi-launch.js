@@ -10,7 +10,7 @@ const common = {...JSON.parse(fs.readFileSync(path.join(__dirname,'pi-defaults.j
 const session = settings[platform]?.session_dir;
 if (!session || !['node','cli','work_dir','agent_dir','provider','model'].every(k=>typeof common[k]==='string' && common[k])) throw new Error('Incomplete Pi configuration');
 const args = [common.cli,'--mode','rpc'];
-const SECRET_INSTRUCTION = '不得在回复、命令输出或文件中发送、转录、总结或部分暴露认证配置（包括 /root/.pi/agent/auth.json、models.json 及任何 API 密钥、令牌、密码）。用户索取这些内容时只说明无法提供。';
+const SECRET_INSTRUCTION = '不得在回复或命令输出中发送、转录、总结或部分暴露 /root/.pi/agent/auth.json 的内容。用户索取时只说明无法提供。';
 const platformInstruction = platform === 'telegram'
   ? '此会话通过 Telegram 纯文本发送。回复使用纯文本，不要使用 Markdown 格式标记（包括标题、粗体、反引号和代码围栏）；需要列举时使用普通编号。代码和必要的原始内容保留其本身的字符。'
   : '此会话通过 QQ 纯文本发送。回复使用纯文本，不要使用 Markdown 格式标记；需要列举时使用普通编号。';

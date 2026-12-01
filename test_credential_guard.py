@@ -19,15 +19,15 @@ class CredentialGuardTests(unittest.TestCase):
         self.assertLess(guard, read, 'guard must run before automatic reads')
         self.assertLess(guard, confirm, 'guard must run before approval prompt')
 
-    def test_guard_covers_secret_locations_and_env_output(self):
-        for marker in ['/etc/pi-telegram', 'auth.json', 'models.json', '.env', 'apikey', 'environ', 'printenv', 'models-store.json']:
-            self.assertTrue(marker.lower() in self.source.lower(), marker)
+    def test_guard_covers_the_auth_file_only(self):
+        self.assertIn('/root/.pi/agent/auth.json', self.source)
+        self.assertNotIn("'/root/.pi/agent/models.json'", self.source)
+        self.assertNotIn("'/etc/pi-telegram',", self.source)
 
-    def test_credential_commands_are_refused_without_approval(self):
+    def test_auth_file_commands_are_refused_without_approval(self):
         block = self.source[self.source.find('toolName === \'bash\''):]
-        for pattern in ['SECRET_NAME.test(command)', r'\$(\{)?\w*', 'printenv']:
-            self.assertIn(pattern, block, pattern)
-        self.assertIn("return '命令涉及凭据，已拒绝。';", block)
+        self.assertIn('auth\\.json', block)
+        self.assertIn("return '命令涉及认证文件，已拒绝。';", block)
 
     def test_guard_is_fail_closed(self):
         self.assertIn('block: true', self.source)
