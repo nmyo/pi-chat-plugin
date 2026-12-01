@@ -43,7 +43,17 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   assert.ok(replies.some(r=>r.msg_id==='second' && r.content.includes('已有任务正在运行或等待审批')), 'second task gets busy response');
   const code = replies.find(r=>r.msg_id==='first' && r.content.includes('/deny ')).content.match(/\/deny ([a-f0-9]{32})/)[1];
   let input=''; child.stdin.on('data', b=>{ input += b; });
-  send('deny','/deny '+code); await tick(); assert.match(input,/"confirmed":false/, 'denial reaches Pi');
+  // A word decision consumes the single pending approval, so each word needs its own request.
+  for (const [id, word] of [['deny','n'], ['deny2','否']]) {
+    await tick();
+    child.stdout.write(JSON.stringify({type:'extension_ui_request',method:'confirm',title:'操作审批（具有进程当前权限）',id:'ui-'+id,message:'second operation'}) + String.fromCharCode(10));
+    await tick();
+    send(id, word); await tick();
+    assert.ok(replies.some(r => r.msg_id === id && r.content === '已拒绝。'), 'word "' + word + '" is acknowledged');
+    // The decision reply must not be treated as a new task prompt.
+    assert.ok(!new RegExp('"message":"' + word + '"').test(input), 'word "' + word + '" is not sent as a task');
+  }
+  assert.ok(replies.some(r => r.msg_id === 'first' && /回复“同意\/是\/y”/.test(r.content)), 'approval prompt lists accepted words');
   child.stdout.write(JSON.stringify({type:'agent_settled'})+'\n'); await tick();
   send('third','third task'); await tick(); assert.match(input,/third task/, 'new task accepted after completion');
   send('help','/help'); await tick();
