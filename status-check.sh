@@ -7,4 +7,4 @@ for service in pi-telegram.service pi-qq.service; do
   printf '%s: active=%s enabled=%s\n' "$service" "${active:-unknown}" "${enabled:-unknown}"
 done
 printf '%s\n' '自动测试与真实平台验证结果：本命令未验证，请查看最新测试输出和验证记录。'
-printf '%s\n' '审批链路验证完成前应保持服务停止、禁用；本命令不会更改服务。'
+printf '%s\n' '两个服务当前按设计启用开机自启；失败时按平台停止对应服务。本命令不会更改服务。'

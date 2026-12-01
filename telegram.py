@@ -92,7 +92,14 @@ class Pi:
                         pending_ui[req.code] = (ready, result)
                     try:
                         send_approval(details, req.code)
-                        ready.wait(295)
+                        # Wait in short slices so a dead Pi process ends the wait
+                        # immediately instead of holding the platform busy.
+                        deadline = time.monotonic() + 295
+                        while not ready.wait(1):
+                            if self.process is None or self.process.poll() is not None:
+                                break
+                            if time.monotonic() >= deadline:
+                                break
                     except Exception as exc:
                         logging.error('Approval delivery failed (%s)', type(exc).__name__)
                     finally:

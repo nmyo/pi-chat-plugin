@@ -18,12 +18,11 @@ const seen = new Map();
 const pendingApprovals = new Map();
 // A command is a slash followed by letters only; "/etc/hosts" is a path.
 const isCommand = text => /^\/[A-Za-z][A-Za-z0-9_-]*$/.test(text.split(/\s+/)[0] || '');
-const APPROVE_WORDS = ['同意', '是', '批准', 'y', 'yes', 'approve', 'ok'];
-const DENY_WORDS = ['拒绝', '否', 'n', 'no', 'deny'];
+const APPROVE_WORDS = ['同意', '批准', 'y', 'yes'];
+const DENY_WORDS = ['拒绝', '否', 'n', 'no'];
 const KNOWN_COMMANDS = ['/start', '/help', '/status', '/restart', '/sessions', '/aimodel'];
 const HELP_TEXT = '/start 查看连接状态\n/aimodel 查看或切换模型\n/sessions 管理和清理会话\n/status 查看系统负载、内存和硬盘\n/restart 重启服务';
 let activeMessage = null;
-let taskMessage = null;
 async function http(url, options={}) {
   const r = await fetch(url, {...options, signal: AbortSignal.timeout(20000)});
   if (!r.ok) throw new Error('HTTP '+r.status);
@@ -58,9 +57,9 @@ async function reply(msg, text) {
     try {
       await postReply(auth, msg.id, seq, chunk);
     } catch (err) {
-      // A failed passive reply is retried once with a fresh sequence number.
-      const detail = (err && err.message) || 'unknown';
-      if (process.env.PI_QQ_DEBUG === '1') console.error('SEND FAILED seq=' + seq + ' len=' + chunk.length + ' error=' + detail);
+      // A failed passive reply is retried once with a fresh sequence number; the
+      // reason is a fixed category so no message content reaches the log.
+      console.error('Reply send failed, retrying: ' + (err && err.code ? err.code : 'request'));
       await postReply(auth, msg.id, nextSeq(msg.id), chunk);
     }
   }
@@ -76,7 +75,6 @@ class Pi {
     const proc=this.proc;
     readline.createInterface({input:proc.stdout,crlfDelay:Infinity}).on('line',line=>{
       let e; try { e=JSON.parse(line); } catch { return; }
-      if (process.env.PI_QQ_DEBUG === '1') console.error('EVENT ' + (JSON.parse(line).type || '') + ' pending=' + !!this.pending);
       const p=this.pending; if (!p) return;
       if(e.type==='extension_ui_request') {
         if(e.method==='notify') p.text.push(e.message || '');
@@ -152,14 +150,13 @@ async function handle(d) {
   if (text === '/start') return reply(d, '已连接独立 QQ Pi 会话，具有主机 root 操作权限。');
   if (text === '/status') return reply(d, await systemStatus());
   activeMessage = d;
-  taskMessage = d;
   try {
     const answer = await pi.ask(text);
     await reply(d, answer);
   } catch {
     // The task outcome must always be visible; details stay out of the chat.
     await reply(d, '任务失败，请稍后重试。').catch(()=>{});
-  } finally { activeMessage = null; taskMessage = null; }
+  } finally { activeMessage = null; }
 }
 async function connect() {
   const auth=await getToken();

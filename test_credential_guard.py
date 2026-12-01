@@ -6,13 +6,15 @@ GATE = Path(__file__).with_name('extensions') / 'approval-gate.ts'
 
 
 class CredentialGuardTests(unittest.TestCase):
-    """Calls touching agent credential files are refused, never approved."""
+    """Calls touching protected agent files are refused, never approved."""
 
     def setUp(self):
         self.source = GATE.read_text(encoding='utf-8')
 
     def guard(self):
-        return self.source[self.source.find('const SECRET_PATHS'):self.source.find('export default function')]
+        start = self.source.find('const AGENT_DIR')
+        end = self.source.find('export default function')
+        return self.source[start:end]
 
     def test_guard_runs_before_approval_and_auto_allow(self):
         guard = self.source.find('credentialRisk')
@@ -22,24 +24,29 @@ class CredentialGuardTests(unittest.TestCase):
         self.assertLess(guard, read, 'guard must run before automatic reads')
         self.assertLess(guard, confirm, 'guard must run before approval prompt')
 
-    def test_protects_auth_and_models_files(self):
-        self.assertIn('/root/.pi/agent/auth.json', self.source)
-        self.assertIn('/root/.pi/agent/models.json', self.source)
+    def test_protected_files_are_exactly_the_documented_set(self):
+        self.assertIn("const SECRET_FILES = ['auth.json', 'models.json', 'models-store.json'];", self.source)
+        self.assertIn("const AGENT_DIR = '/root/.pi/agent';", self.source)
 
-    def test_reference_pattern_covers_split_and_expanded_names(self):
-        pattern = re.search(r'const SECRET_REFERENCE = /(.+)/i;', self.source).group(1)
-        probes = ['.pi/agent/auth.json', '/root/.pi/agent', 'auth" + ".json', "models' + '.json", 'PI_CODING_AGENT_DIR']
-        for probe in probes:
-            self.assertRegex(probe, re.compile(pattern, re.I), probe)
-
-    def test_bash_and_other_tools_refuse_without_approval(self):
+    def test_guard_refuses_the_protected_files_without_approval(self):
         block = self.guard()
-        self.assertIn("toolName === 'bash'", block)
-        self.assertIn('SECRET_REFERENCE.test(command)', block)
-        self.assertIn('SECRET_REFERENCE.test(allText)', block)
-        self.assertIn('texts.some((t) => SECRET_REFERENCE.test(t))', block)
+        self.assertIn('SECRET_PATHS.some', block)
+        self.assertIn('SECRET_NAME.test', block)
         self.assertIn("return '拒绝访问。';", block)
-        self.assertNotIn('已拒绝。', block.replace('拒绝访问。', ''))
+        self.assertNotIn('ctx.ui.confirm', block)
+
+    def test_unrelated_paths_are_not_refused(self):
+        pattern = re.search(r'const SECRET_NAME = /(.+)/i;', self.source).group(1)
+        compiled = re.compile(pattern, re.I)
+        for probe in ['auth.json', 'models.json', 'models-store.json', 'auth" + ".json']:
+            self.assertRegex(probe, compiled, probe)
+        for probe in ['/root/.pi/agent 是什么结构', '/etc/hosts', 'models.md']:
+            self.assertNotRegex(probe, compiled, probe)
+
+    def test_truncated_summaries_are_refused(self):
+        self.assertIn('summary.length > 1100', self.source)
+        self.assertIn('无法完整展示', self.source)
+        self.assertNotIn('command.slice(0, 500)', self.source)
 
 
 if __name__ == '__main__':

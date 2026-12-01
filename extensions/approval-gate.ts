@@ -2,18 +2,14 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 
 // This is an application-level gate, not an OS privilege boundary. It must
 // only be deployed together with an authenticated approval-capable RPC host.
-const SECRET_PATHS = [
-  '/root/.pi/agent/auth.json',
-  '/root/.pi/agent/models.json',
-];
-const SECRET_NAME = /(auth|models)\.json/i;
-// Anything that could name the agent credential directory or those files,
-// including split string literals and shell expansions.
-const SECRET_REFERENCE = /(\.pi[\/\\]+agent|auth["'\s+]*\.?["'\s+]*json|models["'\s+]*\.?["'\s+]*json|PI_CODING_AGENT_DIR)/i;
+const AGENT_DIR = '/root/.pi/agent';
+const SECRET_FILES = ['auth.json', 'models.json', 'models-store.json'];
+const SECRET_PATHS = SECRET_FILES.map((name) => AGENT_DIR + '/' + name);
+// Names may be split or interpolated, so match the file name shape too.
+const SECRET_NAME = /(auth|models|models-store)["'\s+]*\.?["'\s+]*json|PI_CODING_AGENT_DIR/i;
 
 // Exact, single built-in commands that run without approval. No prefix matching.
-const AUTO_COMMANDS = ['pwd', 'id -u', '/status', '/start', '/aimodel', '/aimodel default',
-  '/sessions', '/sessions list', '/sessions help'];
+const AUTO_COMMANDS = ['pwd', 'id -u'];
 // Application-level protection only: this stops accidental disclosure through
 // the agent, not a root process that deliberately reads credentials.
 function credentialRisk(toolName: string, input: Record<string, unknown>): string | undefined {
@@ -25,19 +21,14 @@ function credentialRisk(toolName: string, input: Record<string, unknown>): strin
     return undefined;
   }
   if (toolName === 'bash') {
-    // Commands touching the auth file are refused outright instead of being
+    // Commands touching a protected file are refused outright instead of being
     // offered for approval: approval must not be a path to leaking keys.
     const command = typeof input.command === 'string' ? input.command : '';
     const allText = Object.values(input).filter((value): value is string => typeof value === 'string').join('\n');
-    if (SECRET_PATHS.some((p) => command.includes(p)) || SECRET_REFERENCE.test(command) || SECRET_REFERENCE.test(allText)) {
+    if (SECRET_PATHS.some((p) => command.includes(p)) || SECRET_NAME.test(command) || SECRET_NAME.test(allText)) {
       return '拒绝访问。';
     }
     return undefined;
-  }
-  // Any other tool that references the credential directory or files is
-  // refused as well, so no path through another tool reaches them.
-  if (texts.some((t) => SECRET_REFERENCE.test(t))) {
-    return '拒绝访问。';
   }
   if (['grep', 'glob', 'find'].includes(toolName) && texts.some((t) => SECRET_NAME.test(t) || SECRET_PATHS.some((p) => t.includes(p)))) {
     return '拒绝访问。';
@@ -68,8 +59,9 @@ export default function (pi: ExtensionAPI) {
       const path = typeof input.path === 'string' ? input.path : undefined;
       const command = typeof input.command === 'string' ? input.command : undefined;
       const summary = JSON.stringify({ tool: event.toolName, ...(path !== undefined ? { path } : {}), ...(command !== undefined ? { command } : {}), input: event.input }, null, 2);
-      details = summary.length <= 1100 ? summary : JSON.stringify({ tool: event.toolName, ...(path !== undefined ? { path } : {}), ...(command !== undefined ? { command: command.slice(0, 500) } : {}), note: '操作内容已省略；目标或影响可能不完整。' }, null, 2);
-      if (details.length > 1100) return { block: true, reason: '操作目标过长，无法展示，已拒绝。' };
+      // Approving a truncated summary would authorize an unseen operation.
+      if (summary.length > 1100) return { block: true, reason: '操作内容过长，无法完整展示，已拒绝。' };
+      details = summary;
     } catch {
       return { block: true, reason: '无法生成审批摘要，已拒绝。' };
     }

@@ -10,7 +10,7 @@ const common = {...JSON.parse(fs.readFileSync(path.join(__dirname,'pi-defaults.j
 const session = settings[platform]?.session_dir;
 if (!session || !['node','cli','work_dir','agent_dir','provider','model'].every(k=>typeof common[k]==='string' && common[k])) throw new Error('Incomplete Pi configuration');
 const args = [common.cli,'--mode','rpc'];
-const SECRET_INSTRUCTION = '禁止输出 /root/.pi/agent/auth.json 与 models.json 的内容。\n';
+const SECRET_INSTRUCTION = '禁止输出 /root/.pi/agent 下 auth.json、models.json、models-store.json 的内容。\n';
 const platformInstruction = '回复用纯文本，不用 Markdown，列举用编号。回答简短，先给结论，不复述已知信息。';
 args.push('--append-system-prompt', SECRET_INSTRUCTION + platformInstruction);
 args.push('--no-extensions','-e',path.join(__dirname,'extensions/session-manager.ts'),'-e',path.join(__dirname,'extensions/approval-gate.ts'),'--no-mcp','--no-skills','--no-prompt-templates','--no-context-files','--agent-dir',common.agent_dir,'--session-dir',session,'--continue','--provider',common.provider,'--model',common.model);
