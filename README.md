@@ -10,6 +10,8 @@ Pi package 安装、桥接部署和分支工作流见 [docs/deployment.md](docs/
 
 两个平台均支持 `/start`、`/help`、`/status`、`/aimodel`、`/sessions`、`/restart`；`/restart` 只重启所在平台服务，会中断该平台正在执行的任务。会话清理不可用（尚未接入统一审批），`/sessions` 仅列出会话。以 `/` 开头且为单个词的未知命令回复“无此命令。”；路径（如 `/var/log`）按普通消息处理。
 
+图片、视频、文档和语音消息会下载到 `/home/pi/uploads/<平台>/`，再以文件路径提示模型处理。单文件上限 5G；磁盘剩余空间低于 2G 时拒绝接收；超过平台下载上限时提示失败。Pi 的 RPC 只接受图片内容，视频不会直接进入模型上下文。
+
 ## 组件与边界
 
 - `extensions/approval-gate.ts` 是 Pi 工具调用的统一审查入口；桥接器验证平台身份并转发审批。审批摘要超长时直接拒绝，不截断后放行。`approval.py` 为 Telegram 保存一次性审批状态，QQ 维护独立状态。

@@ -127,6 +127,62 @@ class Pi:
         self.process = None
         return 'Pi 进程已退出，请稍后重试。'
 
+UPLOAD_DIR = Path('/home/pi/uploads/telegram')
+MAX_MEDIA_BYTES = 5 * 1024 ** 3
+MIN_FREE_BYTES = 2 * 1024 ** 3
+MEDIA_KINDS = {
+    'video': ('.mp4', 'media'), 'video_note': ('.mp4', 'media'), 'animation': ('.mp4', 'animation'),
+    'photo': ('.jpg', 'photo'), 'document': ('', 'document'), 'audio': ('.mp3', 'audio'), 'voice': ('.ogg', 'media'),
+}
+
+
+def media_ref(msg):
+    for kind in MEDIA_KINDS:
+        value = msg.get(kind)
+        if value:
+            return kind, value
+    return None, None
+
+
+def file_id_of(kind, value):
+    if kind == 'photo':
+        return max(value, key=lambda p: p.get('file_size', 0)).get('file_id')
+    return (value or {}).get('file_id')
+
+
+def receive_media(kind, value):
+    """Download an attachment to the uploads directory and return its path.
+
+    Size, free space and the Bot API limit are checked before downloading; any
+    failure returns a short reason instead of a partial file.
+    """
+    expected = value.get('file_size') if kind != 'photo' else max((p.get('file_size', 0) for p in value), default=0)
+    ext, preferred = MEDIA_KINDS[kind]
+    if preferred != 'document' or kind == 'document':
+        name = (value.get('file_name') if isinstance(value, dict) else None) or ''
+        suffix = Path(name).suffix or ext
+    else:
+        suffix = ext
+    file_id = file_id_of(kind, value)
+    info = api('getFile', {'file_id': file_id})
+    size = info.get('file_size') or expected or 0
+    if size > MAX_MEDIA_BYTES:
+        return None, '文件超过 5G 上限。'
+    if shutil.disk_usage('/').free - size < MIN_FREE_BYTES:
+        return None, '磁盘剩余空间不足，已拒绝接收。'
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    target = UPLOAD_DIR / (info.get('file_unique_id', 'file') + suffix)
+    url = 'https://api.telegram.org/file/bot' + TOKEN + '/' + info['file_path']
+    try:
+        with urllib.request.urlopen(url, timeout=300) as response, open(target, 'wb') as out:
+            shutil.copyfileobj(response, out, 1024 * 1024)
+    except Exception as exc:
+        target.unlink(missing_ok=True)
+        logging.error('Media download failed (%s)', type(exc).__name__)
+        return None, '下载失败（可能超过平台文件上限）。'
+    return str(target), None
+
+
 def send_approval(details, code):
     # Buttons are bound to the confirmation code for this exact operation.
     keyboard = {'inline_keyboard': [[
@@ -250,7 +306,19 @@ while True:
                 continue
             text = msg.get('text')
             if not text:
-                send('目前只支持文字消息。')
+                kind, value = media_ref(msg)
+                if not kind:
+                    send('目前只支持文字、图片和视频消息。')
+                    continue
+                if busy.locked():
+                    send('已有任务正在运行或等待审批，请处理后重试。')
+                    continue
+                path, reason = receive_media(kind, value)
+                if not path:
+                    send(reason)
+                    continue
+                text = '已收到文件：' + path + '\n请根据该文件作答。'
+                send('已收到文件，正在处理。')
             elif is_command(text) and text.split()[0] not in KNOWN_COMMANDS:
                 # Only a bare command word is treated as a command; paths such as
                 # /var/log are ordinary messages and reach the model.

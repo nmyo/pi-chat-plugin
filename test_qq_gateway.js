@@ -59,6 +59,13 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   child.stdout.write(JSON.stringify({type:'agent_settled'})+String.fromCharCode(10)); await tick();
   assert.ok(replies.some(r=>/无法处理|自动拒绝/.test(r.content)), 'undisplayable approval is reported');
   send('third','third task'); await tick(); assert.match(input,/third task/, 'new task accepted after completion');
+  // Media messages are downloaded then answered; a missing URL is refused locally.
+  child.stdout.write(JSON.stringify({type:'agent_settled'})+String.fromCharCode(10)); await tick();
+  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'media2',content:'',attachments:[{url:'',size:10,content_type:'video',filename:'a.mp4'}],author:{user_openid:'owner'}}});
+  await tick(); await tick();
+  await new Promise(r=>setTimeout(r,50));
+  assert.ok(replies.some(r=>r.msg_id==='media2' && r.content.includes('无法获取文件地址')), 'attachment without url is refused: ' + JSON.stringify(replies.filter(r=>r.msg_id==='media2')));
+  assert.ok(!/"message":"已收到文件/.test(input), 'refused attachment is not sent to Pi');
   send('help','/help'); await tick();
   assert.ok(replies.some(r=>r.msg_id==='help' && r.content.includes('/aimodel')), 'help lists commands');
   send('pathlike','/var/log 是什么'); await tick();

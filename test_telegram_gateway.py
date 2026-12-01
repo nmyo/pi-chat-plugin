@@ -34,6 +34,15 @@ class TelegramGatewayTests(unittest.TestCase):
         self.assertIn("re.fullmatch(r'/[A-Za-z][A-Za-z0-9_-]*', first)", source)
         self.assertIn('is_command(text) and text.split()[0] not in KNOWN_COMMANDS', source)
 
+    def test_media_limits_and_kinds(self):
+        source = Path('telegram.py').read_text(encoding='utf-8')
+        self.assertIn('MAX_MEDIA_BYTES = 5 * 1024 ** 3', source)
+        self.assertIn('MIN_FREE_BYTES = 2 * 1024 ** 3', source)
+        for kind in ["'video'", "'photo'", "'document'", "'audio'", "'voice'"]:
+            self.assertIn(kind, source)
+        self.assertIn('文件超过 5G 上限。', source)
+        self.assertIn('磁盘剩余空间不足，已拒绝接收。', source)
+
     def test_help_lists_bridge_commands(self):
         source = Path('telegram.py').read_text(encoding='utf-8')
         self.assertIn("'/help'", source)

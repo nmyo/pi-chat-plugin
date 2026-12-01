@@ -138,10 +138,74 @@ async function systemStatus() {
   const swapUsed = mem.SwapTotal - mem.SwapFree;
   return `系统负载（1、5、15分钟）：${os.loadavg().map(n=>n.toFixed(2)).join('、')}\nCPU 逻辑核心数：${os.cpus().length}\n内存已用：${((mem.MemTotal-mem.MemAvailable)/1048576).toFixed(2)} GiB / ${(mem.MemTotal/1048576).toFixed(2)} GiB\n可用内存：${(mem.MemAvailable/1048576).toFixed(2)} GiB\nSwap 已用：${(swapUsed/1048576).toFixed(2)} GiB / ${(mem.SwapTotal/1048576).toFixed(2)} GiB\n根目录硬盘已用：${((total-free)/gib).toFixed(2)} GiB / ${(total/gib).toFixed(2)} GiB，可用 ${(free/gib).toFixed(2)} GiB`;
 }
+// Attachments are stored locally and referenced by path; Pi receives a text
+// prompt because its RPC accepts images only.
+const httpClient = require('http');
+const httpsClient = require('https');
+const uploadsDir = '/home/pi/uploads/qq';
+const MAX_MEDIA_BYTES = 5 * 1024 ** 3;
+const MIN_FREE_BYTES = 2 * 1024 ** 3;
+
+function attachmentOf(d) {
+  const list = d && d.attachments;
+  return Array.isArray(list) && list[0] ? list[0] : null;
+}
+
+function downloadTo(url, target, limitBytes) {
+  return new Promise((resolve, reject) => {
+    const client = url.startsWith('https:') ? httpsClient : httpClient;
+    const req = client.get(url, {timeout: 60000}, res => {
+      if (res.statusCode !== 200) { res.resume(); return reject(new Error('HTTP ' + res.statusCode)); }
+      let size = 0;
+      const out = fs.createWriteStream(target);
+      res.on('data', chunk => {
+        size += chunk.length;
+        if (size > limitBytes) { req.destroy(); out.destroy(); reject(new Error('too large')); }
+      });
+      res.pipe(out);
+      out.on('finish', () => out.close(() => resolve(size)));
+      out.on('error', reject);
+    });
+    req.on('timeout', () => req.destroy(new Error('timeout')));
+    req.on('error', reject);
+  });
+}
+
+async function receiveAttachment(att) {
+  const declared = Number(att.size || 0);
+  if (declared > MAX_MEDIA_BYTES) return {reason: '文件超过 5G 上限。'};
+  const free = fs.statfsSync('/').bavail * fs.statfsSync('/').bsize;
+  if (free - declared < MIN_FREE_BYTES) return {reason: '磁盘剩余空间不足，已拒绝接收。'};
+  if (!att.url) return {reason: '无法获取文件地址。'};
+  fs.mkdirSync(uploadsDir, {recursive: true});
+  const ext = (att.filename && path.extname(att.filename)) || (att.content_type === 'video' ? '.mp4' : '');
+  const target = path.join(uploadsDir, String(att.filename || 'file').replace(/[^\w.-]/g, '_') + ext);
+  try {
+    await downloadTo(att.url, target, MAX_MEDIA_BYTES);
+  } catch (err) {
+    try { fs.rmSync(target, {force: true}); } catch {}
+    console.error('Attachment download failed: ' + (err && err.message ? err.message.slice(0, 30) : 'error'));
+    return {reason: '下载失败（可能是链接过期或文件过大）。'};
+  }
+  return {path: target};
+}
+
 async function handle(d) {
   if (!d || d.author?.user_openid !== owner || !d.id) return;
   const text=(d.content||'').trim();
-  if (!text) return reply(d,'目前只支持文字消息。');
+  if (!text) {
+    const att = attachmentOf(d);
+    if (!att) return reply(d,'目前只支持文字、图片和视频消息。');
+    const received = await receiveAttachment(att);
+    if (!received.path) return reply(d, received.reason);
+    try {
+      const answer = await pi.ask('已收到文件：' + received.path + '\n请根据该文件作答。');
+      await reply(d, answer);
+    } catch {
+      await reply(d, '任务失败，请稍后重试。');
+    }
+    return;
+  }
   if (text === '/restart') {
     await reply(d, '正在重启 QQ 服务，请稍候。');
     await execFileAsync('/usr/bin/systemctl', ['--no-block','restart','pi-qq.service']);
