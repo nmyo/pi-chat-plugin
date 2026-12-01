@@ -38,10 +38,9 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   const send=(id,content,author='owner')=>socket.message({t:'C2C_MESSAGE_CREATE',d:{id,content,author:{user_openid:author}}});
   send('first','first task'); await tick(); assert.ok(child, 'first task starts Pi');
   child.stdout.write(JSON.stringify({type:'extension_ui_request',method:'confirm',title:'操作审批（具有进程当前权限）',id:'ui1',message:'test operation'})+'\n');
-  await tick(); assert.ok(replies.some(r=>r.msg_id==='first' && r.content.includes('/deny ')), 'approval displayed');
+  await tick(); assert.ok(replies.some(r=>r.msg_id==='first' && r.content.includes('回复“同意/是/y”')), 'approval displayed');
   send('second','second task'); await tick();
   assert.ok(replies.some(r=>r.msg_id==='second' && r.content.includes('已有任务正在运行或等待审批')), 'second task gets busy response');
-  const code = replies.find(r=>r.msg_id==='first' && r.content.includes('/deny ')).content.match(/\/deny ([a-f0-9]{32})/)[1];
   let input=''; child.stdin.on('data', b=>{ input += b; });
   // A word decision consumes the single pending approval, so each word needs its own request.
   for (const [id, word] of [['deny','n'], ['deny2','否']]) {

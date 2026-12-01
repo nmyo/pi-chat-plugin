@@ -201,7 +201,7 @@ try:
 except Exception as exc:
     logging.warning('Startup notification failed (%s)', type(exc).__name__)
 offset = None
-KNOWN_COMMANDS = {'/start', '/help', '/status', '/restart', '/sessions', '/aimodel', '/approve', '/deny'}
+KNOWN_COMMANDS = {'/start', '/help', '/status', '/restart', '/sessions', '/aimodel'}
 HELP_TEXT = "\n".join([
     "/start 查看连接状态",
     "/aimodel 查看或切换模型",
@@ -236,26 +236,6 @@ while True:
             text = msg.get('text')
             if not text:
                 send('目前只支持文字消息。')
-            elif text.startswith('/approve ') or text.startswith('/deny '):
-                # Textual fallback if the platform button cannot be used.
-                parts = text.split()
-                if len(parts) != 2:
-                    send('审批格式无效。')
-                    continue
-                allow = parts[0] == '/approve'
-                with pending_lock:
-                    pending = pending_ui.get(parts[1])
-                    operation = approvals.decide('telegram', str(USER_ID), parts[1], allow)
-                    if pending and (operation is not None or not allow):
-                        pending[1]['approved'] = operation is not None
-                        pending[0].set()
-                        try:
-                            api('editMessageReplyMarkup', {'chat_id': USER_ID, 'message_id': pending[1].get('message_id'), 'reply_markup': {'inline_keyboard': []}})
-                        except Exception as exc:
-                            logging.warning('Approval keyboard update failed (%s)', type(exc).__name__)
-                        send('已同意。' if operation is not None else '已拒绝。')
-                    else:
-                        send('审批不存在、已过期或已处理。')
             elif text.startswith('/') and text.split()[0] not in KNOWN_COMMANDS:
                 # Unknown slash commands are answered locally; they must never
                 # reach the model or trigger an approval prompt.

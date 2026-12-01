@@ -18,7 +18,7 @@ const seen = new Map();
 const pendingApprovals = new Map();
 const APPROVE_WORDS = ['同意', '是', '批准', 'y', 'yes', 'approve', 'ok'];
 const DENY_WORDS = ['拒绝', '否', 'n', 'no', 'deny'];
-const KNOWN_COMMANDS = ['/start', '/help', '/status', '/restart', '/sessions', '/aimodel', '/approve', '/deny'];
+const KNOWN_COMMANDS = ['/start', '/help', '/status', '/restart', '/sessions', '/aimodel'];
 const HELP_TEXT = '/start 查看连接状态\n/aimodel 查看或切换模型\n/sessions 管理和清理会话\n/status 查看系统负载、内存和硬盘\n/restart 重启服务';
 let activeMessage = null;
 async function http(url, options={}) {
@@ -61,12 +61,12 @@ class Pi {
           }, 295000);
           pendingApprovals.set(code,{id:e.id,proc,timer});
           // Single QQ message, ensuring the entire operation is visible before approval.
-          if (('操作审批：\n'+e.message+'\n\n/approve '+code+'\n/deny '+code+'\n5分钟内有效').length > 1400) {
+          if (('操作审批：\n'+e.message+'\n\n回复“同意”或“拒绝”\n5分钟内有效').length > 1400) {
             clearTimeout(timer); pendingApprovals.delete(code);
             proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:e.id,confirmed:false})+'\n');
             return;
           }
-          reply(activeMessage,'操作审批（5分钟内有效）\n'+e.message+'\n\n回复“同意/是/y”继续，或“拒绝/否/n”结束任务。也可用 /approve '+code+' 或 /deny '+code).catch(()=>{
+          reply(activeMessage,'操作审批（5分钟内有效）\n'+e.message+'\n\n回复“同意/是/y”继续，或“拒绝/否/n”结束任务。').catch(()=>{
             const entry=pendingApprovals.get(code);
             if(entry){clearTimeout(entry.timer);pendingApprovals.delete(code);if(proc.stdin.writable)proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:e.id,confirmed:false})+'\n');}
           });
@@ -146,7 +146,7 @@ async function connect() {
     else if(p.t==='READY'){session=p.d.session_id;console.log('QQ gateway ready');}
     else if(p.t==='RESUMED') console.log('QQ gateway resumed');
     else if(p.t==='C2C_MESSAGE_CREATE') {
-      const d=p.d, text=(d?.content||'').trim(), word=text.toLowerCase(), match=/^\/(approve|deny) ([a-f0-9]{32})$/.exec(text);
+      const d=p.d, text=(d?.content||'').trim(), word=text.toLowerCase();
       if (!d || d.author?.user_openid !== owner || !d.id || seen.has(d.id)) return;
       seen.set(d.id, Date.now()); if (seen.size > 1000) seen.delete(seen.keys().next().value);
       if(APPROVE_WORDS.includes(word) || DENY_WORDS.includes(word)) {
@@ -164,14 +164,6 @@ async function connect() {
         // only a short decision notice is sent now and never a fake "no reply".
         reply(d, '已同意，继续执行。').catch(()=>console.error('Approval reply failed'));
         return;
-      }
-      if(match) {
-        const entry=pendingApprovals.get(match[2]);
-        if(entry) {
-          pendingApprovals.delete(match[2]); clearTimeout(entry.timer);
-          if(entry.proc.stdin.writable) entry.proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:entry.id,confirmed:match[1]==='approve'})+'\n');
-          reply(d,match[1]==='approve'?'已同意。':'已拒绝。').catch(()=>console.error('Approval reply failed'));
-        } else reply(d,'审批不存在、已过期或已处理。').catch(e=>console.error('Approval reply failed'));
       } else if (text.startsWith('/') && !KNOWN_COMMANDS.includes(text.split(/\s+/)[0])) {
         // Unknown slash commands are answered locally; they never reach Pi.
         reply(d,'无此命令。').catch(()=>console.error('Command reply failed'));
