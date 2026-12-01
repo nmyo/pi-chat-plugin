@@ -6,12 +6,14 @@ const crypto = require('crypto');
 const {promisify} = require('util');
 const execFileAsync = promisify(execFile);
 const readline = require('readline');
-const config = JSON.parse(fs.readFileSync('/etc/pi-telegram/platforms.json', 'utf8')).qq;
+const path = require('path');
+const settings = JSON.parse(fs.readFileSync('/etc/pi-telegram/platforms.json', 'utf8'));
+const config = settings.qq;
 const appId = fs.readFileSync(config.appid_file,'utf8').trim();
 const secret = fs.readFileSync(config.secret_file,'utf8').trim();
 const owner = fs.readFileSync(config.user_openid_file,'utf8').trim();
 let token, expires = 0, session, seq = null, ws, heartbeat, ack = true;
-let queue = Promise.resolve();
+let taskBusy = false;
 const seen = new Map();
 const pendingApprovals = new Map();
 let activeMessage = null;
@@ -37,8 +39,8 @@ async function reply(msg, text) {
 class Pi {
   constructor() { this.proc = null; this.pending = null; }
   start() {
-    const args=['/opt/pi-telegram/runtime/node_modules/@earendil-works/pi-coding-agent/dist/cli.js','--mode','rpc','--no-extensions','-e','/opt/pi-telegram/plugin/extensions/session-manager.ts','-e','/opt/pi-telegram/plugin/extensions/approval-gate.ts','--no-mcp','--no-skills','--no-prompt-templates','--no-context-files','--agent-dir','/var/lib/pi-telegram/agent','--session-dir',config.session_dir,'--continue','--provider','api','--model','gpt-6.1-terra'];
-    this.proc=spawn('/opt/pi-telegram/node/node',args,{cwd:'/home/pi',env:{HOME:'/root',PATH:'/opt/pi-telegram/node:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',LANG:'C.UTF-8',PI_APPROVAL_HOST_READY:'1'},stdio:['pipe','pipe','ignore']});
+    const args=[path.join(__dirname,'pi-launch.js'),'qq'];
+    this.proc=spawn('/opt/pi-telegram/node/node',args,{cwd:__dirname,env:{HOME:'/root',PATH:'/opt/pi-telegram/node:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',LANG:'C.UTF-8',PI_APPROVAL_HOST_READY:'1',PI_MODEL_SWITCH_REQUEST:process.env.PI_MODEL_SWITCH_REQUEST || ''},stdio:['pipe','pipe','ignore']});
     const proc=this.proc;
     readline.createInterface({input:proc.stdout,crlfDelay:Infinity}).on('line',line=>{
       let e; try { e=JSON.parse(line); } catch { return; }
@@ -75,7 +77,12 @@ class Pi {
       if(e.type==='agent_settled') this.finish(p.text.join('\n') || (p.errors.length ? '模型请求失败：'+p.errors.join('; ') : ''));
     });
     proc.on('error',()=>{if(this.proc===proc){this.proc=null;this.finish('Pi 启动失败。');}});
-    proc.on('exit',()=>{if(this.proc===proc){this.proc=null;this.finish('Pi 进程已退出。');}});
+    proc.on('exit',()=>{
+      for (const [code, entry] of pendingApprovals) {
+        if (entry.proc === proc) { clearTimeout(entry.timer); pendingApprovals.delete(code); }
+      }
+      if(this.proc===proc){this.proc=null;this.finish('Pi 进程已退出。');}
+    });
   }
   finish(text) { if(this.pending){const p=this.pending;this.pending=null;clearTimeout(p.timer);p.resolve(text);} }
   ask(text) {
@@ -97,8 +104,6 @@ async function systemStatus() {
 }
 async function handle(d) {
   if (!d || d.author?.user_openid !== owner || !d.id) return;
-  if (seen.has(d.id)) return;
-  seen.set(d.id,Date.now()); if(seen.size>1000) seen.delete(seen.keys().next().value);
   const text=(d.content||'').trim();
   if (!text) return reply(d,'目前只支持文字消息。');
   if (text === '/restart') {
@@ -106,10 +111,12 @@ async function handle(d) {
     await execFileAsync('/usr/bin/systemctl', ['--no-block','restart','pi-qq.service']);
     return;
   }
+  if (text === '/start') return reply(d, '已连接独立 QQ Pi 会话，具有主机 root 操作权限。');
+  if (text === '/status') return reply(d, await systemStatus());
   activeMessage = d;
   try {
-    const answer= text==='/start' ? '已连接独立 QQ Pi 会话，具有主机 root 操作权限。' : text==='/status' ? await systemStatus() : await pi.ask(text);
-    await reply(d,answer);
+    const answer = await pi.ask(text);
+    await reply(d, answer);
   } finally { activeMessage = null; }
 }
 async function connect() {
@@ -129,17 +136,26 @@ async function connect() {
     else if(p.t==='RESUMED') console.log('QQ gateway resumed');
     else if(p.t==='C2C_MESSAGE_CREATE') {
       const d=p.d, text=(d?.content||'').trim(), match=/^\/(approve|deny) ([a-f0-9]{32})$/.exec(text);
-      if(match && d.author?.user_openid===owner && d.id) {
+      if (!d || d.author?.user_openid !== owner || !d.id || seen.has(d.id)) return;
+      seen.set(d.id, Date.now()); if (seen.size > 1000) seen.delete(seen.keys().next().value);
+      if(match) {
         const entry=pendingApprovals.get(match[2]);
         if(entry) {
           pendingApprovals.delete(match[2]); clearTimeout(entry.timer);
           if(entry.proc.stdin.writable) entry.proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:entry.id,confirmed:match[1]==='approve'})+'\n');
-          reply(d,match[1]==='approve'?'已同意。':'已拒绝。').catch(e=>console.error('Approval reply failed:',e.message));
-        } else reply(d,'审批不存在、已过期或已处理。').catch(e=>console.error('Approval reply failed:',e.message));
-      } else queue=queue.then(()=>handle(d)).catch(e=>console.error('Message processing failed:',e.message));
+          reply(d,match[1]==='approve'?'已同意。':'已拒绝。').catch(e=>console.error('Approval reply failed'));
+        } else reply(d,'审批不存在、已过期或已处理。').catch(e=>console.error('Approval reply failed'));
+      } else if (['/start', '/status', '/restart'].includes(text)) {
+        handle(d).catch(e=>console.error('Message processing failed'));
+      } else if (taskBusy) {
+        reply(d,'已有任务正在运行或等待审批，请处理后重试。').catch(e=>console.error('Busy reply failed'));
+      } else {
+        taskBusy = true;
+        handle(d).catch(e=>console.error('Message processing failed')).finally(()=>{ taskBusy = false; });
+      }
     }
   });
   ws.addEventListener('error',()=>console.error('Gateway connection error'));
-  ws.addEventListener('close',e=>{clearInterval(heartbeat);ack=true;console.error('Gateway closed:',e.code);setTimeout(()=>connect().catch(e=>{console.error('Reconnect failed:',e.message);process.exit(1);}),5000);});
+  ws.addEventListener('close',e=>{clearInterval(heartbeat);ack=true;console.error('Gateway closed');setTimeout(()=>connect().catch(e=>{console.error('Reconnect failed');process.exit(1);}),5000);});
 }
-connect().catch(e=>{console.error('Startup failed:',e.message);process.exit(1);});
+connect().catch(()=>{console.error('Startup failed');process.exit(1);});

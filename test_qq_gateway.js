@@ -1,0 +1,61 @@
+'use strict';
+// Exercise the real gateway handler with external QQ HTTP/WebSocket and Pi RPC boundaries simulated.
+const assert = require('node:assert/strict');
+const {EventEmitter} = require('node:events');
+const {PassThrough} = require('node:stream');
+const vm = require('node:vm');
+const fs = require('node:fs');
+const realRequire = require;
+const replies = [];
+let socket, child;
+class FakeWebSocket {
+  static OPEN = 1;
+  constructor() { socket = this; this.handlers = {}; this.readyState = 1; }
+  addEventListener(name, fn) { this.handlers[name] = fn; }
+  send() {}
+  message(data) { this.handlers.message({data: JSON.stringify(data)}); }
+}
+const fakeFs = {...fs, readFileSync(path, ...args) {
+  if (path === '/etc/pi-telegram/platforms.json') return JSON.stringify({qq:{appid_file:'/fake/id',secret_file:'/fake/secret',user_openid_file:'/fake/owner',session_dir:'/tmp'}});
+  if (path === '/fake/owner') return 'owner';
+  if (path.startsWith('/fake/')) return 'dummy';
+  return fs.readFileSync(path, ...args);
+}};
+function spawn() {
+  child = new EventEmitter(); child.stdout = new PassThrough(); child.stdin = new PassThrough(); child.exitCode = null;
+  child.kill = () => { child.exitCode = 0; child.emit('exit'); };
+  return child;
+}
+const context = {__dirname, require(name) { if(name==='fs') return fakeFs; if(name==='child_process') return {spawn,execFile(){}}; return realRequire(name); }, console, WebSocket:FakeWebSocket, AbortSignal, setTimeout, clearTimeout, setInterval, clearInterval, process, fetch:async (url, opts={}) => {
+  if (url.includes('getAppAccessToken')) return {ok:true,json:async()=>({access_token:'fake',expires_in:3600})};
+  if (url.endsWith('/gateway')) return {ok:true,json:async()=>({url:'wss://fake'})};
+  replies.push(JSON.parse(opts.body)); return {ok:true,json:async()=>({})};
+}};
+vm.runInNewContext(fs.readFileSync(__dirname+'/qq.js','utf8'),context,{filename:'qq.js'});
+const tick = () => new Promise(r=>setTimeout(r,20));
+(async()=>{
+  await tick();
+  const send=(id,content,author='owner')=>socket.message({t:'C2C_MESSAGE_CREATE',d:{id,content,author:{user_openid:author}}});
+  send('first','first task'); await tick(); assert.ok(child, 'first task starts Pi');
+  child.stdout.write(JSON.stringify({type:'extension_ui_request',method:'confirm',title:'操作审批（具有进程当前权限）',id:'ui1',message:'test operation'})+'\n');
+  await tick(); assert.ok(replies.some(r=>r.msg_id==='first' && r.content.includes('/deny ')), 'approval displayed');
+  send('second','second task'); await tick();
+  assert.ok(replies.some(r=>r.msg_id==='second' && r.content.includes('已有任务正在运行或等待审批')), 'second task gets busy response');
+  const code = replies.find(r=>r.msg_id==='first' && r.content.includes('/deny ')).content.match(/\/deny ([a-f0-9]{32})/)[1];
+  let input=''; child.stdin.on('data', b=>{ input += b; });
+  send('deny','/deny '+code); await tick(); assert.match(input,/"confirmed":false/, 'denial reaches Pi');
+  child.stdout.write(JSON.stringify({type:'agent_settled'})+'\n'); await tick();
+  send('third','third task'); await tick(); assert.match(input,/third task/, 'new task accepted after completion');
+  child.kill(); console.log('QQ gateway busy/approval regression passed');
+  const errorLogs=[]; const originalError=console.error; console.error=(...args)=>errorLogs.push(args.map(String).join(' '));
+  context.process={...process, exit(){}};
+  const originalFetch=context.fetch;
+  context.fetch=async()=>{ const error=new Error('SECRET_MARKER'); error.stack='SECRET_STACK'; throw error; };
+  socket.handlers.close({code:1006});
+  await new Promise(r=>setTimeout(r,20));
+  context.fetch=originalFetch;
+  console.error=originalError;
+  assert.ok(errorLogs.length>0, 'failure is reported');
+  assert.ok(errorLogs.every(line=>!line.includes('SECRET_MARKER') && !line.includes('SECRET_STACK')), 'error text is not logged');
+  console.log('QQ log redaction regression passed');
+})().catch(e=>{console.error(e); process.exitCode=1; if(child)child.kill();});
