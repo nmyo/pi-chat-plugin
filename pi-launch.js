@@ -14,13 +14,18 @@ const configuredEndpoints = (() => { try { return JSON.parse(process.env.PI_MODE
 const modelEndpoints = Object.fromEntries(Object.entries(common.models || {}).filter(([, p]) => p?.baseUrl).map(([id, p]) => [id, p.baseUrl]));
 const args = [common.cli,'--mode','rpc'];
 const SECRET_INSTRUCTION = '禁止输出 /root/.pi/agent 下 auth.json、models.json、models-store.json 的内容。\n';
+const platformName = platform === 'telegram' ? 'Telegram' : 'QQ';
+// Each bridge is its own channel: replies and scheduled notifications belong to
+// the platform the message came from, never the other bridge.
+const replyTo = `当前消息来自 ${platformName}，所有回复与定时通知都必须发回 ${platformName}，不要使用另一个平台的接口或凭据。\n`;
+const scheduleRule = '定时任务只能通过 /home/pi/pi-schedule.sh 创建（例如：/home/pi/pi-schedule.sh once 5m "提醒内容" 或 /home/pi/pi-schedule.sh daily 09:30 "内容"），不要自己起 sleep 进程或修改其他平台脚本。\n';
 const platformInstruction = '回复用纯文本，不用 Markdown，列举用编号。回答简短，先给结论，不复述已知信息。';
-args.push('--append-system-prompt', SECRET_INSTRUCTION + platformInstruction);
+args.push('--append-system-prompt', SECRET_INSTRUCTION + replyTo + scheduleRule + platformInstruction);
 args.push('--no-extensions','-e',path.join(__dirname,'extensions/session-manager.ts'),'-e',path.join(__dirname,'extensions/approval-gate.ts'),'--no-mcp','--no-skills','--no-prompt-templates','--no-context-files','--agent-dir',common.agent_dir,'--session-dir',session,'--continue','--provider',common.provider,'--model',common.model);
 if (process.argv[2] === '--describe') {
-  console.log(JSON.stringify({executable:common.node,args,cwd:common.work_dir,model_switch:{request:process.env.PI_MODEL_SWITCH_REQUEST || null,endpoints:{...modelEndpoints,...configuredEndpoints},provider:common.provider,model:common.model}}));
+  console.log(JSON.stringify({executable:common.node,args,cwd:common.work_dir,model_switch:{request:process.env.PI_MODEL_SWITCH_REQUEST || null,platform,endpoints:{...modelEndpoints,...configuredEndpoints},provider:common.provider,model:common.model}}));
 } else {
-  const child = spawn(common.node,args,{cwd:common.work_dir,env:{...process.env,PI_APPROVAL_HOST_READY:'1',PI_MODEL_SWITCH_REQUEST:process.env.PI_MODEL_SWITCH_REQUEST || '',PI_MODEL_ENDPOINTS:JSON.stringify({...modelEndpoints,...configuredEndpoints}),PI_DEFAULT_PROVIDER:common.provider,PI_DEFAULT_MODEL:common.model},stdio:'inherit'});
+  const child = spawn(common.node,args,{cwd:common.work_dir,env:{...process.env,PI_APPROVAL_HOST_READY:'1',PI_MODEL_SWITCH_REQUEST:process.env.PI_MODEL_SWITCH_REQUEST || '',PI_MODEL_ENDPOINTS:JSON.stringify({...modelEndpoints,...configuredEndpoints}),PI_DEFAULT_PROVIDER:common.provider,PI_DEFAULT_MODEL:common.model,PI_PLATFORM:platform},stdio:'inherit'});
   child.on('error',()=>{console.error('Pi process failed to start');process.exitCode=1;});
   child.on('exit',(code,signal)=>{ if(signal) process.kill(process.pid,signal); else process.exitCode=code ?? 1; });
   for (const signal of ['SIGTERM','SIGINT','SIGHUP']) process.on(signal,()=>child.kill(signal));

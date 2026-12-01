@@ -66,6 +66,15 @@ async function reply(msg, text) {
   }
 }
 
+// Scheduled QQ messages cannot reply to a user message (the passive id expires),
+// so they use the active-send endpoint. It requires the bot to have been granted
+// active-message permission; failure is reported, never silently dropped.
+async function notifyActive(text) {
+  const auth = await getToken();
+  const url = 'https://api.bot.qq.com/v2/users/' + encodeURIComponent(owner) + '/messages';
+  return http(url, {method:'POST',headers:{Authorization:'QQBot '+auth,'Content-Type':'application/json'},body:JSON.stringify({msg_type:0,content:String(text).slice(0,1500)})});
+}
+
 class Pi {
   constructor() { this.proc = null; this.pending = null; }
   start() {
@@ -332,4 +341,12 @@ function scheduleConnect(attempt = 0) {
     catch { console.error('Gateway connection failed'); scheduleConnect(attempt + 1); }
   }, delay);
 }
-connect().catch(()=>{ console.error('Startup failed'); scheduleConnect(0); });
+const isEntryPoint = typeof require !== 'undefined' && typeof module !== 'undefined' && require.main === module;
+if (isEntryPoint && process.env.PI_NOTIFY_TEXT) {
+  // Invoked by a scheduled unit: send once and exit.
+  notifyActive(process.env.PI_NOTIFY_TEXT)
+    .then(()=>process.exit(0))
+    .catch(err=>{ console.error('Scheduled send failed: ' + (err && err.message ? err.message.slice(0, 20) : 'error')); process.exit(1); });
+} else {
+  connect().catch(()=>{ console.error('Startup failed'); scheduleConnect(0); });
+}

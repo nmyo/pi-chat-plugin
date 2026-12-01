@@ -1,7 +1,12 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { readdir, lstat, readFile } from "node:fs/promises";
+import { readdir, lstat, readFile, mkdir, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+
 import { dirname, join, resolve, basename } from "node:path";
 import { connect } from "node:net";
+
+const execFileAsync = promisify(execFile);
 
 // A switch only records the choice locally. Probe the provider endpoint first so
 // an unreachable service is reported as unavailable instead of "switched".
@@ -29,6 +34,55 @@ async function probeProvider(ctx: { modelRegistry: { getProviderAuth(id: string)
     });
     return true;
   } catch { return false; }
+}
+
+// Scheduling reuses the bridge that received the message: the job only runs the
+// platform's own send entry point, never a second implementation.
+const SCHEDULE_DIR = "/var/lib/pi-telegram/schedule";
+const PLATFORM_SENDER: Record<string, string> = {
+  telegram: "/opt/pi-telegram/plugin/notify.py",
+  qq: "/opt/pi-telegram/plugin/notify-qq.js",
+};
+
+function schedulePlatform(): string {
+  return process.env.PI_PLATFORM === "qq" ? "qq" : "telegram";
+}
+
+function parseDelay(value: string): number | undefined {
+  const match = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/.exec(value);
+  if (!match || (!match[1] && !match[2] && !match[3])) return undefined;
+  const [h, m, s] = [Number(match[1] || 0), Number(match[2] || 0), Number(match[3] || 0)];
+  const total = ((h * 60 + m) * 60 + s) * 1000;
+  return total > 0 && total <= 30 * 24 * 3600_000 ? total : undefined;
+}
+
+async function createSchedule(kind: "once" | "daily", when: string, text: string): Promise<{ok: boolean; message: string}> {
+  const platform = schedulePlatform();
+  const sender = PLATFORM_SENDER[platform];
+  if (!sender) return {ok: false, message: "当前平台不支持定时任务。"};
+  if (!text.trim()) return {ok: false, message: "定时内容不能为空。"};
+  const name = `pi-${kind}-${Date.now()}`;
+  const unitDir = "/etc/systemd/system";
+  const service = [
+    "[Unit]", `Description=Pi scheduled ${kind} message`, "", "[Service]", "Type=oneshot",
+    platform === "qq"
+      ? `Environment=PI_NOTIFY_TEXT=${JSON.stringify(text)}\nExecStart=/opt/pi-telegram/node/node ${sender}`
+      : `ExecStart=/usr/bin/python3 ${sender} ${JSON.stringify(text)}`,
+    "", "",
+  ].join("\n");
+  const timer = kind === "once"
+    ? ["[Unit]", `Description=One-off Pi message in ${when}`, "", "[Timer]", `OnActiveSec=${when}`, `Unit=${name}.service`, "", "[Install]", "WantedBy=timers.target", ""].join("\n")
+    : ["[Unit]", `Description=Daily Pi message at ${when}`, "", "[Timer]", `OnCalendar=*-*-* ${when}:00`, "Persistent=true", `Unit=${name}.service`, "", "[Install]", "WantedBy=timers.target", ""].join("\n");
+  try {
+    await mkdir(unitDir, {recursive: true});
+    await writeFile(`${unitDir}/${name}.service`, service, {mode: 0o644});
+    await writeFile(`${unitDir}/${name}.timer`, timer, {mode: 0o644});
+    await execFileAsync("/usr/bin/systemctl", ["daemon-reload"]);
+    await execFileAsync("/usr/bin/systemctl", kind === "once" ? ["start", `${name}.timer`] : ["enable", "--now", `${name}.timer`]);
+    return {ok: true, message: `已创建定时任务 ${name}（平台 ${platform}）。`};
+  } catch {
+    return {ok: false, message: "创建定时任务失败。"};
+  }
 }
 
 export default function (pi: ExtensionAPI) {
@@ -83,6 +137,24 @@ export default function (pi: ExtensionAPI) {
       if (!reachable) return notify(`${label(selected)} 当前不可用：无法连接服务，未切换。`);
       const ok = await pi.setModel(selected);
       notify(ok ? `已切换到 ${label(selected)}。` : "模型切换失败：缺少该模型的认证配置。");
+    },
+  });
+  pi.registerCommand("schedule", {
+    description: "创建定时消息：/schedule once 5m 内容 | /schedule daily 09:30 内容",
+    handler: async (args, ctx) => {
+      const notify = (text: string) => ctx.ui.notify(text, "info");
+      const parts = args.trim().split(/\s+/);
+      const [kind, when] = parts;
+      const text = args.trim().slice((kind || "").length + (when || "").length + 2).trim();
+      if (kind === "once" && when && parseDelay(when)) {
+        const result = await createSchedule("once", when, text);
+        return notify(result.message);
+      }
+      if (kind === "daily" && when && /^([01]\d|2[0-3]):[0-5]\d$/.test(when)) {
+        const result = await createSchedule("daily", when, text);
+        return notify(result.message);
+      }
+      return notify("用法：/schedule once 5m 内容，或 /schedule daily 09:30 内容。");
     },
   });
   pi.registerCommand("sessions", {

@@ -41,5 +41,15 @@ class ModelSwitchRequestTests(unittest.TestCase):
         self.assertIn("服务不可达", source)
 
 
+    def test_schedule_command_uses_the_calling_platform(self):
+        source = open("extensions/session-manager.ts", encoding="utf-8").read()
+        self.assertIn('pi.registerCommand("schedule"', source)
+        self.assertIn('process.env.PI_PLATFORM === "qq" ? "qq" : "telegram"', source)
+        self.assertIn("OnActiveSec=", source)
+        self.assertIn("OnCalendar=", source)
+        self.assertIn("notify.py", source)
+        self.assertIn("PI_NOTIFY_TEXT", source)
+
+
 if __name__ == "__main__":
     unittest.main()
