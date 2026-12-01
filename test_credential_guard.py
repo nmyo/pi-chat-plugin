@@ -38,8 +38,8 @@ class CredentialGuardTests(unittest.TestCase):
         self.assertIn('SECRET_REFERENCE.test(command)', block)
         self.assertIn('SECRET_REFERENCE.test(allText)', block)
         self.assertIn('texts.some((t) => SECRET_REFERENCE.test(t))', block)
-        self.assertIn("return '命令涉及认证或模型配置文件，已拒绝。';", block)
-        self.assertIn("return '操作涉及认证或模型配置文件，已拒绝。';", block)
+        self.assertIn("return '拒绝访问。';", block)
+        self.assertNotIn('已拒绝。', block.replace('拒绝访问。', ''))
 
 
 if __name__ == '__main__':

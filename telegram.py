@@ -201,6 +201,7 @@ except Exception as exc:
     logging.warning('Startup notification failed (%s)', type(exc).__name__)
 offset = None
 busy = threading.Lock()
+busy_lock = threading.Lock()
 def handle_task(text):
     try:
         send(ask_with_typing(text))
@@ -257,9 +258,13 @@ while True:
                 subprocess.run(['/usr/bin/systemctl', '--no-block', 'restart', 'pi-telegram.service'], check=True)
                 break
             else:
-                if busy.acquire(blocking=False):
-                    threading.Thread(target=handle_task, args=(text,), daemon=True).start()
-                else:
+                busy_notice = False
+                with busy_lock:
+                    if busy.acquire(blocking=False):
+                        threading.Thread(target=handle_task, args=(text,), daemon=True).start()
+                    else:
+                        busy_notice = True
+                if busy_notice:
                     send('已有任务正在运行或等待审批，请处理后重试。')
     except Exception as exc:
         # Never log URLs or exception text: HTTP errors may contain the bot token.

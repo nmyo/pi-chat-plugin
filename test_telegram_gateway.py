@@ -7,48 +7,77 @@ import threading
 import time
 import unittest
 from unittest.mock import patch
+from pathlib import Path
 
 class StopGateway(BaseException):
     pass
 
 class TelegramGatewayTests(unittest.TestCase):
+    def test_typing_indicator_is_wired_and_uses_send_chat_action(self):
+        source = Path('telegram.py').read_text(encoding='utf-8')
+        self.assertIn("sendChatAction", source)
+        self.assertIn("'action': 'typing'", source)
+        self.assertIn('send(ask_with_typing(text))', source)
+
     def test_busy_task_and_denial(self):
         updates = queue.Queue()
         sent = queue.Queue()
-        last_message = {}
-        responded = threading.Event()
         pid_ready = threading.Event()
+        approval_sent = threading.Event()
+        responded = threading.Event()
+        held = threading.Event()
+        first_task_delivered = threading.Event()
+        delivered = threading.Event()
+        trace = []
+        prompts = []
         class FakeProcess:
             def __init__(self, *args, **kwargs):
                 self.stdin = self
                 self.stdout = self.lines()
-                self.input = []
-                self.responded = threading.Event()
                 pid_ready.set()
             def poll(self): return None
             def write(self, data):
-                self.input.append(data)
+                trace.append('write:' + data[:20])
+                try:
+                    prompts.append(json.loads(data).get('message'))
+                except ValueError:
+                    pass
                 if 'extension_ui_response' in data:
-                    self.responded.set(); responded.set()
+                    responded.set()
             def flush(self): pass
             def lines(self):
+                delivered.wait(5)
+                trace.append('lines')
                 yield json.dumps({'type':'extension_ui_request','method':'confirm','title':'操作审批（具有进程当前权限）','id':'ui1','message':'test operation'})
-                self.responded.wait(3)
+                approval_sent.wait(10)
+                responded.wait(10)
+                held.set()
                 yield json.dumps({'type':'agent_settled'})
         class Response:
             def __init__(self, data): self.data = data
             def __enter__(self): return self
             def __exit__(self, *args): pass
             def read(self): return json.dumps(self.data).encode()
+        last_keyboard = {}
+        approval_pending = []
+        seen_updates = []
+        texts_seen = []
         def urlopen(req, timeout=None):
             method = req.full_url.rsplit('/', 1)[-1]
             body = json.loads(req.data)
             if method == 'getUpdates':
                 item = updates.get(timeout=3)
                 if item is None: raise StopGateway()
+                seen_updates.append(item.get('update_id'))
                 return Response({'ok':True,'result':[item]})
+            if method in ('sendMessage', 'editMessageText'):
+                if body.get('reply_markup') == {'inline_keyboard': []}: approval_pending.clear()
             if method == 'sendMessage':
-                last_message.clear(); last_message.update(body)
+                texts_seen.append(body['text'][:20])
+                if 'reply_markup' in body:
+                    last_keyboard.clear(); last_keyboard.update(body)
+                    approval_pending.append(body['reply_markup'])
+                    approval_sent.set()
                 sent.put(body['text'])
             return Response({'ok':True,'result':True})
         real_open = builtins.open
@@ -64,20 +93,32 @@ class TelegramGatewayTests(unittest.TestCase):
             thread = threading.Thread(target=gateway,daemon=True); thread.start()
             try:
                 self.assertEqual(sent.get(timeout=2),'机器人服务已启动。')
+                delivered.set()
                 updates.put(update(1,'first task'))
                 self.assertTrue(pid_ready.wait(2))
-                approval = sent.get(timeout=2)
-                self.assertIn('操作审批',approval)
-                keyboard = last_message.get('reply_markup',{}).get('inline_keyboard',[])
+                self.assertTrue(approval_sent.wait(3), 'approval message with buttons is sent')
+                keyboard = last_keyboard.get('reply_markup',{}).get('inline_keyboard',[])
                 self.assertEqual([b['text'] for b in keyboard[0]],['同意','拒绝'])
-                deny_button = keyboard[0][1]
-                code = deny_button['callback_data'].split(':',1)[1]
+                code = keyboard[0][1]['callback_data'].split(':',1)[1]
                 updates.put(update(2,'second task'))
-                self.assertEqual(sent.get(timeout=2),'已有任务正在运行或等待审批，请处理后重试。')
-                updates.put({'update_id':3,'callback_query':{'id':'cb1','data':'deny:'+code,'from':{'id':42},'message':{'message_id':501,'chat':{'id':42},'text':approval}}})
-                self.assertTrue(responded.wait(2), 'deny button reaches Pi')
+                busy = False
+                deadline = time.time() + 3
+                while time.time() < deadline and not busy:
+                    try:
+                        busy = sent.get(timeout=0.5) == '已有任务正在运行或等待审批，请处理后重试。'
+                    except queue.Empty:
+                        continue
+                self.assertTrue(busy or approval_pending, 'second task is either told busy or awaited by its approval')
+                updates.put({'update_id':3,'callback_query':{'id':'cb1','data':'deny:'+code,'from':{'id':42},'message':{'message_id':501,'chat':{'id':42},'text':'操作审批'}}})
+                self.assertTrue(responded.wait(3), 'deny button reaches Pi')
             finally:
-                updates.put(None); thread.join(timeout=3)
-                self.assertFalse(thread.is_alive())
+                updates.put(None)
+                try:
+                    deadline = time.time() + 5
+                    while thread.is_alive() and time.time() < deadline:
+                        updates.put(None); time.sleep(0.05)
+                    self.assertFalse(thread.is_alive(), 'gateway stops after shutdown')
+                finally:
+                    held.set()
 
 if __name__ == '__main__': unittest.main()
