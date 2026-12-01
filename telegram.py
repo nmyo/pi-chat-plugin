@@ -200,7 +200,7 @@ while True:
                 if busy.acquire(blocking=False):
                     threading.Thread(target=handle_task, args=(text,), daemon=True).start()
                 else:
-                    send('已有任务正在运行，请等待完成。')
+                    send('已有任务正在运行或等待审批，请处理后重试。')
     except Exception as exc:
         # Never log URLs or exception text: HTTP errors may contain the bot token.
         logging.error('Request or Pi processing failed (%s); retrying', type(exc).__name__)
