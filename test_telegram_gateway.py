@@ -26,6 +26,13 @@ class TelegramGatewayTests(unittest.TestCase):
         self.assertLess(source.index('KNOWN_COMMANDS = '), index)
         self.assertIn("text.split()[0] not in KNOWN_COMMANDS", source)
 
+    def test_help_lists_bridge_commands(self):
+        source = Path('telegram.py').read_text(encoding='utf-8')
+        self.assertIn("'/help'", source)
+        self.assertIn('send(HELP_TEXT)', source)
+        for command in ['/start', '/aimodel', '/sessions', '/status', '/restart']:
+            self.assertIn(command, source)
+
     def test_busy_task_and_denial(self):
         updates = queue.Queue()
         sent = queue.Queue()

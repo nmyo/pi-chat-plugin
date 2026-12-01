@@ -16,7 +16,8 @@ let token, expires = 0, session, seq = null, ws, heartbeat, ack = true;
 let taskBusy = false;
 const seen = new Map();
 const pendingApprovals = new Map();
-const KNOWN_COMMANDS = ['/start', '/status', '/restart', '/sessions', '/aimodel', '/approve', '/deny'];
+const KNOWN_COMMANDS = ['/start', '/help', '/status', '/restart', '/sessions', '/aimodel', '/approve', '/deny'];
+const HELP_TEXT = '/start 查看连接状态\n/aimodel 查看或切换模型\n/sessions 管理和清理会话\n/status 查看系统负载、内存和硬盘\n/restart 重启服务';
 let activeMessage = null;
 async function http(url, options={}) {
   const r = await fetch(url, {...options, signal: AbortSignal.timeout(20000)});
@@ -159,6 +160,8 @@ async function connect() {
       } else if (text.startsWith('/') && !KNOWN_COMMANDS.includes(text.split(/\s+/)[0])) {
         // Unknown slash commands are answered locally; they never reach Pi.
         reply(d,'无此命令。').catch(()=>console.error('Command reply failed'));
+      } else if (text.split(/\s+/)[0] === '/help') {
+        reply(d, HELP_TEXT).catch(()=>console.error('Command reply failed'));
       } else if (['/start', '/status', '/restart', '/sessions', '/aimodel'].includes(text.split(/\s+/)[0])) {
         handle(d).catch(e=>console.error('Message processing failed'));
       } else if (taskBusy) {
