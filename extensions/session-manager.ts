@@ -20,8 +20,8 @@ export default function (pi: ExtensionAPI) {
     const ok = await pi.setModel(selected);
     ctx.ui.notify(ok ? `已切换到 ${request.label || request.model}。` : "模型切换失败：缺少该模型的认证配置。", ok ? "info" : "error");
   });
-  pi.registerCommand("model", {
-    description: "查看或切换模型：/model 或 /model <编号>",
+  pi.registerCommand("aimodel", {
+    description: "查看或切换模型：/aimodel 或 /aimodel <编号>",
     handler: async (args, ctx) => {
       const notify = (text: string) => ctx.ui.notify(text, "info");
       const label = (m: { provider: string; id: string; name?: string }) => `${m.provider}/${m.id}` + (m.name && m.name !== m.id ? `（${m.name}）` : "");
@@ -30,7 +30,7 @@ export default function (pi: ExtensionAPI) {
       if (!requested) {
         const lines = models.slice(0, 20).map((m, i) => `${i + 1}. ${label(m)}`);
         if (models.length > 20) lines.push(`…共 ${models.length} 个模型，仅列出前 20 个。`);
-        return notify(`当前模型：${ctx.model ? label(ctx.model) : "未知"}\n可用模型：\n${lines.join("\n")}\n发送 /model <编号> 切换；未配置认证的模型会被拒绝。`);
+        return notify(`当前模型：${ctx.model ? label(ctx.model) : "未知"}\n可用模型：\n${lines.join("\n")}\n发送 /aimodel <编号> 切换；未配置认证的模型会被拒绝。`);
       }
       if (!/^[1-9]\d{0,2}$/.test(requested)) return notify("参数无效，发送 /model 查看可用模型。");
       const selected = models[Number(requested) - 1];

@@ -12,7 +12,7 @@ const SECRET_NAME = /(auth|models)\.json/i;
 const SECRET_REFERENCE = /(\.pi[\/\\]+agent|auth["'\s+]*\.?["'\s+]*json|models["'\s+]*\.?["'\s+]*json|PI_CODING_AGENT_DIR)/i;
 
 // Exact, single built-in commands that run without approval. No prefix matching.
-const AUTO_COMMANDS = ['pwd', 'id -u', '/status', '/start', '/model', '/model default',
+const AUTO_COMMANDS = ['pwd', 'id -u', '/status', '/start', '/aimodel', '/aimodel default',
   '/sessions', '/sessions list', '/sessions help'];
 // Application-level protection only: this stops accidental disclosure through
 // the agent, not a root process that deliberately reads credentials.
