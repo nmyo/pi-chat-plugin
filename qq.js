@@ -60,7 +60,7 @@ class Pi {
             proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:e.id,confirmed:false})+'\n');
             return;
           }
-          reply(activeMessage,'操作审批：\n'+e.message+'\n\n/approve '+code+'\n/deny '+code+'\n5分钟内有效').catch(()=>{
+          reply(activeMessage,'操作审批（5分钟内有效）\n'+e.message+'\n\n回复“同意”或“拒绝”，或使用 /approve '+code+' / /deny '+code).catch(()=>{
             const entry=pendingApprovals.get(code);
             if(entry){clearTimeout(entry.timer);pendingApprovals.delete(code);if(proc.stdin.writable)proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:e.id,confirmed:false})+'\n');}
           });
@@ -138,6 +138,14 @@ async function connect() {
       const d=p.d, text=(d?.content||'').trim(), match=/^\/(approve|deny) ([a-f0-9]{32})$/.exec(text);
       if (!d || d.author?.user_openid !== owner || !d.id || seen.has(d.id)) return;
       seen.set(d.id, Date.now()); if (seen.size > 1000) seen.delete(seen.keys().next().value);
+      if(['同意','批准','approve'].includes(text) || ['拒绝','deny'].includes(text)) {
+        const allow=['同意','批准','approve'].includes(text);
+        const entry=[...pendingApprovals].find(([,v])=>v.proc===pi.proc);
+        if(!entry) return reply(d,'没有等待处理的审批。').catch(()=>console.error('Approval reply failed'));
+        pendingApprovals.delete(entry[0]); clearTimeout(entry[1].timer);
+        if(entry[1].proc.stdin.writable) entry[1].proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:entry[1].id,confirmed:allow})+'\n');
+        return reply(d, allow ? '已同意。' : '已拒绝。').catch(()=>console.error('Approval reply failed'));
+      }
       if(match) {
         const entry=pendingApprovals.get(match[2]);
         if(entry) {

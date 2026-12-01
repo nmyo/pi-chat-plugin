@@ -90,7 +90,7 @@ class Pi:
                     with pending_lock:
                         pending_ui[req.code] = (ready, result)
                     try:
-                        send('操作审批：\n' + details + '\n\n/approve ' + req.code + '\n/deny ' + req.code + '\n5分钟内有效')
+                        send_approval(details, req.code)
                         ready.wait(295)
                     except Exception as exc:
                         logging.error('Approval delivery failed (%s)', type(exc).__name__)
@@ -118,6 +118,55 @@ class Pi:
                 return '\n'.join(texts) or ('模型请求失败：' + '; '.join(errors) if errors else '')
         self.process = None
         return 'Pi 进程已退出，请稍后重试。'
+
+def send_approval(details, code):
+    # Buttons are bound to the confirmation code for this exact operation.
+    keyboard = {'inline_keyboard': [[
+        {'text': '同意', 'callback_data': 'approve:' + code},
+        {'text': '拒绝', 'callback_data': 'deny:' + code},
+    ]]}
+    label = '操作审批（5分钟内有效）'
+    for i in range(0, len(details), 3500):
+        chunk = details[i:i+3500]
+        payload = {'chat_id': USER_ID, 'text': (label + '\n' if i == 0 else '') + chunk}
+        if i + 3500 >= len(details):
+            payload['reply_markup'] = keyboard
+        result = api('sendMessage', payload)
+        if i + 3500 >= len(details):
+            return result.get('message_id')
+
+
+def handle_callback(callback):
+    message = callback.get('message') or {}
+    if (message.get('chat') or {}).get('id') != USER_ID or str((callback.get('from') or {}).get('id')) != str(USER_ID):
+        return
+    callback_id = callback.get('id')
+    data = callback.get('data') or ''
+    action, _, code = data.partition(':')
+    if action not in ('approve', 'deny') or not code:
+        api('answerCallbackQuery', {'callback_query_id': callback_id, 'text': '审批按钮无效。'})
+        return
+    allow = action == 'approve'
+    with pending_lock:
+        pending = pending_ui.get(code)
+        operation = approvals.decide('telegram', str(USER_ID), code, allow)
+        accepted = pending is not None and (operation is not None or not allow)
+        if accepted:
+            pending[1]['approved'] = operation is not None
+            pending[1]['message_id'] = message.get('message_id')
+            pending[0].set()
+    if not accepted:
+        api('answerCallbackQuery', {'callback_query_id': callback_id, 'text': '审批不存在、已过期或已处理。'})
+        return
+    api('answerCallbackQuery', {'callback_query_id': callback_id, 'text': '已同意。' if operation is not None else '已拒绝。'})
+    try:
+        edit = {'chat_id': USER_ID, 'message_id': message.get('message_id'), 'reply_markup': {'inline_keyboard': []}}
+        if isinstance(message.get('text'), str):
+            edit['text'] = message['text'] + ('\n\n已同意。' if operation is not None else '\n\n已拒绝。')
+        api('editMessageText' if 'text' in edit else 'editMessageReplyMarkup', edit)
+    except Exception as exc:
+        logging.warning('Approval message update failed (%s)', type(exc).__name__)
+
 
 def ask_with_typing(message):
     stop = threading.Event()
@@ -162,11 +211,15 @@ def handle_task(text):
 
 while True:
     try:
-        data = {'timeout': 30, 'limit': 1, 'allowed_updates': ['message']}
+        data = {'timeout': 30, 'limit': 1, 'allowed_updates': ['message', 'callback_query']}
         if offset is not None:
             data['offset'] = offset
         for update in api('getUpdates', data):
             offset = update['update_id'] + 1
+            callback = update.get('callback_query')
+            if callback:
+                handle_callback(callback)
+                continue
             msg = update.get('message', {})
             if msg.get('chat', {}).get('type') != 'private' or msg.get('from', {}).get('id') != USER_ID or msg.get('chat', {}).get('id') != USER_ID:
                 continue
@@ -174,6 +227,7 @@ while True:
             if not text:
                 send('目前只支持文字消息。')
             elif text.startswith('/approve ') or text.startswith('/deny '):
+                # Textual fallback if the platform button cannot be used.
                 parts = text.split()
                 if len(parts) != 2:
                     send('审批格式无效。')
@@ -185,6 +239,10 @@ while True:
                     if pending and (operation is not None or not allow):
                         pending[1]['approved'] = operation is not None
                         pending[0].set()
+                        try:
+                            api('editMessageReplyMarkup', {'chat_id': USER_ID, 'message_id': pending[1].get('message_id'), 'reply_markup': {'inline_keyboard': []}})
+                        except Exception as exc:
+                            logging.warning('Approval keyboard update failed (%s)', type(exc).__name__)
                         send('已同意。' if operation is not None else '已拒绝。')
                     else:
                         send('审批不存在、已过期或已处理。')
@@ -195,7 +253,7 @@ while True:
             elif text == '/restart':
                 send('正在重启 Telegram 服务，请稍候。')
                 # Acknowledge the restart update before restarting to prevent a loop.
-                api('getUpdates', {'offset': offset, 'timeout': 0, 'limit': 1, 'allowed_updates': ['message']})
+                api('getUpdates', {'offset': offset, 'timeout': 0, 'limit': 1, 'allowed_updates': ['message', 'callback_query']})
                 subprocess.run(['/usr/bin/systemctl', '--no-block', 'restart', 'pi-telegram.service'], check=True)
                 break
             else:

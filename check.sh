@@ -8,5 +8,5 @@ NODE=${NODE:-/opt/pi-telegram/node/node}
 "$NODE" --check qq.js
 "$NODE" --check pi-launch.js
 "$NODE" test_qq_gateway.js
-"$PYTHON" -m unittest -v test_approval test_policy test_executor test_telegram_gateway test_telegram_logging test_pi_launch test_model_switch
+"$PYTHON" -m unittest -v test_approval test_policy test_executor test_telegram_gateway test_telegram_logging test_pi_launch test_model_switch test_credential_guard
 printf '\nOffline checks passed. Pi RPC and real platform tests were not run.\n'
