@@ -66,11 +66,16 @@ class Pi {
             proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:e.id,confirmed:false})+'\n');
             return;
           }
-          reply(activeMessage,'操作审批（5分钟内有效）\n'+e.message+'\n\n回复“同意/是/y”或“拒绝/否/n”，也可用 /approve '+code+' 或 /deny '+code).catch(()=>{
+          reply(activeMessage,'操作审批（5分钟内有效）\n'+e.message+'\n\n回复“同意/是/y”继续，或“拒绝/否/n”结束任务。也可用 /approve '+code+' 或 /deny '+code).catch(()=>{
             const entry=pendingApprovals.get(code);
             if(entry){clearTimeout(entry.timer);pendingApprovals.delete(code);if(proc.stdin.writable)proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:e.id,confirmed:false})+'\n');}
           });
-        } else if(['confirm','select','input','editor'].includes(e.method)) proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:e.id,cancelled:true})+'\n');
+        } else {
+          // A request that cannot be presented is refused explicitly so the task
+          // does not wait forever; the reason is surfaced in the task result.
+          proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:e.id,confirmed:false,cancelled:true})+'\n');
+          p.errors.push('有请求无法处理，已自动拒绝。');
+        }
       }
       if(e.type==='response' && e.id==='qq') {
         if (!e.success) return this.finish('Pi 请求失败：'+(e.error||'未知错误'));
@@ -80,7 +85,7 @@ class Pi {
         for(const c of e.message.content||[]) if(c.type==='text') p.text.push(c.text);
         if(e.message.errorMessage) p.errors.push(e.message.errorMessage);
       }
-      if(e.type==='agent_settled') this.finish(p.text.join('\n') || (p.errors.length ? '模型请求失败：'+p.errors.join('; ') : ''));
+      if(e.type==='agent_settled') this.finish(p.text.join('\n') || (p.errors.length ? '模型请求失败：'+p.errors.join('; ') : '任务已完成，没有输出。'));
     });
     proc.on('error',()=>{if(this.proc===proc){this.proc=null;this.finish('Pi 启动失败。');}});
     proc.on('exit',()=>{

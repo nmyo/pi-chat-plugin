@@ -54,7 +54,11 @@ const tick = () => new Promise(r=>setTimeout(r,20));
     assert.ok(!new RegExp('"message":"' + word + '"').test(input), 'word "' + word + '" is not sent as a task');
   }
   assert.ok(replies.some(r => r.msg_id === 'first' && /回复“同意\/是\/y”/.test(r.content)), 'approval prompt lists accepted words');
-  child.stdout.write(JSON.stringify({type:'agent_settled'})+'\n'); await tick();
+  // An approval too large to show in one message is refused, and the reason reaches the user.
+  child.stdout.write(JSON.stringify({type:'extension_ui_request',method:'confirm',title:'操作审批（具有进程当前权限）',id:'ui-big',message:'x'.repeat(2600)})+String.fromCharCode(10));
+  await tick();
+  child.stdout.write(JSON.stringify({type:'agent_settled'})+String.fromCharCode(10)); await tick();
+  assert.ok(replies.some(r=>/无法处理|自动拒绝/.test(r.content)), 'undisplayable approval is reported');
   send('third','third task'); await tick(); assert.match(input,/third task/, 'new task accepted after completion');
   send('help','/help'); await tick();
   assert.ok(replies.some(r=>r.msg_id==='help' && r.content.includes('/aimodel')), 'help lists commands');
