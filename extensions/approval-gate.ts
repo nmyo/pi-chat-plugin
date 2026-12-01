@@ -11,6 +11,9 @@ const SECRET_NAME = /(auth|models)\.json/i;
 // including split string literals and shell expansions.
 const SECRET_REFERENCE = /(\.pi[\/\\]+agent|auth["'\s+]*\.?["'\s+]*json|models["'\s+]*\.?["'\s+]*json|PI_CODING_AGENT_DIR)/i;
 
+// Exact, single built-in commands that run without approval. No prefix matching.
+const AUTO_COMMANDS = ['pwd', 'id -u', '/status', '/start', '/model', '/model default',
+  '/sessions', '/sessions list', '/sessions help'];
 // Application-level protection only: this stops accidental disclosure through
 // the agent, not a root process that deliberately reads credentials.
 function credentialRisk(toolName: string, input: Record<string, unknown>): string | undefined {
@@ -56,7 +59,7 @@ export default function (pi: ExtensionAPI) {
     // matching: shell metacharacters, arguments and substitutions require review.
     if (event.toolName === 'bash') {
       const input = event.input as { command?: unknown; timeout?: unknown };
-      if (typeof input.command === 'string' && ['pwd', 'id -u'].includes(input.command) &&
+      if (typeof input.command === 'string' && AUTO_COMMANDS.includes(input.command.trim()) &&
           Object.keys(input).every(key => key === 'command' || key === 'timeout')) return;
     }
     let details: string;
