@@ -322,10 +322,11 @@ def is_command(text):
 
 
 APPROVAL_TITLE = '操作审批（具有进程当前权限）'
-KNOWN_COMMANDS = {'/start', '/help', '/status', '/restart', '/sessions', '/aimodel'}
+KNOWN_COMMANDS = {'/start', '/help', '/status', '/restart', '/sessions', '/aimodel', '/schedule'}
 HELP_TEXT = "\n".join([
     "/start 查看连接状态",
     "/aimodel 查看或切换模型",
+    "/schedule 创建定时消息",
     "/sessions 管理和清理会话",
     "/status 查看系统负载、内存和硬盘",
     "/restart 重启服务",

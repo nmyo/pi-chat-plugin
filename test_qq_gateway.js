@@ -72,6 +72,8 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   const prompt = replies.find(r=>r.msg_id==='media3');
   assert.ok(prompt && /回复“处理 [0-9a-f]{8}”/.test(prompt.content), 'media asks for confirmation instead of downloading');
   assert.ok(!/"message":"已收到文件/.test(input), 'media is not downloaded before confirmation');
+  send('sched','/schedule once 2m 测试'); await tick();
+  assert.ok(!replies.some(r=>r.msg_id==='sched' && r.content === '无此命令。'), '/schedule is a known command');
   send('help','/help'); await tick();
   assert.ok(replies.some(r=>r.msg_id==='help' && r.content.includes('/aimodel')), 'help lists commands');
   send('pathlike','/var/log 是什么'); await tick();

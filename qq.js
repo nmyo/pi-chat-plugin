@@ -21,8 +21,8 @@ const isCommand = text => /^\/[A-Za-z][A-Za-z0-9_-]*$/.test(text.split(/\s+/)[0]
 const APPROVAL_TITLE = '操作审批（具有进程当前权限）';
 const APPROVE_WORDS = ['同意', '批准', 'y', 'yes'];
 const DENY_WORDS = ['拒绝', '否', 'n', 'no'];
-const KNOWN_COMMANDS = ['/start', '/help', '/status', '/restart', '/sessions', '/aimodel'];
-const HELP_TEXT = '/start 查看连接状态\n/aimodel 查看或切换模型\n/sessions 管理和清理会话\n/status 查看系统负载、内存和硬盘\n/restart 重启服务';
+const KNOWN_COMMANDS = ['/start', '/help', '/status', '/restart', '/sessions', '/aimodel', '/schedule'];
+const HELP_TEXT = '/start 查看连接状态\n/aimodel 查看或切换模型\n/schedule 创建定时消息\n/sessions 管理和清理会话\n/status 查看系统负载、内存和硬盘\n/restart 重启服务';
 let activeMessage = null;
 async function http(url, options={}) {
   const r = await fetch(url, {...options, signal: AbortSignal.timeout(20000)});
@@ -315,7 +315,7 @@ async function connect() {
         reply(d,'无此命令。').catch(()=>console.error('Command reply failed'));
       } else if (text.split(/\s+/)[0] === '/help') {
         reply(d, HELP_TEXT).catch(()=>console.error('Command reply failed'));
-      } else if (['/start', '/status', '/restart', '/sessions', '/aimodel'].includes(text.split(/\s+/)[0])) {
+      } else if (['/start', '/status', '/restart', '/sessions', '/aimodel', '/schedule'].includes(text.split(/\s+/)[0])) {
         handle(d).catch(e=>console.error('Message processing failed'));
       } else if (taskBusy) {
         reply(d,'已有任务正在运行或等待审批，请处理后重试。').catch(e=>console.error('Busy reply failed'));
