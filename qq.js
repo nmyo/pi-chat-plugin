@@ -16,6 +16,8 @@ let token, expires = 0, session, seq = null, ws, heartbeat, ack = true;
 let taskBusy = false;
 const seen = new Map();
 const pendingApprovals = new Map();
+// A command is a slash followed by letters only; "/etc/hosts" is a path.
+const isCommand = text => /^\/[A-Za-z][A-Za-z0-9_-]*$/.test(text.split(/\s+/)[0] || '');
 const APPROVE_WORDS = ['同意', '是', '批准', 'y', 'yes', 'approve', 'ok'];
 const DENY_WORDS = ['拒绝', '否', 'n', 'no', 'deny'];
 const KNOWN_COMMANDS = ['/start', '/help', '/status', '/restart', '/sessions', '/aimodel'];
@@ -193,7 +195,7 @@ async function connect() {
         // only a short decision notice is sent now and never a fake "no reply".
         reply(d, '已同意，继续执行。').catch(()=>console.error('Approval reply failed'));
         return;
-      } else if (text.startsWith('/') && !KNOWN_COMMANDS.includes(text.split(/\s+/)[0])) {
+      } else if (isCommand(text) && !KNOWN_COMMANDS.includes(text.split(/\s+/)[0])) {
         // Unknown slash commands are answered locally; they never reach Pi.
         reply(d,'无此命令。').catch(()=>console.error('Command reply failed'));
       } else if (text.split(/\s+/)[0] === '/help') {

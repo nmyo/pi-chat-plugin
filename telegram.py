@@ -2,6 +2,7 @@
 import json
 import logging
 import os
+import re
 from pathlib import Path
 import pwd
 import shutil
@@ -201,6 +202,13 @@ try:
 except Exception as exc:
     logging.warning('Startup notification failed (%s)', type(exc).__name__)
 offset = None
+# A command is a slash followed by letters and nothing else; "/etc/hosts" or
+# "/var/log 是什么" are paths and messages, not commands.
+def is_command(text):
+    first = text.split()[0] if text.split() else ''
+    return re.fullmatch(r'/[A-Za-z][A-Za-z0-9_-]*', first) is not None
+
+
 KNOWN_COMMANDS = {'/start', '/help', '/status', '/restart', '/sessions', '/aimodel'}
 HELP_TEXT = "\n".join([
     "/start 查看连接状态",
@@ -236,9 +244,9 @@ while True:
             text = msg.get('text')
             if not text:
                 send('目前只支持文字消息。')
-            elif text.startswith('/') and text.split()[0] not in KNOWN_COMMANDS:
-                # Unknown slash commands are answered locally; they must never
-                # reach the model or trigger an approval prompt.
+            elif is_command(text) and text.split()[0] not in KNOWN_COMMANDS:
+                # Only a bare command word is treated as a command; paths such as
+                # /var/log are ordinary messages and reach the model.
                 send('无此命令。')
             elif text.split()[0] == '/help':
                 send(HELP_TEXT)

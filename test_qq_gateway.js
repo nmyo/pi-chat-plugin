@@ -61,6 +61,8 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   send('third','third task'); await tick(); assert.match(input,/third task/, 'new task accepted after completion');
   send('help','/help'); await tick();
   assert.ok(replies.some(r=>r.msg_id==='help' && r.content.includes('/aimodel')), 'help lists commands');
+  send('pathlike','/var/log 是什么'); await tick();
+  assert.ok(!replies.some(r=>r.msg_id==='pathlike' && r.content === '无此命令。'), 'paths are not treated as commands');
   send('unknown','/nosuchcommand'); await tick();
   assert.ok(replies.some(r=>r.msg_id==='unknown' && r.content === '无此命令。'), 'unknown command is answered locally');
   assert.ok(!/"nosuchcommand"/.test(input), 'unknown command is not sent to Pi');

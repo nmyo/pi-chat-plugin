@@ -26,6 +26,14 @@ class TelegramGatewayTests(unittest.TestCase):
         self.assertLess(source.index('KNOWN_COMMANDS = '), index)
         self.assertIn("text.split()[0] not in KNOWN_COMMANDS", source)
 
+    def test_paths_are_not_commands(self):
+        import runpy
+        module = runpy.run_path('telegram.py', run_name='__paths__') if False else None
+        source = Path('telegram.py').read_text(encoding='utf-8')
+        self.assertIn('def is_command(text):', source)
+        self.assertIn("re.fullmatch(r'/[A-Za-z][A-Za-z0-9_-]*', first)", source)
+        self.assertIn('is_command(text) and text.split()[0] not in KNOWN_COMMANDS', source)
+
     def test_help_lists_bridge_commands(self):
         source = Path('telegram.py').read_text(encoding='utf-8')
         self.assertIn("'/help'", source)
