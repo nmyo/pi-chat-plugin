@@ -1,0 +1,7 @@
+{
+  "name": "pi-telegram-bridge-local",
+  "version": "1.0.0",
+  "private": true,
+  "keywords": ["pi-package"],
+  "pi": { "extensions": ["./extensions/session-manager.ts"] }
+}

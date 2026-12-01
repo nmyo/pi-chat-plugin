@@ -1,0 +1,145 @@
+'use strict';
+const fs = require('fs');
+const {spawn, execFile} = require('child_process');
+const os = require('os');
+const crypto = require('crypto');
+const {promisify} = require('util');
+const execFileAsync = promisify(execFile);
+const readline = require('readline');
+const config = JSON.parse(fs.readFileSync('/etc/pi-telegram/platforms.json', 'utf8')).qq;
+const appId = fs.readFileSync(config.appid_file,'utf8').trim();
+const secret = fs.readFileSync(config.secret_file,'utf8').trim();
+const owner = fs.readFileSync(config.user_openid_file,'utf8').trim();
+let token, expires = 0, session, seq = null, ws, heartbeat, ack = true;
+let queue = Promise.resolve();
+const seen = new Map();
+const pendingApprovals = new Map();
+let activeMessage = null;
+async function http(url, options={}) {
+  const r = await fetch(url, {...options, signal: AbortSignal.timeout(20000)});
+  if (!r.ok) throw new Error('HTTP '+r.status);
+  return r.json();
+}
+async function getToken() {
+  if (token && Date.now() < expires) return token;
+  const r = await http('https://api.bot.qq.com/app/getAppAccessToken', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({appId,clientSecret:secret})});
+  if (!r.access_token) throw new Error('Missing access token');
+  token = r.access_token; expires = Date.now() + Math.max(0, Number(r.expires_in)-300)*1000; return token;
+}
+async function reply(msg, text) {
+  const auth = await getToken();
+  text = text || '（没有收到模型回复）';
+  // QQ passive replies are limited; avoid sending more than four chunks.
+  const chunks = Array.from(text.matchAll(/[\s\S]{1,1500}/gu), m=>m[0]);
+  if (chunks.length > 4) { chunks.length = 4; chunks[3] += '\n（内容过长，已截断）'; }
+  for (let i=0;i<chunks.length;i++) await http('https://api.bot.qq.com/v2/users/'+encodeURIComponent(owner)+'/messages', {method:'POST',headers:{Authorization:'QQBot '+auth,'Content-Type':'application/json'},body:JSON.stringify({msg_type:0,msg_id:msg.id,msg_seq:i+1,content:chunks[i]})});
+}
+class Pi {
+  constructor() { this.proc = null; this.pending = null; }
+  start() {
+    const args=['/opt/pi-telegram/runtime/node_modules/@earendil-works/pi-coding-agent/dist/cli.js','--mode','rpc','--no-extensions','-e','/opt/pi-telegram/plugin/extensions/session-manager.ts','-e','/opt/pi-telegram/plugin/extensions/approval-gate.ts','--no-mcp','--no-skills','--no-prompt-templates','--no-context-files','--agent-dir','/var/lib/pi-telegram/agent','--session-dir',config.session_dir,'--continue','--provider','api','--model','gpt-6.1-terra'];
+    this.proc=spawn('/opt/pi-telegram/node/node',args,{cwd:'/home/pi',env:{HOME:'/root',PATH:'/opt/pi-telegram/node:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',LANG:'C.UTF-8',PI_APPROVAL_HOST_READY:'1'},stdio:['pipe','pipe','ignore']});
+    const proc=this.proc;
+    readline.createInterface({input:proc.stdout,crlfDelay:Infinity}).on('line',line=>{
+      let e; try { e=JSON.parse(line); } catch { return; }
+      const p=this.pending; if (!p) return;
+      if(e.type==='extension_ui_request') {
+        if(e.method==='notify') p.text.push(e.message || '');
+        else if(e.method==='confirm' && e.title==='操作审批（具有进程当前权限）' && activeMessage && typeof e.message==='string' && e.message.length<=2500) {
+          const code=crypto.randomBytes(16).toString('hex');
+          const timer=setTimeout(()=>{
+            pendingApprovals.delete(code);
+            if(proc.stdin.writable) proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:e.id,confirmed:false})+'\n');
+          }, 295000);
+          pendingApprovals.set(code,{id:e.id,proc,timer});
+          // Single QQ message, ensuring the entire operation is visible before approval.
+          if (('操作审批：\n'+e.message+'\n\n/approve '+code+'\n/deny '+code+'\n5分钟内有效').length > 1400) {
+            clearTimeout(timer); pendingApprovals.delete(code);
+            proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:e.id,confirmed:false})+'\n');
+            return;
+          }
+          reply(activeMessage,'操作审批：\n'+e.message+'\n\n/approve '+code+'\n/deny '+code+'\n5分钟内有效').catch(()=>{
+            const entry=pendingApprovals.get(code);
+            if(entry){clearTimeout(entry.timer);pendingApprovals.delete(code);if(proc.stdin.writable)proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:e.id,confirmed:false})+'\n');}
+          });
+        } else if(['confirm','select','input','editor'].includes(e.method)) proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:e.id,cancelled:true})+'\n');
+      }
+      if(e.type==='response' && e.id==='qq') {
+        if (!e.success) return this.finish('Pi 请求失败：'+(e.error||'未知错误'));
+        if(e.data?.disposition==='handled') return this.finish(p.text.join('\n'));
+      }
+      if(e.type==='message_end' && e.message?.role==='assistant') {
+        for(const c of e.message.content||[]) if(c.type==='text') p.text.push(c.text);
+        if(e.message.errorMessage) p.errors.push(e.message.errorMessage);
+      }
+      if(e.type==='agent_settled') this.finish(p.text.join('\n') || (p.errors.length ? '模型请求失败：'+p.errors.join('; ') : ''));
+    });
+    proc.on('error',()=>{if(this.proc===proc){this.proc=null;this.finish('Pi 启动失败。');}});
+    proc.on('exit',()=>{if(this.proc===proc){this.proc=null;this.finish('Pi 进程已退出。');}});
+  }
+  finish(text) { if(this.pending){const p=this.pending;this.pending=null;clearTimeout(p.timer);p.resolve(text);} }
+  ask(text) {
+    if (!this.proc || this.proc.exitCode!==null) this.start();
+    return new Promise(resolve=>{
+      const timer=setTimeout(()=>{ const proc=this.proc; this.proc=null; if(proc) proc.kill('SIGKILL'); this.finish('任务超时，Pi 进程已终止。'); }, 30*60*1000);
+      this.pending={resolve,timer,text:[],errors:[]};
+      this.proc.stdin.write(JSON.stringify({id:'qq',type:'prompt',message:text})+'\n', err=>{if(err)this.finish('无法向 Pi 发送请求。');});
+    });
+  }
+}
+const pi = new Pi();
+async function systemStatus() {
+  const mem = Object.fromEntries(fs.readFileSync('/proc/meminfo','utf8').split('\n').map(l => l.match(/^(\w+):\s+(\d+)/)).filter(Boolean).map(m => [m[1], Number(m[2])]));
+  const disk = fs.statfsSync('/');
+  const gib = 1024 ** 3, total = Number(disk.blocks)*Number(disk.bsize), free = Number(disk.bavail)*Number(disk.bsize);
+  const swapUsed = mem.SwapTotal - mem.SwapFree;
+  return `系统负载（1、5、15分钟）：${os.loadavg().map(n=>n.toFixed(2)).join('、')}\nCPU 逻辑核心数：${os.cpus().length}\n内存已用：${((mem.MemTotal-mem.MemAvailable)/1048576).toFixed(2)} GiB / ${(mem.MemTotal/1048576).toFixed(2)} GiB\n可用内存：${(mem.MemAvailable/1048576).toFixed(2)} GiB\nSwap 已用：${(swapUsed/1048576).toFixed(2)} GiB / ${(mem.SwapTotal/1048576).toFixed(2)} GiB\n根目录硬盘已用：${((total-free)/gib).toFixed(2)} GiB / ${(total/gib).toFixed(2)} GiB，可用 ${(free/gib).toFixed(2)} GiB`;
+}
+async function handle(d) {
+  if (!d || d.author?.user_openid !== owner || !d.id) return;
+  if (seen.has(d.id)) return;
+  seen.set(d.id,Date.now()); if(seen.size>1000) seen.delete(seen.keys().next().value);
+  const text=(d.content||'').trim();
+  if (!text) return reply(d,'目前只支持文字消息。');
+  if (text === '/restart') {
+    await reply(d, '正在重启 QQ 服务，请稍候。');
+    await execFileAsync('/usr/bin/systemctl', ['--no-block','restart','pi-qq.service']);
+    return;
+  }
+  activeMessage = d;
+  try {
+    const answer= text==='/start' ? '已连接独立 QQ Pi 会话，具有主机 root 操作权限。' : text==='/status' ? await systemStatus() : await pi.ask(text);
+    await reply(d,answer);
+  } finally { activeMessage = null; }
+}
+async function connect() {
+  const auth=await getToken();
+  const g=await http('https://api.bot.qq.com/gateway',{headers:{Authorization:'QQBot '+auth}});
+  ws=new WebSocket(g.url);
+  ws.addEventListener('message',ev=>{
+    let p;try{p=JSON.parse(ev.data);}catch{return;}
+    if(p.s!=null)seq=p.s;
+    if(p.op===10){
+      ws.send(JSON.stringify(session && seq!==null ? {op:6,d:{token:'QQBot '+auth,session_id:session,seq}} : {op:2,d:{token:'QQBot '+auth,intents:1<<25,shard:[0,1],properties:{$os:'linux',$browser:'pi-qq',$device:'pi-qq'}}}));
+      heartbeat=setInterval(()=>{if(ws.readyState!==WebSocket.OPEN)return;if(!ack){ws.close();return;}ack=false;ws.send(JSON.stringify({op:1,d:seq}));},p.d.heartbeat_interval);
+    } else if(p.op===11) ack=true;
+    else if(p.op===7) ws.close();
+    else if(p.op===9){session=null;seq=null;ws.close();}
+    else if(p.t==='READY'){session=p.d.session_id;console.log('QQ gateway ready');}
+    else if(p.t==='RESUMED') console.log('QQ gateway resumed');
+    else if(p.t==='C2C_MESSAGE_CREATE') {
+      const d=p.d, text=(d?.content||'').trim(), match=/^\/(approve|deny) ([a-f0-9]{32})$/.exec(text);
+      if(match && d.author?.user_openid===owner && d.id) {
+        const entry=pendingApprovals.get(match[2]);
+        if(entry) {
+          pendingApprovals.delete(match[2]); clearTimeout(entry.timer);
+          if(entry.proc.stdin.writable) entry.proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:entry.id,confirmed:match[1]==='approve'})+'\n');
+          reply(d,match[1]==='approve'?'已同意。':'已拒绝。').catch(e=>console.error('Approval reply failed:',e.message));
+        } else reply(d,'审批不存在、已过期或已处理。').catch(e=>console.error('Approval reply failed:',e.message));
+      } else queue=queue.then(()=>handle(d)).catch(e=>console.error('Message processing failed:',e.message));
+    }
+  });
+  ws.addEventListener('error',()=>console.error('Gateway connection error'));
+  ws.addEventListener('close',e=>{clearInterval(heartbeat);ack=true;console.error('Gateway closed:',e.code);setTimeout(()=>connect().catch(e=>{console.error('Reconnect failed:',e.message);process.exit(1);}),5000);});
+}
+connect().catch(e=>{console.error('Startup failed:',e.message);process.exit(1);});
