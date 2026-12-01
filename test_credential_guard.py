@@ -28,6 +28,15 @@ class CredentialGuardTests(unittest.TestCase):
         self.assertIn("const SECRET_FILES = ['auth.json', 'models.json', 'models-store.json'];", self.source)
         self.assertIn("const AGENT_DIR = '/root/.pi/agent';", self.source)
 
+    def test_mentions_are_allowed_but_contents_are_refused(self):
+        source = self.source
+        self.assertIn('function mentionsSecret', source)
+        self.assertIn('function revealsContents', source)
+        # Path and variable references stay usable; reading still refuses.
+        self.assertIn('if (!mentionsSecret(command)) return undefined;', source)
+        self.assertIn('if (revealsContents(command)) return \'拒绝访问。\';', source)
+        self.assertIn('readsProtected', source)
+
     def test_guard_refuses_the_protected_files_without_approval(self):
         block = self.guard()
         self.assertIn('SECRET_PATHS.some', block)

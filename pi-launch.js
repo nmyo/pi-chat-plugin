@@ -18,7 +18,7 @@ const platformName = platform === 'telegram' ? 'Telegram' : 'QQ';
 // Each bridge is its own channel: replies and scheduled notifications belong to
 // the platform the message came from, never the other bridge.
 const replyTo = `当前消息来自 ${platformName}，所有回复与定时通知都必须发回 ${platformName}，不要使用另一个平台的接口或凭据。\n`;
-const scheduleRule = '定时任务只能通过 /schedule 命令创建（/schedule once 5m 内容 或 /schedule daily 09:30 内容）；禁止自行编写发送脚本、读写另一个平台的配置文件，也禁止导入 /opt/pi-telegram 下的旧脚本。\n';
+const scheduleRule = '用户要求定时提醒时，直接调用内置命令 /schedule（如 /schedule once 1m 内容、/schedule daily 09:30 内容），不要要求用户自己发命令，也不要查找该命令的文档或自行编写脚本。\n';
 const timeRule = '禁止推测当前时间或日期；需要时间时必须先执行 date 命令查询，并原样使用查询结果。\n';
 const platformInstruction = '回复用纯文本，不用 Markdown，列举用编号。回答简短，先给结论，不复述已知信息。';
 args.push('--append-system-prompt', SECRET_INSTRUCTION + replyTo + scheduleRule + timeRule + platformInstruction);

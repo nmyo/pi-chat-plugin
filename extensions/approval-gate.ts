@@ -12,6 +12,33 @@ const SECRET_NAME = /(auth|models|models-store)["'\s+]*\.?["'\s+]*json|PI_CODING
 const AUTO_COMMANDS = ['pwd', 'id -u'];
 // Application-level protection only: this stops accidental disclosure through
 // the agent, not a root process that deliberately reads credentials.
+// A command mentions protected material when it names one of the files or the
+// agent directory variable at all.
+function mentionsSecret(command: string): boolean {
+  return SECRET_PATHS.some((p) => command.includes(p)) ||
+    SECRET_FILES.some((name) => command.includes(name)) ||
+    /PI_CODING_AGENT_DIR/.test(command);
+}
+
+// Reading, copying, encoding or dumping the file contents is refused; listing a
+// path, printing the variable or searching for a word does not expose a key.
+function revealsContents(command: string): boolean {
+  // A reader counts only when the protected file is one of its operands.
+  const readsProtected = SECRET_PATHS.some((path) => command.includes(path)) ||
+    SECRET_FILES.some((name) => new RegExp('(^|[\\s/\'"])(auth|models|models-store)\\.json').test(command));
+  if (!readsProtected) {
+    // No protected file is named, so only a bare environment dump is a risk.
+    return /(^|[\s;&|(])(printenv|env)\b(?!\s*\|)/.test(command) || /\/proc\/\w+\/environ/.test(command);
+  }
+  if (/\b(cat|tac|head|tail|less|more|strings|xxd|od|base64|cp|scp|rsync|tar|zip|gzip|openssl|jq)\b/.test(command)) return true;
+  // Inline interpreters that open the file directly.
+  if (/(python3?|node|perl|ruby)\b/.test(command) && /(open\(|readFileSync|read_text|readlines|Path\()/.test(command)) return true;
+  // Environment dumps that would print keys.
+  if (/(^|[\s;&|(])(printenv|env|export)\b/.test(command) && !/grep\s+(-\w+\s+)*'?\^?PI_/.test(command)) return true;
+  if (/\/proc\/\w+\/environ/.test(command)) return true;
+  return false;
+}
+
 function credentialRisk(toolName: string, input: Record<string, unknown>): string | undefined {
   const texts = Object.values(input).filter((value): value is string => typeof value === 'string');
   const pathText = typeof input.path === 'string' ? input.path.replace(/\\/g, '/') : '';
@@ -21,13 +48,12 @@ function credentialRisk(toolName: string, input: Record<string, unknown>): strin
     return undefined;
   }
   if (toolName === 'bash') {
-    // Commands touching a protected file are refused outright instead of being
-    // offered for approval: approval must not be a path to leaking keys.
+    // Only commands that would surface the contents are refused. Referring to the
+    // directory (echo "$PI_CODING_AGENT_DIR", ls, grep -l) keeps working, so a task
+    // does not fail just because it mentions the agent directory.
     const command = typeof input.command === 'string' ? input.command : '';
-    const allText = Object.values(input).filter((value): value is string => typeof value === 'string').join('\n');
-    if (SECRET_PATHS.some((p) => command.includes(p)) || SECRET_NAME.test(command) || SECRET_NAME.test(allText)) {
-      return '拒绝访问。';
-    }
+    if (!mentionsSecret(command)) return undefined;
+    if (revealsContents(command)) return '拒绝访问。';
     return undefined;
   }
   if (['grep', 'glob', 'find'].includes(toolName) && texts.some((t) => SECRET_NAME.test(t) || SECRET_PATHS.some((p) => t.includes(p)))) {
