@@ -15,5 +15,8 @@ class LaunchContractTests(unittest.TestCase):
             for name,value in [('--session-dir',session),('--agent-dir','/test/agent'),('--provider','test-provider'),('--model','test-model')]:
                 self.assertEqual(spec['args'][spec['args'].index(name)+1], value)
             self.assertTrue(any(arg.endswith('/extensions/approval-gate.ts') for arg in spec['args']))
+            instruction = spec['args'][spec['args'].index('--append-system-prompt')+1]
+            self.assertIn('auth.json', instruction)
+            self.assertIn('不得', instruction)
 
 if __name__ == '__main__': unittest.main()
