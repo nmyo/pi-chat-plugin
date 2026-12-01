@@ -141,10 +141,10 @@ async function connect() {
       if(['同意','批准','approve'].includes(text) || ['拒绝','deny'].includes(text)) {
         const allow=['同意','批准','approve'].includes(text);
         const entry=[...pendingApprovals].find(([,v])=>v.proc===pi.proc);
-        if(!entry) return reply(d,'没有等待处理的审批。').catch(()=>console.error('Approval reply failed'));
+        if(!entry) { reply(d,'没有等待处理的审批。').catch(()=>console.error('Approval reply failed')); return; }
         pendingApprovals.delete(entry[0]); clearTimeout(entry[1].timer);
         if(entry[1].proc.stdin.writable) entry[1].proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:entry[1].id,confirmed:allow})+'\n');
-        return reply(d, allow ? '已同意。' : '已拒绝。').catch(()=>console.error('Approval reply failed'));
+        reply(d, allow ? '已同意。' : '已拒绝。').catch(()=>console.error('Approval reply failed')); return;
       }
       if(match) {
         const entry=pendingApprovals.get(match[2]);
