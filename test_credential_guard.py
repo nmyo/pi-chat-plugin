@@ -43,13 +43,16 @@ class CredentialGuardTests(unittest.TestCase):
         for probe in ['/root/.pi/agent 是什么结构', '/etc/hosts', 'models.md']:
             self.assertNotRegex(probe, compiled, probe)
 
-    def test_only_risky_operations_require_approval(self):
+    def test_only_deletions_require_approval(self):
         source = self.source
-        self.assertIn('const RISKY_PATTERNS', source)
+        self.assertIn('const DELETE_PATTERNS', source)
         self.assertIn('if (!risky) return;', source)
-        for pattern in ['rm', 'chmod', 'systemctl', 'curl', 'write']:
-            self.assertIn(pattern, source)
-        self.assertIn("target.startsWith('/home/pi/')", source)
+        self.assertIn("reason: '删除操作需要确认。'", source)
+        block = source[source.index('const DELETE_PATTERNS'):source.index('function isRisky')]
+        for pattern in ['rm', 'rmdir', 'shred', 'unlink', '-delete', 'truncate', 'clean']:
+            self.assertIn(pattern, block)
+        for absent in ['systemctl', 'chmod', 'curl', 'sudo']:
+            self.assertNotIn(absent, block)
 
     def test_long_payloads_are_summarised_not_dropped(self):
         self.assertIn('function shorten(input', self.source)
