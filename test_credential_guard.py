@@ -21,13 +21,13 @@ class CredentialGuardTests(unittest.TestCase):
 
     def test_guard_covers_the_auth_file_only(self):
         self.assertIn('/root/.pi/agent/auth.json', self.source)
-        self.assertNotIn("'/root/.pi/agent/models.json'", self.source)
+        self.assertIn('/root/.pi/agent/models.json', self.source)
         self.assertNotIn("'/etc/pi-telegram',", self.source)
 
     def test_auth_file_commands_are_refused_without_approval(self):
         block = self.source[self.source.find('toolName === \'bash\''):]
-        self.assertIn('auth\\.json', block)
-        self.assertIn("return '命令涉及认证文件，已拒绝。';", block)
+        self.assertIn('SECRET_NAME.test(command)', block)
+        self.assertIn("return '命令涉及认证或模型配置文件，已拒绝。';", block)
 
     def test_guard_is_fail_closed(self):
         self.assertIn('block: true', self.source)

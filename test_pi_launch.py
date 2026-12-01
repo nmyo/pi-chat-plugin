@@ -17,6 +17,7 @@ class LaunchContractTests(unittest.TestCase):
             self.assertTrue(any(arg.endswith('/extensions/approval-gate.ts') for arg in spec['args']))
             instruction = spec['args'][spec['args'].index('--append-system-prompt')+1]
             self.assertIn('auth.json', instruction)
+            self.assertIn('models.json', instruction)
             self.assertIn('不得', instruction)
 
 if __name__ == '__main__': unittest.main()

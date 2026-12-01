@@ -4,8 +4,9 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 // only be deployed together with an authenticated approval-capable RPC host.
 const SECRET_PATHS = [
   '/root/.pi/agent/auth.json',
+  '/root/.pi/agent/models.json',
 ];
-const SECRET_NAME = /auth\.json/i;
+const SECRET_NAME = /(auth|models)\.json/i;
 
 // Application-level protection only: this stops accidental disclosure through
 // the agent, not a root process that deliberately reads credentials.
@@ -14,20 +15,20 @@ function credentialRisk(toolName: string, input: Record<string, unknown>): strin
   const pathText = typeof input.path === 'string' ? input.path.replace(/\\/g, '/') : '';
   const hitsSecretPath = SECRET_PATHS.some((p) => pathText.includes(p)) || SECRET_NAME.test(pathText);
   if (toolName === 'read') {
-    if (hitsSecretPath) return '读取认证文件会暴露模型 API 密钥，已拒绝。';
+    if (hitsSecretPath) return '读取认证或模型配置文件会暴露模型 API 密钥，已拒绝。';
     return undefined;
   }
   if (toolName === 'bash') {
     // Commands touching the auth file are refused outright instead of being
     // offered for approval: approval must not be a path to leaking keys.
     const command = typeof input.command === 'string' ? input.command : '';
-    if (SECRET_PATHS.some((p) => command.includes(p)) || /auth\.json/i.test(command)) {
-      return '命令涉及认证文件，已拒绝。';
+    if (SECRET_PATHS.some((p) => command.includes(p)) || SECRET_NAME.test(command)) {
+      return '命令涉及认证或模型配置文件，已拒绝。';
     }
     return undefined;
   }
   if (['grep', 'glob', 'find'].includes(toolName) && texts.some((t) => SECRET_NAME.test(t) || SECRET_PATHS.some((p) => t.includes(p)))) {
-    return '搜索范围涉及认证文件，已拒绝。';
+    return '搜索范围涉及认证或模型配置文件，已拒绝。';
   }
   return undefined;
 }
