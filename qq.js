@@ -18,6 +18,7 @@ const seen = new Map();
 const pendingApprovals = new Map();
 // A command is a slash followed by letters only; "/etc/hosts" is a path.
 const isCommand = text => /^\/[A-Za-z][A-Za-z0-9_-]*$/.test(text.split(/\s+/)[0] || '');
+const APPROVAL_TITLE = '操作审批（具有进程当前权限）';
 const APPROVE_WORDS = ['同意', '批准', 'y', 'yes'];
 const DENY_WORDS = ['拒绝', '否', 'n', 'no'];
 const KNOWN_COMMANDS = ['/start', '/help', '/status', '/restart', '/sessions', '/aimodel'];
@@ -78,7 +79,8 @@ class Pi {
       const p=this.pending; if (!p) return;
       if(e.type==='extension_ui_request') {
         if(e.method==='notify') p.text.push(e.message || '');
-        else if(e.method==='confirm' && e.title==='操作审批（具有进程当前权限）' && activeMessage && typeof e.message==='string' && e.message.length<=2500) {
+        // The title may carry a reason line; match the prefix, never the whole string.
+        else if(e.method==='confirm' && typeof e.title==='string' && e.title.startsWith(APPROVAL_TITLE) && activeMessage && typeof e.message==='string' && e.message.length<=2500) {
           const code=crypto.randomBytes(16).toString('hex');
           const timer=setTimeout(()=>{
             pendingApprovals.delete(code);

@@ -53,6 +53,11 @@ class TelegramGatewayTests(unittest.TestCase):
         branch = source[source.index('if not text:'):source.index("elif re.fullmatch(r'处理")]
         self.assertNotIn('receive_media(', branch)
 
+    def test_approval_title_matches_prefix_only(self):
+        source = Path('telegram.py').read_text(encoding='utf-8')
+        self.assertIn("startswith(APPROVAL_TITLE)", source)
+        self.assertNotIn("event.get('title') == '操作审批", source)
+
     def test_help_lists_bridge_commands(self):
         source = Path('telegram.py').read_text(encoding='utf-8')
         self.assertIn("'/help'", source)
@@ -89,7 +94,7 @@ class TelegramGatewayTests(unittest.TestCase):
             def lines(self):
                 delivered.wait(5)
                 trace.append('lines')
-                yield json.dumps({'type':'extension_ui_request','method':'confirm','title':'操作审批（具有进程当前权限）','id':'ui1','message':'test operation'})
+                yield json.dumps({'type':'extension_ui_request','method':'confirm','title':'操作审批（具有进程当前权限）\n破坏性、提权、服务或外发操作需要确认。','id':'ui1','message':'test operation'})
                 approval_sent.wait(10)
                 responded.wait(10)
                 held.set()

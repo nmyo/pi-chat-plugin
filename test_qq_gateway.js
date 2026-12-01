@@ -38,7 +38,7 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   await tick();
   const send=(id,content,author='owner')=>socket.message({t:'C2C_MESSAGE_CREATE',d:{id,content,author:{user_openid:author}}});
   send('first','first task'); await tick(); assert.ok(child, 'first task starts Pi');
-  child.stdout.write(JSON.stringify({type:'extension_ui_request',method:'confirm',title:'操作审批（具有进程当前权限）',id:'ui1',message:'test operation'})+'\n');
+  child.stdout.write(JSON.stringify({type:'extension_ui_request',method:'confirm',title:'操作审批（具有进程当前权限）\n破坏性、提权、服务或外发操作需要确认。',id:'ui1',message:'test operation'})+'\n');
   await tick(); assert.ok(replies.some(r=>r.msg_id==='first' && r.content.includes('回复“同意/是/y”')), 'approval displayed');
   send('second','second task'); await tick();
   assert.ok(replies.some(r=>r.msg_id==='second' && r.content.includes('已有任务正在运行或等待审批')), 'second task gets busy response');

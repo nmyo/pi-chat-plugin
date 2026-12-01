@@ -104,7 +104,7 @@ class Pi:
             if event.get('type') == 'extension_ui_request':
                 if event.get('method') == 'notify':
                     texts.append(event.get('message', ''))
-                elif event.get('method') == 'confirm' and event.get('title') == '操作审批（具有进程当前权限）':
+                elif event.get('method') == 'confirm' and str(event.get('title', '')).startswith(APPROVAL_TITLE):
                     details = event.get('message', '')
                     if len(details) > 2500:
                         self.process.stdin.write(json.dumps({'type': 'extension_ui_response', 'id': event['id'], 'confirmed': False}) + '\n')
@@ -321,6 +321,7 @@ def is_command(text):
     return re.fullmatch(r'/[A-Za-z][A-Za-z0-9_-]*', first) is not None
 
 
+APPROVAL_TITLE = '操作审批（具有进程当前权限）'
 KNOWN_COMMANDS = {'/start', '/help', '/status', '/restart', '/sessions', '/aimodel'}
 HELP_TEXT = "\n".join([
     "/start 查看连接状态",
