@@ -17,8 +17,9 @@ await copyFile(join(ROOT, "extensions/session-manager.ts"), modulePath);
 process.env.PI_MEMORY_FILE = memoryFile;
 
 const commands = new Map();
+const hooks = new Map();
 const notices = [];
-const pi = {on() {}, registerCommand(name, def) { commands.set(name, def); }};
+const pi = {on(name, fn) { hooks.set(name, fn); }, registerCommand(name, def) { commands.set(name, def); }};
 const extension = await import(modulePath);
 extension.default(pi);
 
@@ -30,6 +31,11 @@ async function run(command, args) {
 }
 const write = (memories) => writeFile(memoryFile, JSON.stringify(memories, null, 2) + "\n");
 const ids = async () => JSON.parse(await readFile(memoryFile, "utf-8")).map((m) => m.id);
+const raw = () => readFile(memoryFile, "utf-8");
+// Drives the real before_agent_start hook and returns what would reach the model.
+async function inject() {
+  return hooks.get("before_agent_start")({systemPrompt: "BASE"}, ctx);
+}
 
 let failures = 0;
 async function check(name, fn) {
@@ -115,6 +121,91 @@ await check("记忆文件权限为 0600", async () => {
   await run("remember", "触发一次写入");
   const {stat} = await import("node:fs/promises");
   assert.equal((await stat(memoryFile)).mode & 0o777, 0o600);
+});
+
+
+await check("/memory 在文件损坏时报错，而不是说没有记忆", async () => {
+  await writeFile(memoryFile, "{ this is not json");
+  const out = await run("memory", "");
+  assert.doesNotMatch(out, /还没有保存任何记忆/);
+  assert.match(out, /无法读取|损坏/);
+});
+
+await check("/remember 在文件损坏时拒绝写入，保留原文件", async () => {
+  const broken = "{ this is not json";
+  await writeFile(memoryFile, broken);
+  const out = await run("remember", "新内容");
+  assert.match(out, /无法读取|损坏/);
+  assert.equal(await raw(), broken);
+});
+
+await check("/forget 在文件损坏时拒绝", async () => {
+  const broken = "{ this is not json";
+  await writeFile(memoryFile, broken);
+  const out = await run("forget", "1");
+  assert.match(out, /无法读取|损坏/);
+  assert.equal(await raw(), broken);
+});
+
+await check("文件不存在时 /memory 仍报没有记忆（不是错误）", async () => {
+  await rm(memoryFile, {force: true});
+  const out = await run("memory", "");
+  assert.match(out, /还没有保存任何记忆/);
+});
+
+await check("顶层不是数组时按损坏处理", async () => {
+  await writeFile(memoryFile, JSON.stringify({memories: [{id: "a", text: "被包住"}]}));
+  const out = await run("memory", "");
+  assert.match(out, /无法读取|损坏|格式/);
+});
+
+await check("损坏时不注入任何记忆，并提醒一次", async () => {
+  await writeFile(memoryFile, "{ this is not json");
+  notices.length = 0;
+  const result = await inject();
+  assert.doesNotMatch(result.systemPrompt, /长期记忆/);
+  assert.match(notices.join("\n"), /无法读取|损坏/);
+});
+
+await check("同一损坏只提醒一次", async () => {
+  await writeFile(memoryFile, "[{\"id\": \"a\", \"text\": }");
+  notices.length = 0;
+  await inject();
+  await inject();
+  await inject();
+  const warnings = notices.filter((n) => /无法读取|损坏/.test(n));
+  assert.equal(warnings.length, 1);
+});
+
+await check("换成另一种损坏会再提醒", async () => {
+  await writeFile(memoryFile, JSON.stringify({memories: []}));
+  notices.length = 0;
+  await inject();
+  const warnings = notices.filter((n) => /无法读取|损坏/.test(n));
+  assert.equal(warnings.length, 1);
+});
+
+await check("写入后不留临时文件", async () => {
+  await write([]);
+  await run("remember", "检查临时文件");
+  const {readdir} = await import("node:fs/promises");
+  const leftovers = (await readdir(dir)).filter((f) => f.startsWith("memory.json."));
+  assert.deepEqual(leftovers, []);
+});
+
+await check("写入不会把已有内容写成半个 JSON", async () => {
+  await write([{id: "keep1", text: "原有内容", at: ""}]);
+  await run("remember", "追加内容");
+  const parsed = JSON.parse(await raw());
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].text, "原有内容");
+});
+
+await check("正常记忆仍会注入", async () => {
+  await write([{id: "ok0001", text: "应该被注入", at: ""}]);
+  const result = await inject();
+  assert.match(result.systemPrompt, /长期记忆/);
+  assert.match(result.systemPrompt, /应该被注入/);
 });
 
 await rm(dir, {recursive: true, force: true});
