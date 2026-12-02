@@ -21,6 +21,8 @@
     "pi-defaults.example.json",
     "commands.json",
     "README.md",
+    "HANDOFF.md",
+    "AGENTS.md",
     "LICENSE",
     "docs/usage.md",
     "docs/deployment.md"

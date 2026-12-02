@@ -12,6 +12,8 @@ QQ ───────┴─> bridges/qq.js ───────┘
 
 ## 安装
 
+交给 agent 自动完成，见 [HANDOFF.md](HANDOFF.md)（给人看）和 [AGENTS.md](AGENTS.md)（给 agent 执行）。手动安装见 [docs/deployment.md](docs/deployment.md)。
+
 ```bash
 npm install -g pi-chat-bridge
 ```
@@ -133,6 +135,15 @@ systemd 单元示例见 [docs/deployment.md](docs/deployment.md)。
 - **审批**：`approval-gate.ts` 是应用层控制，防止误操作，**不是系统级隔离**。批准的命令及其子进程不受进一步限制。当前只审查删除类操作。
 - **子进程环境**：桥接只向 Pi 转发白名单环境变量，避免把无关凭据带进子进程。
 - **权限**：状态与凭据文件建议 0600。两个桥接通常需要 root（Pi agent 目录在 `/root` 下）。
+
+## 文档
+
+| 文档 | 读者 | 内容 |
+| --- | --- | --- |
+| [HANDOFF.md](HANDOFF.md) | 人 | 如何把安装交给 agent，以及怎么验收 |
+| [AGENTS.md](AGENTS.md) | agent | 安装的执行步骤与完成判据 |
+| [docs/usage.md](docs/usage.md) | 人 | 日常用法的完整说明 |
+| [docs/deployment.md](docs/deployment.md) | 人 | 手动部署、systemd、排障 |
 
 ## 开发
 
