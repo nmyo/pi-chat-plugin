@@ -9,7 +9,8 @@ const readline = require('readline');
 const path = require('path');
 // The bridge lives in bridges/; shared modules and data files sit at the repo root.
 const ROOT = path.join(__dirname, '..');
-const settings = JSON.parse(fs.readFileSync('/etc/pi-telegram/platforms.json', 'utf8'));
+const {config: paths, readSettings} = require(path.join(ROOT, 'lib', 'config.js'));
+const settings = readSettings();
 const config = settings.qq;
 const appId = fs.readFileSync(config.appid_file,'utf8').trim();
 const secret = fs.readFileSync(config.secret_file,'utf8').trim();
@@ -123,9 +124,11 @@ class Pi {
     // the bridge never reads, copies or echoes them.
     // Only the bridge's own overrides are forwarded: an inherited PI_SESSION_FILE or
     // PI_MODEL must not steer the child's session or model.
-    const env={HOME:'/root',PATH:'/opt/pi-telegram/node:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',LANG:'C.UTF-8',PI_APPROVAL_HOST_READY:'1'};
+    // The child inherits only what it needs; the bridge's own overrides are added
+    // from BRIDGE_ENV below. HOME stays as given so Pi finds its own agent dir.
+    const env={HOME:process.env.HOME||'/root',PATH:process.env.PATH||'/usr/local/bin:/usr/bin:/bin',LANG:process.env.LANG||'C.UTF-8',PI_APPROVAL_HOST_READY:'1'};
     for (const key of BRIDGE_ENV) if (process.env[key] !== undefined) env[key]=process.env[key];
-    this.proc=spawn('/opt/pi-telegram/node/node',args,{cwd:ROOT,env,stdio:['pipe','pipe','ignore']});
+    this.proc=spawn(paths.node,args,{cwd:ROOT,env,stdio:['pipe','pipe','ignore']});
     const proc=this.proc;
     readline.createInterface({input:proc.stdout,crlfDelay:Infinity}).on('line',line=>{
       let e; try { e=JSON.parse(line); } catch { return; }
@@ -188,13 +191,13 @@ class Pi {
 const pi = new Pi();
 // One status implementation for both bridges, so the numbers and wording match.
 async function systemStatus() {
-  const {stdout} = await execFileAsync('/usr/bin/python3', [path.join(ROOT, 'shared', 'status.py')]);
+  const {stdout} = await execFileAsync(paths.python, [path.join(ROOT, 'shared', 'status.py')]);
   return stdout.trim();
 }
 // Attachments are stored locally and referenced by path; Pi receives a text
 // prompt because its RPC accepts images only.
 const httpClient = require('http');
-const uploadsDir = '/home/pi/uploads/qq';
+const uploadsDir = paths.uploadsFor('qq');
 const MAX_MEDIA_BYTES = 5 * 1024 ** 3;
 const MIN_FREE_BYTES = 2 * 1024 ** 3;
 // An attachment is only downloaded after the user asks for it.

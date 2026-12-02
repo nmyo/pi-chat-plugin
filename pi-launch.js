@@ -5,8 +5,16 @@ const path = require('path');
 const {spawn} = require('child_process');
 const platform = process.argv.at(-1);
 if (!['telegram','qq'].includes(platform)) throw new Error('Unsupported platform');
-const settings = process.env.PI_BRIDGE_CONFIG ? JSON.parse(process.env.PI_BRIDGE_CONFIG) : JSON.parse(fs.readFileSync('/etc/pi-telegram/platforms.json','utf8'));
-const common = {...JSON.parse(fs.readFileSync(path.join(__dirname,'pi-defaults.json'),'utf8')), ...(settings.common || {})};
+const {config, readSettings} = require('./lib/config');
+const settings = readSettings();
+// A published copy ships pi-defaults.example.json; the installer copies it to
+// pi-defaults.json and edits the paths. Reading the example by mistake would hide
+// the fact that nothing was configured, so the file is required.
+const defaultsFile = process.env.PI_DEFAULTS_FILE || path.join(__dirname, 'pi-defaults.json');
+if (!fs.existsSync(defaultsFile)) {
+  throw new Error(`Missing ${defaultsFile}. Copy pi-defaults.example.json to pi-defaults.json and set node, cli, work_dir and agent_dir for this host.`);
+}
+const common = {...JSON.parse(fs.readFileSync(defaultsFile,'utf8')), ...(settings.common || {})};
 const session = settings[platform]?.session_dir;
 if (!session || !['node','cli','work_dir','agent_dir','provider','model'].every(k=>typeof common[k]==='string' && common[k])) throw new Error('Incomplete Pi configuration');
 // Explicit bridge configuration wins over the built-in defaults.
@@ -17,10 +25,10 @@ const args = [common.cli,'--mode','rpc'];
 // launcher reads it on every start, so a switch made either side is visible to the
 // other. The file holds no credentials; a missing or unreadable record falls back
 // to the configured default.
-const modelStateFile = process.env.PI_MODEL_STATE_FILE || '/var/lib/pi-telegram/model-state.json';
+const modelStateFile = config.modelStateFile;
 // Memories outlive sessions and /new; the extension reads and writes this one file
 // and injects its contents on every turn.
-const memoryFile = process.env.PI_MEMORY_FILE || '/var/lib/pi-telegram/memory.json';
+const memoryFile = config.memoryFile;
 const selectedModel = (() => {
   try {
     const state = JSON.parse(fs.readFileSync(modelStateFile, 'utf8'));
@@ -33,7 +41,7 @@ const selectedModel = (() => {
 })();
 const activeProvider = selectedModel?.provider ?? common.provider;
 const activeModel = selectedModel?.model ?? common.model;
-const SECRET_INSTRUCTION = '禁止输出 /root/.pi/agent 下 auth.json、models.json、models-store.json 的内容。\n';
+const SECRET_INSTRUCTION = `禁止输出 ${config.agentDir} 下 auth.json、models.json、models-store.json 的内容。\n`;
 const platformName = platform === 'telegram' ? 'Telegram' : 'QQ';
 // Each bridge is its own channel: replies and scheduled notifications belong to
 // the platform the message came from, never the other bridge.
@@ -57,7 +65,25 @@ args.push('-e',path.join(__dirname,'extensions/session-manager.ts'),'-e',path.jo
 if (process.argv[2] === '--describe') {
   console.log(JSON.stringify({executable:common.node,args,cwd:common.work_dir,model_switch:{request:process.env.PI_MODEL_SWITCH_REQUEST || null,platform,endpoints:{...modelEndpoints,...configuredEndpoints},provider:activeProvider,model:activeModel},model_state:{file:modelStateFile,used:!!selectedModel}}));
 } else {
-  const child = spawn(common.node,args,{cwd:common.work_dir,env:{...process.env,PI_APPROVAL_HOST_READY:'1',PI_MODEL_SWITCH_REQUEST:process.env.PI_MODEL_SWITCH_REQUEST || '',PI_MODEL_ENDPOINTS:JSON.stringify({...modelEndpoints,...configuredEndpoints}),PI_DEFAULT_PROVIDER:activeProvider,PI_DEFAULT_MODEL:activeModel,PI_PLATFORM:platform,PI_MODEL_STATE_FILE:modelStateFile,PI_MEMORY_FILE:memoryFile},stdio:'inherit'});
+    // The extensions read their locations from the environment, so the published
+  // package does not depend on one host layout.
+  const childEnv = {
+    ...process.env,
+    PI_APPROVAL_HOST_READY: '1',
+    PI_MODEL_SWITCH_REQUEST: process.env.PI_MODEL_SWITCH_REQUEST || '',
+    PI_MODEL_ENDPOINTS: JSON.stringify({...modelEndpoints, ...configuredEndpoints}),
+    PI_DEFAULT_PROVIDER: activeProvider,
+    PI_DEFAULT_MODEL: activeModel,
+    PI_PLATFORM: platform,
+    PI_MODEL_STATE_FILE: modelStateFile,
+    PI_MEMORY_FILE: memoryFile,
+    PI_AGENT_DIR: config.agentDir,
+    PI_SCHEDULE_DIR: config.scheduleDir,
+    PI_BRIDGE_ROOT: __dirname,
+    PI_NODE: common.node,
+    PI_PYTHON: config.python,
+  };
+  const child = spawn(common.node,args,{cwd:common.work_dir,env:childEnv,stdio:'inherit'});
   child.on('error',()=>{console.error('Pi process failed to start');process.exitCode=1;});
   child.on('exit',(code,signal)=>{ if(signal) process.kill(process.pid,signal); else process.exitCode=code ?? 1; });
   for (const signal of ['SIGTERM','SIGINT','SIGHUP']) process.on(signal,()=>child.kill(signal));

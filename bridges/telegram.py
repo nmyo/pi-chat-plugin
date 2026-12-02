@@ -17,12 +17,12 @@ import urllib.request
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from lib.config import config, read_settings
 from shared import telegram_api
 from shared.approval import Approvals
 from shared.status import status_text as system_status
 
-with open('/etc/pi-telegram/platforms.json', encoding='utf-8') as f:
-    CONFIG = json.load(f)['telegram']
+CONFIG = read_settings()['telegram']
 USER_ID = CONFIG['user_id']
 # Credential lookup, request shape and chunking live in one module shared with the
 # scheduled sender; TOKEN is only needed to build file download URLs.
@@ -82,8 +82,11 @@ class Pi:
         # carry unrelated Pi variables (PI_SESSION_FILE, PI_MODEL, ...) that must not
         # steer the child's session or model.
         env = {key: os.environ[key] for key in BRIDGE_ENV if key in os.environ}
-        env.update(HOME='/root', PATH='/opt/pi-telegram/node:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', LANG='C.UTF-8', PI_APPROVAL_HOST_READY='1')
-        args = ['/opt/pi-telegram/node/node', str(ROOT / 'pi-launch.js'), 'telegram']
+        # Inherit the caller's HOME/PATH so Pi finds its own agent directory; only
+        # the bridge's own overrides are added on top.
+        env.update(HOME=os.environ.get('HOME', '/root'), PATH=os.environ.get('PATH', '/usr/local/bin:/usr/bin:/bin'),
+                   LANG=os.environ.get('LANG', 'C.UTF-8'), PI_APPROVAL_HOST_READY='1')
+        args = [config.node, str(ROOT / 'pi-launch.js'), 'telegram']
         self.process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=str(ROOT), env=env, text=True, encoding='utf-8', bufsize=1)
     def ask(self, message, images=None):
         if self.process is None or self.process.poll() is not None:
@@ -150,7 +153,7 @@ class Pi:
         self.process = None
         return 'Pi 进程已退出，请稍后重试。'
 
-UPLOAD_DIR = Path('/home/pi/uploads/telegram')
+UPLOAD_DIR = config.uploads_for('telegram')
 MAX_MEDIA_BYTES = 5 * 1024 ** 3
 MIN_FREE_BYTES = 2 * 1024 ** 3
 MEDIA_KINDS = {

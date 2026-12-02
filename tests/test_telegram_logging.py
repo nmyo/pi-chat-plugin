@@ -5,6 +5,7 @@ import logging
 import queue
 import runpy
 import threading
+import os
 import unittest
 from unittest.mock import patch
 from pathlib import Path
@@ -46,6 +47,11 @@ class TelegramLogRedactionTests(unittest.TestCase):
         def no_sleep(_seconds):
             updates.put(None)
         handler = Handler()
+        # Config comes from PI_BRIDGE_CONFIG, so the test never reads the host's
+        # platforms.json.
+        inline = json.dumps({'telegram':{'user_id':42,'token_file':'/fake/token','session_dir':'/tmp'}})
+        env = patch.dict(os.environ, {'PI_BRIDGE_CONFIG': inline})
+        env.start()
         with patch('builtins.open', side_effect=open_file), patch('urllib.request.urlopen', side_effect=urlopen), patch('time.sleep', no_sleep), patch('subprocess.Popen', side_effect=RuntimeError('SECRET_MARKER')):
             original = logging.getLogger()
             original.addHandler(handler)
@@ -55,6 +61,7 @@ class TelegramLogRedactionTests(unittest.TestCase):
                 thread.join(timeout=5)
             finally:
                 original.removeHandler(handler)
+                env.stop()
                 updates.put(None)
         self.assertTrue(logs, 'failure is logged: %r' % logs)
         self.assertTrue(all('SECRET_MARKER' not in line for line in logs), logs)

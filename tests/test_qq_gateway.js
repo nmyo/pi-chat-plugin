@@ -38,7 +38,11 @@ const https = makeHttps((options, body) => {
 });
 // qq.js resolves commands.json from its own directory, so the sandbox must
 // mirror the real one instead of the test file's.
-const context = {__dirname: require('node:path').join(__dirname, '..', 'bridges'), require(name) { if(name==='fs') return fakeFs; if(name==='child_process') return {spawn,execFile(){}}; if(name==='https') return https; return realRequire(name); }, console, WebSocket:FakeWebSocket, AbortSignal, URL, setTimeout, clearTimeout, setInterval, clearInterval, process};
+const context = {__dirname: require('node:path').join(__dirname, '..', 'bridges'), require(name) { if(name==='fs') return fakeFs; if(name==='child_process') return {spawn,execFile(){}}; if(name==='https') return https; if(name.startsWith('.')) return realRequire(require('node:path').resolve(context.__dirname, name)); return realRequire(name); }, console, WebSocket:FakeWebSocket, AbortSignal, URL, setTimeout, clearTimeout, setInterval, clearInterval, process};
+// The bridge resolves its config through lib/config.js, which reads the real
+// environment. Point it at the fake platform record so the test never touches
+// the host's credentials.
+process.env.PI_BRIDGE_CONFIG = JSON.stringify({qq:{appid_file:'/fake/id',secret_file:'/fake/secret',user_openid_file:'/fake/owner',session_dir:'/tmp'}});
 vm.runInNewContext(fs.readFileSync(__dirname+'/../bridges/qq.js','utf8'),context,{filename:'qq.js'});
 const tick = () => new Promise(r=>setTimeout(r,20));
 (async()=>{

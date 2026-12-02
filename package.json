@@ -1,27 +1,59 @@
 {
   "name": "pi-chat-bridge",
   "version": "1.0.0",
-  "private": true,
-  "description": "Pi 通信桥接：Telegram 与 QQ 共用的会话扩展、审批入口和消息桥接",
+  "description": "Run Pi behind Telegram and QQ: per-platform bridges, an approval gate and shared session tooling",
+  "license": "MIT",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "pi-chat-bridge": "./bridges/cli.js"
+  },
   "files": [
-    "extensions",
-    "bridges",
-    "shared",
+    "bridges/*.js",
+    "bridges/*.py",
+    "shared/*.py",
+    "lib/*.js",
+    "lib/*.py",
+    "extensions/*.ts",
     "pi-launch.js",
+    "pi-defaults.example.json",
     "commands.json",
-    "pi-defaults.json",
     "README.md",
+    "LICENSE",
     "docs/deployment.md"
   ],
-  "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "*"
-  },
   "keywords": [
-    "pi-package"
+    "pi-package",
+    "pi",
+    "telegram",
+    "qq",
+    "bridge",
+    "bot"
   ],
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.7.0"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-coding-agent": {
+      "optional": true
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/OWNER/pi-chat-bridge.git"
+  },
+  "bugs": {
+    "url": "https://github.com/OWNER/pi-chat-bridge/issues"
+  },
+  "homepage": "https://github.com/OWNER/pi-chat-bridge#readme",
   "pi": {
     "extensions": [
       "./extensions/session-manager.ts"
     ]
+  },
+  "scripts": {
+    "test": "./check.sh"
   }
 }

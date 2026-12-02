@@ -1,6 +1,19 @@
+# Python bytecode from the bridges and their tests.
 __pycache__/
 *.py[cod]
-*.bak
+
+# Local runtime data, never committed: this file carries host paths.
 node_modules/
+pi-defaults.json
+*.bak
+*.log
+
+# Credentials and per-host configuration.
 .env
 .env.*
+/platforms.json
+/state/
+/uploads/
+
+# Development notes that are not part of the package.
+.scratch/

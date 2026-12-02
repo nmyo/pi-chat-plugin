@@ -27,7 +27,10 @@ class CredentialGuardTests(unittest.TestCase):
 
     def test_protected_files_are_exactly_the_documented_set(self):
         self.assertIn("const SECRET_FILES = ['auth.json', 'models.json', 'models-store.json'];", self.source)
-        self.assertIn("const AGENT_DIR = '/root/.pi/agent';", self.source)
+        # The directory is injected so a published copy protects its own agent dir;
+        # the fallback must still be Pi's conventional location.
+        self.assertIn("process.env.PI_AGENT_DIR || '/root/.pi/agent'", self.source)
+        self.assertIn("const SECRET_PATHS = SECRET_FILES.map((name) => AGENT_DIR + '/' + name);", self.source)
 
     def test_mentions_are_allowed_but_contents_are_refused(self):
         source = self.source

@@ -5,6 +5,7 @@ import queue
 import runpy
 import threading
 import time
+import os
 import unittest
 from unittest.mock import patch
 from pathlib import Path
@@ -143,6 +144,8 @@ class TelegramGatewayTests(unittest.TestCase):
                     approval_pending.append(body['reply_markup'])
                     approval_sent.set()
                 sent.put(body['text'])
+                # The real sendMessage returns a Message object, not a bare true.
+                return Response({'ok':True,'result':{'message_id':len(texts_seen)}})
             return Response({'ok':True,'result':True})
         real_open = builtins.open
         def open_file(path, *args, **kwargs):
@@ -153,6 +156,11 @@ class TelegramGatewayTests(unittest.TestCase):
         def gateway():
             try: runpy.run_path(str(TELEGRAM),run_name='__test_gateway__')
             except StopGateway: pass
+        # The bridge resolves its config through lib/config.py, which honours
+        # PI_BRIDGE_CONFIG before ever touching the host's platforms.json.
+        inline = json.dumps({'telegram':{'user_id':42,'token_file':'/fake/token','session_dir':'/tmp'}})
+        env = patch.dict(os.environ, {'PI_BRIDGE_CONFIG': inline})
+        env.start()
         with patch('builtins.open',side_effect=open_file), patch('urllib.request.urlopen',side_effect=urlopen), patch('subprocess.Popen',FakeProcess):
             thread = threading.Thread(target=gateway,daemon=True); thread.start()
             try:
@@ -176,6 +184,7 @@ class TelegramGatewayTests(unittest.TestCase):
                 updates.put({'update_id':3,'callback_query':{'id':'cb1','data':'deny:'+code,'from':{'id':42},'message':{'message_id':501,'chat':{'id':42},'text':'操作审批'}}})
                 self.assertTrue(responded.wait(3), 'deny button reaches Pi')
             finally:
+                env.stop()
                 updates.put(None)
                 try:
                     deadline = time.time() + 5

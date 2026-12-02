@@ -1,12 +1,23 @@
 #!/bin/sh
 # Offline checks: no credentials, model API calls, or service changes.
+#
+# Runs from a plain checkout and from an installed package, so it resolves the
+# interpreters from the environment instead of assuming one host layout.
 set -eu
 cd "$(dirname "$0")"
 PYTHON=${PYTHON:-python3}
-NODE=${NODE:-/opt/pi-telegram/node/node}
-"$PYTHON" -m py_compile bridges/*.py shared/*.py prototypes/*.py
+NODE=${NODE:-$(command -v node || true)}
+if [ -z "$NODE" ]; then
+  echo "node not found; set NODE=/path/to/node" >&2
+  exit 1
+fi
+
+# lib/ and bridges/cli.js are part of the published package and must compile too.
+"$PYTHON" -m py_compile bridges/*.py shared/*.py lib/*.py prototypes/*.py
 "$NODE" --check bridges/qq.js
+"$NODE" --check bridges/cli.js
 "$NODE" --check pi-launch.js
+"$NODE" --check lib/config.js
 "$NODE" tests/test_qq_gateway.js
 "$NODE" tests/test_qq_startup.js
 "$PYTHON" -m unittest -v \

@@ -2,7 +2,9 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 
 // This is an application-level gate, not an OS privilege boundary. It must
 // only be deployed together with an authenticated approval-capable RPC host.
-const AGENT_DIR = '/root/.pi/agent';
+// The launcher sets PI_AGENT_DIR from the same config the bridges use; the
+// fallback keeps the extension usable when loaded standalone.
+const AGENT_DIR = (process.env.PI_AGENT_DIR || '/root/.pi/agent').replace(/\\/g, '/');
 const SECRET_FILES = ['auth.json', 'models.json', 'models-store.json'];
 const SECRET_PATHS = SECRET_FILES.map((name) => AGENT_DIR + '/' + name);
 // Names may be split or interpolated, so match the file name shape too.

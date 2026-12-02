@@ -38,11 +38,16 @@ async function probeProvider(ctx: { modelRegistry: { getProviderAuth(id: string)
 
 // Scheduling reuses the bridge that received the message: the job only runs the
 // platform's own send entry point, never a second implementation.
-const SCHEDULE_DIR = "/var/lib/pi-telegram/schedule";
+// The launcher passes PI_SCHEDULE_DIR and PI_BRIDGE_ROOT, so the layout is not
+// baked into the published extension.
+const SCHEDULE_DIR = process.env.PI_SCHEDULE_DIR || "/var/lib/pi-chat-bridge/schedule";
+const BRIDGE_ROOT = process.env.PI_BRIDGE_ROOT || ".";
+const PYTHON = process.env.PI_PYTHON || "/usr/bin/python3";
+const NODE = process.env.PI_NODE || "node";
 // Each platform uses its own bridge entry point; no side implementation exists.
 const PLATFORM_SENDER: Record<string, {file: string; args: string}> = {
-  telegram: {file: "/opt/pi-telegram/plugin/bridges/notify.py", args: "/usr/bin/python3"},
-  qq: {file: "/opt/pi-telegram/plugin/bridges/qq.js", args: "/opt/pi-telegram/node/node"},
+  telegram: {file: `${BRIDGE_ROOT}/bridges/notify.py`, args: PYTHON},
+  qq: {file: `${BRIDGE_ROOT}/bridges/qq.js`, args: NODE},
 };
 
 function schedulePlatform(): string {

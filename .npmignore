@@ -1,0 +1,14 @@
+# Everything a consumer does not need. The allowlist in package.json `files`
+# already narrows what ships, so this file only documents the intent.
+.scratch/
+tests/
+prototypes/
+docs/agents/
+__pycache__/
+*.py[cod]
+check.sh
+status-check.sh
+pi-defaults.json
+AGENTS.md
+GLOSSARY.md
+.gitignore

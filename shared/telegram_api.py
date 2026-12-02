@@ -6,22 +6,26 @@ lookup, request shape and message chunking. Keeping them here means a scheduled
 message cannot drift from an interactive reply.
 """
 import json
+import sys
 import urllib.request
+from pathlib import Path
 
-CONFIG_PATH = '/etc/pi-telegram/platforms.json'
+# Resolve the shared config module from the package root, whichever directory this
+# file is imported from.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from lib.config import read_settings
 # Telegram rejects messages longer than 4096 characters; chunk below that.
 CHUNK = 3500
 
-config = None
+_settings = None
 _token = None
 
 
 def load_config():
-    global config
-    if config is None:
-        with open(CONFIG_PATH, encoding='utf-8') as handle:
-            config = json.load(handle)['telegram']
-    return config
+    global _settings
+    if _settings is None:
+        _settings = read_settings()['telegram']
+    return _settings
 
 
 def token():
