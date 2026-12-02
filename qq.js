@@ -1,7 +1,6 @@
 'use strict';
 const fs = require('fs');
 const {spawn, execFile} = require('child_process');
-const os = require('os');
 const crypto = require('crypto');
 const {promisify} = require('util');
 const execFileAsync = promisify(execFile);
@@ -21,8 +20,15 @@ const isCommand = text => /^\/[A-Za-z][A-Za-z0-9_-]*$/.test(text.split(/\s+/)[0]
 const APPROVAL_TITLE = '操作审批（具有进程当前权限）';
 const APPROVE_WORDS = ['同意', '批准', 'y', 'yes'];
 const DENY_WORDS = ['拒绝', '否', 'n', 'no'];
-const KNOWN_COMMANDS = ['/start', '/help', '/status', '/restart', '/sessions', '/aimodel', '/schedule'];
-const HELP_TEXT = '/start 查看连接状态\n/aimodel 查看或切换模型\n/schedule 创建定时消息\n/sessions 管理和清理会话\n/status 查看系统负载、内存和硬盘\n/restart 重启服务';
+// The catalog is shared with the Telegram bridge so both list the same commands.
+const COMMANDS = JSON.parse(fs.readFileSync(path.join(__dirname, 'commands.json'), 'utf8')).commands;
+const KNOWN_COMMANDS = COMMANDS.map(c => c.name);
+const HELP_TEXT = COMMANDS.filter(c => c.help).map(c => `${c.name} ${c.help}`).join('\n');
+// Answered by the bridge, so the wording stays identical on both platforms.
+const BUSY_TEXT = '已有任务正在运行或等待审批，请处理后重试。';
+// Environment overrides the launcher understands; anything else is not forwarded.
+const BRIDGE_ENV = ['PI_MODEL_SWITCH_REQUEST', 'PI_MODEL_ENDPOINTS', 'PI_DEFAULT_PROVIDER', 'PI_DEFAULT_MODEL', 'PI_MODEL_STATE_FILE', 'PI_MEMORY_FILE', 'PI_BRIDGE_CONFIG'];
+const APPROVAL_HINT = '操作审批（5分钟内有效）\n';
 let activeMessage = null;
 async function http(url, options={}) {
   const r = await fetch(url, {...options, signal: AbortSignal.timeout(20000)});
@@ -81,7 +87,11 @@ class Pi {
     const args=[path.join(__dirname,'pi-launch.js'),'qq'];
     // Pi reads its own provider credentials from the shared agent directory;
     // the bridge never reads, copies or echoes them.
-    this.proc=spawn('/opt/pi-telegram/node/node',args,{cwd:__dirname,env:{HOME:'/root',PATH:'/opt/pi-telegram/node:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',LANG:'C.UTF-8',PI_APPROVAL_HOST_READY:'1',PI_MODEL_SWITCH_REQUEST:process.env.PI_MODEL_SWITCH_REQUEST || '',PI_MODEL_ENDPOINTS:process.env.PI_MODEL_ENDPOINTS || '',PI_DEFAULT_PROVIDER:process.env.PI_DEFAULT_PROVIDER || '',PI_DEFAULT_MODEL:process.env.PI_DEFAULT_MODEL || ''},stdio:['pipe','pipe','ignore']});
+    // Only the bridge's own overrides are forwarded: an inherited PI_SESSION_FILE or
+    // PI_MODEL must not steer the child's session or model.
+    const env={HOME:'/root',PATH:'/opt/pi-telegram/node:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',LANG:'C.UTF-8',PI_APPROVAL_HOST_READY:'1'};
+    for (const key of BRIDGE_ENV) if (process.env[key] !== undefined) env[key]=process.env[key];
+    this.proc=spawn('/opt/pi-telegram/node/node',args,{cwd:__dirname,env,stdio:['pipe','pipe','ignore']});
     const proc=this.proc;
     readline.createInterface({input:proc.stdout,crlfDelay:Infinity}).on('line',line=>{
       let e; try { e=JSON.parse(line); } catch { return; }
@@ -102,7 +112,7 @@ class Pi {
             proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:e.id,confirmed:false})+'\n');
             return;
           }
-          reply(activeMessage,'操作审批（5分钟内有效）\n'+e.message+'\n\n回复“同意/是/y”继续，或“拒绝/否/n”结束任务。').catch(()=>{
+          reply(activeMessage,APPROVAL_HINT+e.message+'\n\n回复“同意/是/y”继续，或“拒绝/否/n”结束任务。').catch(()=>{
             const entry=pendingApprovals.get(code);
             if(entry){clearTimeout(entry.timer);pendingApprovals.delete(code);if(proc.stdin.writable)proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:e.id,confirmed:false})+'\n');}
           });
@@ -142,12 +152,10 @@ class Pi {
   }
 }
 const pi = new Pi();
+// One status implementation for both bridges, so the numbers and wording match.
 async function systemStatus() {
-  const mem = Object.fromEntries(fs.readFileSync('/proc/meminfo','utf8').split('\n').map(l => l.match(/^(\w+):\s+(\d+)/)).filter(Boolean).map(m => [m[1], Number(m[2])]));
-  const disk = fs.statfsSync('/');
-  const gib = 1024 ** 3, total = Number(disk.blocks)*Number(disk.bsize), free = Number(disk.bavail)*Number(disk.bsize);
-  const swapUsed = mem.SwapTotal - mem.SwapFree;
-  return `系统负载（1、5、15分钟）：${os.loadavg().map(n=>n.toFixed(2)).join('、')}\nCPU 逻辑核心数：${os.cpus().length}\n内存已用：${((mem.MemTotal-mem.MemAvailable)/1048576).toFixed(2)} GiB / ${(mem.MemTotal/1048576).toFixed(2)} GiB\n可用内存：${(mem.MemAvailable/1048576).toFixed(2)} GiB\nSwap 已用：${(swapUsed/1048576).toFixed(2)} GiB / ${(mem.SwapTotal/1048576).toFixed(2)} GiB\n根目录硬盘已用：${((total-free)/gib).toFixed(2)} GiB / ${(total/gib).toFixed(2)} GiB，可用 ${(free/gib).toFixed(2)} GiB`;
+  const {stdout} = await execFileAsync('/usr/bin/python3', [path.join(__dirname, 'status.py')]);
+  return stdout.trim();
 }
 // Attachments are stored locally and referenced by path; Pi receives a text
 // prompt because its RPC accepts images only.
@@ -310,7 +318,7 @@ async function connect() {
           return;
         }
         if (taskBusy) {
-          reply(d, '已有任务正在运行或等待审批，请处理后重试。').catch(()=>console.error('Busy reply failed'));
+          reply(d, BUSY_TEXT).catch(()=>console.error('Busy reply failed'));
           return;
         }
         taskBusy = true;
@@ -337,10 +345,10 @@ async function connect() {
         reply(d,'无此命令。').catch(()=>console.error('Command reply failed'));
       } else if (text.split(/\s+/)[0] === '/help') {
         reply(d, HELP_TEXT).catch(()=>console.error('Command reply failed'));
-      } else if (['/start', '/status', '/restart', '/sessions', '/aimodel', '/schedule'].includes(text.split(/\s+/)[0])) {
+      } else if (['/start', '/status', '/restart', '/sessions', '/aimodel', '/schedule', '/new', '/remember', '/memory', '/forget'].includes(text.split(/\s+/)[0])) {
         handle(d).catch(e=>console.error('Message processing failed'));
       } else if (taskBusy) {
-        reply(d,'已有任务正在运行或等待审批，请处理后重试。').catch(e=>console.error('Busy reply failed'));
+        reply(d,BUSY_TEXT).catch(e=>console.error('Busy reply failed'));
       } else {
         taskBusy = true;
         handle(d).catch(e=>console.error('Message processing failed')).finally(()=>{ taskBusy = false; });

@@ -6,58 +6,47 @@ import os
 import re
 import secrets
 from pathlib import Path
-import pwd
 import shutil
 import subprocess
 import threading
 import time
 import urllib.request
+import telegram_api
 from approval import Approvals
+from status import status_text as system_status
 
 with open('/etc/pi-telegram/platforms.json', encoding='utf-8') as f:
     CONFIG = json.load(f)['telegram']
 USER_ID = CONFIG['user_id']
-TOKEN = open(CONFIG['token_file'], encoding='utf-8').read().strip()
-BASE = 'https://api.telegram.org/bot' + TOKEN + '/'
+# Credential lookup, request shape and chunking live in one module shared with the
+# scheduled sender; TOKEN is only needed to build file download URLs.
+TOKEN = telegram_api.token()
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s')
 approvals = Approvals()
 pending_ui = {}
 pending_lock = threading.Lock()
 
+api = telegram_api.api
 
-def api(method, data):
-    req = urllib.request.Request(BASE + method, data=json.dumps(data).encode(), headers={'Content-Type': 'application/json'})
-    with urllib.request.urlopen(req, timeout=45) as response:
-        result = json.load(response)
-    if not result.get('ok'):
-        raise RuntimeError('Telegram request failed: ' + str(result.get('description', 'unknown')))
-    return result.get('result')
+# Environment overrides the launcher understands; anything else is not forwarded.
+BRIDGE_ENV = ('PI_MODEL_SWITCH_REQUEST', 'PI_MODEL_ENDPOINTS', 'PI_DEFAULT_PROVIDER',
+              'PI_DEFAULT_MODEL', 'PI_MODEL_STATE_FILE', 'PI_MEMORY_FILE', 'PI_BRIDGE_CONFIG')
+
+APPROVAL_TITLE = '操作审批（具有进程当前权限）'
+BUSY_TEXT = '已有任务正在运行或等待审批，请处理后重试。'
+APPROVAL_LABEL = '操作审批（5分钟内有效）'
+# The command catalog lives in commands.json so both bridges and the Telegram menu
+# list the same commands with the same wording.
+with open(Path(__file__).with_name('commands.json'), encoding='utf-8') as f:
+    CATALOG = json.load(f)
+KNOWN_COMMANDS = {c['name'] for c in CATALOG['commands']}
+HELP_TEXT = "\n".join(f"{c['name']} {c['help']}" for c in CATALOG['commands'] if c.get('help'))
+BOT_COMMANDS = [{'command': c['name'][1:], 'description': c['menu']} for c in CATALOG['commands'] if c.get('menu')]
+SCHEDULE_HINT = re.compile(CATALOG['schedule_pattern'], re.I)
+
 
 def send(text):
-    text = text or '（没有收到模型回复）'
-    for i in range(0, len(text), 3500):
-        api('sendMessage', {'chat_id': USER_ID, 'text': text[i:i+3500]})
-
-def system_status():
-    load = os.getloadavg()
-    with open('/proc/meminfo', encoding='ascii') as f:
-        mem = {parts[0].rstrip(':'): int(parts[1]) for line in f if len(parts := line.split()) >= 2 and parts[1].isdigit()}
-    total = mem['MemTotal']
-    available = mem['MemAvailable']
-    used = total - available
-    gib = 1024 * 1024
-    swap_total = mem['SwapTotal']
-    swap_free = mem['SwapFree']
-    swap_used = swap_total - swap_free
-    swap_percent = swap_used / swap_total * 100 if swap_total else 0
-    disk = shutil.disk_usage('/')
-    disk_gib = 1024 ** 3
-    return (f'系统负载（1、5、15分钟）：{load[0]:.2f}、{load[1]:.2f}、{load[2]:.2f}\n'
-            f'CPU 逻辑核心数：{os.cpu_count() or "未知"}\n'
-            f'内存已用：{used / gib:.2f} GiB / {total / gib:.2f} GiB（{used / total * 100:.1f}%）\n'
-            f'可用内存：{available / gib:.2f} GiB\n'
-            f'Swap 已用：{swap_used / gib:.2f} GiB / {swap_total / gib:.2f} GiB（{swap_percent:.1f}%），剩余 {swap_free / gib:.2f} GiB\n'
-            f'根目录硬盘已用：{disk.used / disk_gib:.2f} GiB / {disk.total / disk_gib:.2f} GiB（{disk.used / disk.total * 100:.1f}%），可用 {disk.free / disk_gib:.2f} GiB')
+    telegram_api.send_message(text, USER_ID)
 
 pending_media = {}
 PENDING_TTL_SECONDS = 300
@@ -83,7 +72,11 @@ class Pi:
     def __init__(self):
         self.process = None
     def start(self):
-        env = {'HOME': '/root', 'PATH': '/opt/pi-telegram/node:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C.UTF-8', 'PI_APPROVAL_HOST_READY': '1', 'PI_MODEL_SWITCH_REQUEST': os.environ.get('PI_MODEL_SWITCH_REQUEST', ''), 'PI_MODEL_ENDPOINTS': os.environ.get('PI_MODEL_ENDPOINTS', ''), 'PI_DEFAULT_PROVIDER': os.environ.get('PI_DEFAULT_PROVIDER', ''), 'PI_DEFAULT_MODEL': os.environ.get('PI_DEFAULT_MODEL', '')}
+        # Only the bridge's own overrides are forwarded: the parent environment may
+        # carry unrelated Pi variables (PI_SESSION_FILE, PI_MODEL, ...) that must not
+        # steer the child's session or model.
+        env = {key: os.environ[key] for key in BRIDGE_ENV if key in os.environ}
+        env.update(HOME='/root', PATH='/opt/pi-telegram/node:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', LANG='C.UTF-8', PI_APPROVAL_HOST_READY='1')
         root = Path(__file__).resolve().parent
         args = ['/opt/pi-telegram/node/node', str(root / 'pi-launch.js'), 'telegram']
         self.process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=str(root), env=env, text=True, encoding='utf-8', bufsize=1)
@@ -238,7 +231,7 @@ def send_approval(details, code):
         {'text': '同意', 'callback_data': 'approve:' + code},
         {'text': '拒绝', 'callback_data': 'deny:' + code},
     ]]}
-    label = '操作审批（5分钟内有效）'
+    label = APPROVAL_LABEL
     for i in range(0, len(details), 3500):
         chunk = details[i:i+3500]
         payload = {'chat_id': USER_ID, 'text': (label + '\n' if i == 0 else '') + chunk}
@@ -300,13 +293,7 @@ def ask_with_typing(message, images=None):
 
 pi = Pi()
 try:
-    api('setMyCommands', {'commands': [
-        {'command': 'start', 'description': '查看连接状态'},
-        {'command': 'aimodel', 'description': '查看或切换模型'},
-        {'command': 'sessions', 'description': '管理和清理会话'},
-        {'command': 'status', 'description': '查看系统负载、内存和硬盘'},
-        {'command': 'restart', 'description': '重启服务'},
-    ]})
+    api('setMyCommands', {'commands': BOT_COMMANDS})
 except Exception as exc:
     logging.warning('Register bot commands failed (%s)', type(exc).__name__)
 try:
@@ -338,17 +325,6 @@ def is_command(text):
     return re.fullmatch(r'/[A-Za-z][A-Za-z0-9_-]*', first) is not None
 
 
-APPROVAL_TITLE = '操作审批（具有进程当前权限）'
-SCHEDULE_HINT = re.compile(r'^\s*(?:(?:请)?(?:帮我|给我)?(?:在)?\s*)?(\d+)\s*(秒|s|分钟?|m|小时|h)\s*(?:后|之后)?\s*(?:提醒我|提醒一下我?|通知我|告诉我)\s*[，,]?\s*(.*)$', re.I)
-KNOWN_COMMANDS = {'/start', '/help', '/status', '/restart', '/sessions', '/aimodel', '/schedule'}
-HELP_TEXT = "\n".join([
-    "/start 查看连接状态",
-    "/aimodel 查看或切换模型",
-    "/schedule 创建定时消息",
-    "/sessions 管理和清理会话",
-    "/status 查看系统负载、内存和硬盘",
-    "/restart 重启服务",
-])
 busy = threading.Lock()
 busy_lock = threading.Lock()
 def handle_task(text, images=None):
@@ -395,7 +371,7 @@ while True:
                 if not fetched:
                     send('该文件请求不存在或已过期。')
                 elif busy.locked():
-                    send('已有任务正在运行或等待审批，请处理后重试。')
+                    send(BUSY_TEXT)
                 else:
                     busy.acquire()
                     threading.Thread(target=handle_media, args=fetched, daemon=True).start()
@@ -410,7 +386,7 @@ while True:
                     else:
                         busy_notice = True
                 if busy_notice:
-                    send('已有任务正在运行或等待审批，请处理后重试。')
+                    send(BUSY_TEXT)
             elif is_command(text) and text.split()[0] not in KNOWN_COMMANDS:
                 # Only a bare command word is treated as a command; paths such as
                 # /var/log are ordinary messages and reach the model.
@@ -435,7 +411,7 @@ while True:
                     else:
                         busy_notice = True
                 if busy_notice:
-                    send('已有任务正在运行或等待审批，请处理后重试。')
+                    send(BUSY_TEXT)
     except Exception as exc:
         # Never log URLs or exception text: HTTP errors may contain the bot token.
         logging.error('Request or Pi processing failed (%s); retrying', type(exc).__name__)

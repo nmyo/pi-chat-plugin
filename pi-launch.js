@@ -13,6 +13,26 @@ if (!session || !['node','cli','work_dir','agent_dir','provider','model'].every(
 const configuredEndpoints = (() => { try { return JSON.parse(process.env.PI_MODEL_ENDPOINTS || '{}'); } catch { return {}; } })();
 const modelEndpoints = Object.fromEntries(Object.entries(common.models || {}).filter(([, p]) => p?.baseUrl).map(([id, p]) => [id, p.baseUrl]));
 const args = [common.cli,'--mode','rpc'];
+// Both bridges share one model record: Pi writes it on every switch and this
+// launcher reads it on every start, so a switch made either side is visible to the
+// other. The file holds no credentials; a missing or unreadable record falls back
+// to the configured default.
+const modelStateFile = process.env.PI_MODEL_STATE_FILE || '/var/lib/pi-telegram/model-state.json';
+// Memories outlive sessions and /new; the extension reads and writes this one file
+// and injects its contents on every turn.
+const memoryFile = process.env.PI_MEMORY_FILE || '/var/lib/pi-telegram/memory.json';
+const selectedModel = (() => {
+  try {
+    const state = JSON.parse(fs.readFileSync(modelStateFile, 'utf8'));
+    const provider = state?.provider, model = state?.model;
+    const known = provider === common.provider || (common.models && Object.hasOwn(common.models, provider));
+    // Only a record that names a provider and model can drive a launch.
+    if (typeof provider !== 'string' || typeof model !== 'string' || !provider || !model || !known) return undefined;
+    return {provider, model};
+  } catch { return undefined; }
+})();
+const activeProvider = selectedModel?.provider ?? common.provider;
+const activeModel = selectedModel?.model ?? common.model;
 const SECRET_INSTRUCTION = '禁止输出 /root/.pi/agent 下 auth.json、models.json、models-store.json 的内容。\n';
 const platformName = platform === 'telegram' ? 'Telegram' : 'QQ';
 // Each bridge is its own channel: replies and scheduled notifications belong to
@@ -24,11 +44,11 @@ const platformInstruction = '回复用纯文本，不用 Markdown，列举用编
 args.push('--append-system-prompt', SECRET_INSTRUCTION + replyTo + scheduleRule + timeRule + platformInstruction);
 // Built-in extensions stay loaded so settings' defaultTools (for example
 // codemode) take effect; the bridge extensions are added on top.
-args.push('-e',path.join(__dirname,'extensions/session-manager.ts'),'-e',path.join(__dirname,'extensions/approval-gate.ts'),'--no-mcp','--no-skills','--no-prompt-templates','--no-context-files','--agent-dir',common.agent_dir,'--session-dir',session,'--continue','--provider',common.provider,'--model',common.model);
+args.push('-e',path.join(__dirname,'extensions/session-manager.ts'),'-e',path.join(__dirname,'extensions/approval-gate.ts'),'--no-mcp','--no-skills','--no-prompt-templates','--no-context-files','--agent-dir',common.agent_dir,'--session-dir',session,'--continue','--provider',activeProvider,'--model',activeModel);
 if (process.argv[2] === '--describe') {
-  console.log(JSON.stringify({executable:common.node,args,cwd:common.work_dir,model_switch:{request:process.env.PI_MODEL_SWITCH_REQUEST || null,platform,endpoints:{...modelEndpoints,...configuredEndpoints},provider:common.provider,model:common.model}}));
+  console.log(JSON.stringify({executable:common.node,args,cwd:common.work_dir,model_switch:{request:process.env.PI_MODEL_SWITCH_REQUEST || null,platform,endpoints:{...modelEndpoints,...configuredEndpoints},provider:activeProvider,model:activeModel},model_state:{file:modelStateFile,used:!!selectedModel}}));
 } else {
-  const child = spawn(common.node,args,{cwd:common.work_dir,env:{...process.env,PI_APPROVAL_HOST_READY:'1',PI_MODEL_SWITCH_REQUEST:process.env.PI_MODEL_SWITCH_REQUEST || '',PI_MODEL_ENDPOINTS:JSON.stringify({...modelEndpoints,...configuredEndpoints}),PI_DEFAULT_PROVIDER:common.provider,PI_DEFAULT_MODEL:common.model,PI_PLATFORM:platform},stdio:'inherit'});
+  const child = spawn(common.node,args,{cwd:common.work_dir,env:{...process.env,PI_APPROVAL_HOST_READY:'1',PI_MODEL_SWITCH_REQUEST:process.env.PI_MODEL_SWITCH_REQUEST || '',PI_MODEL_ENDPOINTS:JSON.stringify({...modelEndpoints,...configuredEndpoints}),PI_DEFAULT_PROVIDER:activeProvider,PI_DEFAULT_MODEL:activeModel,PI_PLATFORM:platform,PI_MODEL_STATE_FILE:modelStateFile,PI_MEMORY_FILE:memoryFile},stdio:'inherit'});
   child.on('error',()=>{console.error('Pi process failed to start');process.exitCode=1;});
   child.on('exit',(code,signal)=>{ if(signal) process.kill(process.pid,signal); else process.exitCode=code ?? 1; });
   for (const signal of ['SIGTERM','SIGINT','SIGHUP']) process.on(signal,()=>child.kill(signal));

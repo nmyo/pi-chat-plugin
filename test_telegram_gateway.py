@@ -65,16 +65,21 @@ class TelegramGatewayTests(unittest.TestCase):
         self.assertIn("return '/schedule once ' + delay", source)
 
     def test_schedule_is_a_known_command(self):
-        source = Path('telegram.py').read_text(encoding='utf-8')
-        self.assertIn("'/schedule'", source)
-        self.assertIn('/schedule 创建定时消息', source)
+        # The catalog is the single source for both bridges.
+        catalog = json.loads(Path('commands.json').read_text(encoding='utf-8'))
+        names = [c['name'] for c in catalog['commands']]
+        self.assertIn('/schedule', names)
+        self.assertIn('创建定时消息', ''.join(c.get('help', '') for c in catalog['commands']))
 
     def test_help_lists_bridge_commands(self):
         source = Path('telegram.py').read_text(encoding='utf-8')
-        self.assertIn("'/help'", source)
+        self.assertIn('HELP_TEXT', source)
         self.assertIn('send(HELP_TEXT)', source)
-        for command in ['/start', '/aimodel', '/sessions', '/status', '/restart']:
-            self.assertIn(command, source)
+        self.assertIn('commands.json', source)
+        catalog = json.loads(Path('commands.json').read_text(encoding='utf-8'))
+        names = [c['name'] for c in catalog['commands']]
+        for command in ['/start', '/aimodel', '/sessions', '/status', '/restart', '/new', '/remember', '/memory', '/forget']:
+            self.assertIn(command, names)
 
     def test_busy_task_and_denial(self):
         updates = queue.Queue()

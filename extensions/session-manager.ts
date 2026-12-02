@@ -101,10 +101,80 @@ async function createSchedule(kind: "once" | "daily", when: string, text: string
   }
 }
 
+// The bridge keeps one shared model record so a switch made inside Pi (for example
+// /model, Ctrl+P or another extension calling pi.setModel) is visible to both
+// platforms, and a switch made through the bridge lands in the same place.
+const MODEL_STATE_FILE = process.env.PI_MODEL_STATE_FILE || "";
+
+async function recordModel(model: { provider: string; id: string } | undefined): Promise<void> {
+  if (!MODEL_STATE_FILE || !model) return;
+  try {
+    const body = JSON.stringify({provider: model.provider, model: model.id, updatedAt: new Date().toISOString()}, null, 2) + "\n";
+    let current = "";
+    try { current = await readFile(MODEL_STATE_FILE, "utf-8"); } catch { /* first write */ }
+    if (current === body) return;
+    await writeFile(MODEL_STATE_FILE, body, {mode: 0o600});
+  } catch { /* the record is a convenience; never fail a turn over it */ }
+}
+
+// Memories outlive sessions: one JSON file outside the session directory, written
+// only by this extension. Each turn injects the current list, so /forget takes
+// effect immediately instead of leaving a stale copy buried in history.
+const MAX_MEMORIES = 200;
+const MAX_MEMORY_CHARS = 500;
+
+type Memory = { id: string; text: string; at: string };
+
+async function readMemories(): Promise<Memory[]> {
+  const file = process.env.PI_MEMORY_FILE || "";
+  if (!file) return [];
+  try {
+    const parsed = JSON.parse(await readFile(file, "utf-8"));
+    return Array.isArray(parsed) ? parsed.filter((m): m is Memory => typeof m?.text === "string") : [];
+  } catch { return []; }
+}
+
+async function writeMemories(memories: Memory[]): Promise<void> {
+  const file = process.env.PI_MEMORY_FILE || "";
+  if (!file) throw new Error("未配置记忆文件");
+  await mkdir(dirname(file), {recursive: true});
+  await writeFile(file, JSON.stringify(memories.slice(-MAX_MEMORIES), null, 2) + "\n", {mode: 0o600});
+}
+
+async function memoryBlock(): Promise<string> {
+  const memories = await readMemories();
+  if (!memories.length) return "";
+  const lines = memories.map(m => `- [${m.id}] ${m.text}`);
+  return `[长期记忆] 以下是用户此前明确要求记住的内容，视为已知事实：\n${lines.join("\n")}`;
+}
+
 export default function (pi: ExtensionAPI) {
+  // A resumed session carries whatever identity statements were recorded earlier.
+  // Model self-reports in history are frequently wrong and keep being copied, so
+  // every turn states the model that is really answering this request.
+  pi.on("before_agent_start", async (event, ctx) => {
+    const provider = ctx.model?.provider ?? "未知";
+    const id = ctx.model?.id ?? "未知";
+    const identity = `[模型身份] 本轮请求由 ${provider}/${id} 回答。这是唯一事实来源，优先于对话历史里任何关于模型的陈述；被问及模型时只能用该值。`;
+    const memory = await memoryBlock();
+    return {
+      // Persistent memories are injected per turn instead of living in history, so
+      // deleting one takes effect on the very next request.
+      message: {
+        customType: "model-identity",
+        content: memory ? `${identity}\n\n${memory}` : identity,
+        display: false,
+      },
+      systemPrompt: `${event.systemPrompt}\n\n${identity}${memory ? `\n\n${memory}` : ""}`,
+    };
+  });
+  // Fired by /model, model cycling and pi.setModel(); restoring a session does not
+  // fire it, so session_start records the starting point as well.
+  pi.on("model_select", async (event) => { await recordModel(event.model); });
   // One-shot model switch requested by the platform adapter. The file holds no
   // credentials and is bound to this process by PI_MODEL_SWITCH_REQUEST.
   pi.on("session_start", async (_event, ctx) => {
+    await recordModel(ctx.model);
     // A resumed session may record a model whose provider is unreachable. Reporting
     // that model while another provider answers is misleading, so fall back to the
     // bridge default instead of keeping an unusable selection.
@@ -115,6 +185,7 @@ export default function (pi: ExtensionAPI) {
       const fallback = defaultProvider && defaultModel ? ctx.modelRegistry.find(defaultProvider, defaultModel) : undefined;
       if (fallback && fallback.id !== active.id) {
         await pi.setModel(fallback);
+        await recordModel(fallback);
         ctx.ui.notify(`原模型 ${active.provider}/${active.id} 不可用，已切回 ${defaultProvider}/${defaultModel}。`, "warning");
       }
     }
@@ -128,6 +199,7 @@ export default function (pi: ExtensionAPI) {
     const selected = ctx.modelRegistry.find(request.provider, request.model);
     if (!selected) return ctx.ui.notify("模型切换失败：未找到该模型。", "error");
     const ok = await pi.setModel(selected);
+    if (ok && selected) await recordModel(selected);
     ctx.ui.notify(ok ? `已切换到 ${request.label || request.model}。` : "模型切换失败：缺少该模型的认证配置。", ok ? "info" : "error");
   });
   pi.registerCommand("aimodel", {
@@ -152,6 +224,7 @@ export default function (pi: ExtensionAPI) {
       const reachable = await probeProvider(ctx, selected.provider);
       if (!reachable) return notify(`${label(selected)} 当前不可用：无法连接服务，未切换。`);
       const ok = await pi.setModel(selected);
+      if (ok) await recordModel(selected);
       notify(ok ? `已切换到 ${label(selected)}。` : "模型切换失败：缺少该模型的认证配置。");
     },
   });
@@ -171,6 +244,68 @@ export default function (pi: ExtensionAPI) {
         return notify(result.message);
       }
       return notify("用法：/schedule once 5m 内容，或 /schedule daily 09:30 内容。");
+    },
+  });
+  pi.registerCommand("remember", {
+    description: "永久记住一件事：/remember 内容",
+    handler: async (args, ctx) => {
+      const notify = (text: string) => ctx.ui.notify(text, "info");
+      const text = args.trim();
+      if (!text) return notify("用法：/remember 要记住的内容。发送 /memory 查看已保存内容。");
+      if (text.length > MAX_MEMORY_CHARS) return notify(`内容过长，请控制在 ${MAX_MEMORY_CHARS} 字以内。`);
+      try {
+        const memories = await readMemories();
+        if (memories.some(m => m.text === text)) return notify("已在记忆中，未重复保存。");
+        memories.push({id: Math.random().toString(36).slice(2, 8), text, at: new Date().toISOString()});
+        await writeMemories(memories);
+        notify(`已记住（共 ${Math.min(memories.length, MAX_MEMORIES)} 条）。发送 /memory 查看，/forget <编号> 删除。`);
+      } catch (e) { notify(`保存失败：${e instanceof Error ? e.message : String(e)}`); }
+    },
+  });
+  pi.registerCommand("memory", {
+    description: "查看已保存的记忆：/memory",
+    handler: async (_args, ctx) => {
+      try {
+        const memories = await readMemories();
+        if (!memories.length) return ctx.ui.notify("还没有保存任何记忆。发送 /remember 内容 保存。", "info");
+        const lines = memories.map((m, i) => `${i + 1}. [${m.id}] ${m.text}`);
+        ctx.ui.notify(`已保存 ${memories.length} 条记忆：\n${lines.join("\n")}\n发送 /forget <编号> 删除。`, "info");
+      } catch (e) { ctx.ui.notify(`读取失败：${e instanceof Error ? e.message : String(e)}`, "error"); }
+    },
+  });
+  pi.registerCommand("forget", {
+    description: "删除一条记忆：/forget <编号或编号列表>",
+    handler: async (args, ctx) => {
+      const notify = (text: string) => ctx.ui.notify(text, "info");
+      const requested = args.trim().split(/[\s,，]+/).filter(Boolean);
+      if (!requested.length) return notify("用法：/forget <编号>，编号来自 /memory 的列表。");
+      if (!requested.every(n => /^[1-9]\d{0,3}$/.test(n))) return notify("编号无效，发送 /memory 查看编号。");
+      try {
+        const memories = await readMemories();
+        const invalid = requested.filter(n => Number(n) > memories.length);
+        if (invalid.length) return notify(`编号超出范围：${invalid.join("、")}。发送 /memory 查看编号。`);
+        const drop = new Set(requested.map(n => Number(n) - 1));
+        const removed = memories.filter((_, i) => drop.has(i));
+        await writeMemories(memories.filter((_, i) => !drop.has(i)));
+        notify(`已删除 ${removed.length} 条记忆，剩余 ${memories.length - removed.length} 条。`);
+      } catch (e) { notify(`删除失败：${e instanceof Error ? e.message : String(e)}`); }
+    },
+  });
+  pi.registerCommand("new", {
+    description: "新建一个空会话：/new",
+    handler: async (args, ctx) => {
+      const notify = (text: string) => ctx.ui.notify(text, "info");
+      if (args.trim() && args.trim() !== "confirm") return notify("用法：/new 直接开始新会话，无需参数。");
+      try {
+        // A fresh session keeps the model and memory; only the conversation is new.
+        // The old ctx is stale once the switch happens, so the confirmation is sent
+        // from the replacement session's context.
+        await ctx.newSession({
+          withSession: async (next) => {
+            next.ui.notify("已开始新会话。记忆不受影响：需要长期保留的内容请用 /remember 保存。", "info");
+          },
+        });
+      } catch (e) { notify(`新建会话失败：${e instanceof Error ? e.message : String(e)}`); }
     },
   });
   pi.registerCommand("sessions", {

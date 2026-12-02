@@ -5,7 +5,8 @@ import unittest
 
 class LaunchContractTests(unittest.TestCase):
     def test_launch_uses_common_pi_settings_and_platform_session(self):
-        env = dict(os.environ, PI_BRIDGE_CONFIG=json.dumps({'common':{'node':'/test/node','cli':'/test/cli','work_dir':'/test/work','agent_dir':'/test/agent','provider':'test-provider','model':'test-model'},'telegram':{'session_dir':'/test/tg'},'qq':{'session_dir':'/test/qq'}}))
+        # A leftover model-state file from a real session must not leak into this test.
+        env = dict(os.environ, PI_MODEL_STATE_FILE='/nonexistent/model-state.json', PI_BRIDGE_CONFIG=json.dumps({'common':{'node':'/test/node','cli':'/test/cli','work_dir':'/test/work','agent_dir':'/test/agent','provider':'test-provider','model':'test-model'},'telegram':{'session_dir':'/test/tg'},'qq':{'session_dir':'/test/qq'}}))
         for platform, session in [('telegram','/test/tg'),('qq','/test/qq')]:
             result = subprocess.run(['/opt/pi-telegram/node/node','pi-launch.js','--describe',platform], env=env, capture_output=True, text=True, check=True)
             spec = json.loads(result.stdout)

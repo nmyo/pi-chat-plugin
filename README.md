@@ -7,8 +7,12 @@ Pi package 安装、桥接部署和分支工作流见 [docs/deployment.md](docs/
 - Telegram：`telegram.py`，服务 `pi-telegram.service`，会话 `/var/lib/pi-telegram/sessions`。
 - QQ 官方机器人：`qq.js`，服务 `pi-qq.service`，会话 `/var/lib/pi-telegram/qq-sessions`。
 - `extensions/session-manager.ts`：两个平台共用的会话管理扩展，各自只操作自己的会话目录。
+- `commands.json`：命令清单的唯一来源；两个桥接的已知命令、`/help` 文案和 Telegram 机器人菜单都从它派生。
+- `status.py`：`/status` 的唯一实现，两个平台输出一致。`telegram_api.py`：Telegram 凭据、请求和分段发送，`telegram.py` 与 `notify.py` 共用。
 
-两个平台均支持 `/start`、`/help`、`/status`、`/aimodel`、`/sessions`、`/restart`；`/restart` 只重启所在平台服务，会中断该平台正在执行的任务。会话清理不可用（尚未接入统一审批），`/sessions` 仅列出会话。以 `/` 开头且为单个词的未知命令回复“无此命令。”；路径（如 `/var/log`）按普通消息处理。
+两个平台均支持 `/start`、`/help`、`/status`、`/aimodel`、`/sessions`、`/new`、`/remember`、`/memory`、`/forget`、`/restart`；`/restart` 只重启所在平台服务，会中断该平台正在执行的任务。`/new` 开始新会话但保留记忆；`/sessions` 仅列出会话（清理尚未接入统一审批）。以 `/` 开头且为单个词的未知命令回复“无此命令。”；路径（如 `/var/log`）按普通消息处理。
+
+记忆保存在 `memory.json`（默认 `/var/lib/pi-telegram/memory.json`，权限 0600），跨会话和 `/new` 生效；每轮注入当前列表，因此 `/forget` 立即生效。模型选择记录在 `model-state.json`，Pi 内切换与桥接切换写同一份记录，启动时据此选择模型。
 
 图片、视频、文档和语音消息**先询问**：回复“处理 <确认码>”才下载到 `/home/pi/uploads/<平台>/` 并交给模型，回复“忽略”则不保存；确认码 5 分钟内有效。单文件上限 5G；磁盘剩余空间低于 2G 时拒绝接收；超过平台下载上限时提示失败。Pi 的 RPC 只接受图片内容，视频不会直接进入模型上下文。
 
@@ -22,7 +26,7 @@ Pi package 安装、桥接部署和分支工作流见 [docs/deployment.md](docs/
 
 ## 检查与部署
 
-- `./check.sh`：不调用模型或平台 API 的本地语法和单元测试；不覆盖 TypeScript 类型检查、平台入口或真实 RPC。
+- `./check.sh`：不调用模型或平台 API 的本地语法和单元测试；不覆盖 TypeScript 类型检查、平台入口或真实 RPC。命令清单和记忆/会话命令的实测见 `.scratch/`。
 - `python3 -m unittest -v test_rpc_gate`：真实 Pi RPC 模型冒烟测试，需要已配置的模型服务和网络，结果可能受模型行为影响。
 - `./status-check.sh`：只读查看两个服务的状态；不证明自动测试或真实平台验证已完成。
 - 当前两个服务已启用开机自启并在运行。实测失败时按平台停止对应服务并记录证据；涉及共享审查入口的故障停止两者。真实平台验证记录见 `.scratch/`。
