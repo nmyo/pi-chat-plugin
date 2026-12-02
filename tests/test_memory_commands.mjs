@@ -41,7 +41,7 @@ ctx.modelRegistry = {
   complete: async () => {
     modelCalls++;
     if (modelFails) throw new Error("model unavailable");
-    const text = modelReply();
+    const text = await modelReply();
     return {stopReason: "stop", content: [{type: "text", text}]};
   },
 };
@@ -310,6 +310,91 @@ await check("模型调用抛错时提示稍后重试", async () => {
   modelFails = false;
   assert.match(out, /稍后重试/);
   assert.equal(JSON.parse(await raw()).length, 200);
+});
+
+// Two platforms are separate processes sharing one memory file, so the same
+// read-modify-write can interleave. These drive two independent extensions
+// (separate module instances, same file) to reproduce it.
+const dirA = await mkdtemp(join(tmpdir(), "memA-"));
+const dirB = await mkdtemp(join(tmpdir(), "memB-"));
+const modA = join(dirA, "session-manager.mts");
+const modB = join(dirB, "session-manager.mts");
+await copyFile(join(ROOT, "extensions/session-manager.ts"), modA);
+await copyFile(join(ROOT, "extensions/session-manager.ts"), modB);
+
+async function loadExtension(modulePath, notify) {
+  const commands = new Map();
+  const hooks = new Map();
+  const stub = {on(n, f) { hooks.set(n, f); }, registerCommand(n, d) { commands.set(n, d); }};
+  process.env.PI_MEMORY_FILE = memoryFile;
+  (await import(modulePath)).default(stub);
+  const context = {
+    ui: {notify}, model: {provider: "test", id: "test-model"},
+    modelRegistry: ctx.modelRegistry, logger: {warn() {}},
+  };
+  return {commands, hooks, context};
+}
+
+const noticesA = [];
+const noticesB = [];
+const A = await loadExtension(modA, (t) => noticesA.push(t));
+const B = await loadExtension(modB, (t) => noticesB.push(t));
+
+await check("两个平台同时 /remember 都保留", async () => {
+  await write([]);
+  await Promise.all([
+    A.commands.get("remember").handler("来自 Telegram 的记忆", A.context),
+    B.commands.get("remember").handler("来自 QQ 的记忆", B.context),
+  ]);
+  const texts = JSON.parse(await raw()).map((m) => m.text);
+  assert.ok(texts.includes("来自 Telegram 的记忆"), `Telegram 的丢了：${texts}`);
+  assert.ok(texts.includes("来自 QQ 的记忆"), `QQ 的丢了：${texts}`);
+});
+
+await check("两边同时删不同条目，两个删除都生效", async () => {
+  await write([{id: "keep01", text: "留下", at: ""}, {id: "del001", text: "甲", at: ""}, {id: "del002", text: "乙", at: ""}]);
+  await Promise.all([
+    A.commands.get("forget").handler("del001", A.context),
+    B.commands.get("forget").handler("del002", B.context),
+  ]);
+  assert.deepEqual((await ids()).sort(), ["keep01"]);
+});
+
+await check("一边压缩期间另一边的写入不丢", async () => {
+  const many = Array.from({length: 200}, (_, i) => ({id: `w${i}`, text: `原有${i}`, at: ""}));
+  await write(many);
+  // Pause compaction for a while so the other platform can save mid-way.
+  modelReply = async () => {
+    await new Promise((r) => setTimeout(r, 60));
+    return JSON.stringify([{text: "整理后的事实"}]);
+  };
+  const compacting = A.commands.get("remember").handler("压缩同时写入", A.context);
+  await new Promise((r) => setTimeout(r, 20));
+  await B.commands.get("remember").handler("另一平台同时写入", B.context);
+  await compacting;
+  const texts = JSON.parse(await raw()).map((m) => m.text);
+  assert.ok(texts.includes("整理后的事实") || texts.includes("压缩同时写入"), `压缩结果丢了：${texts}`);
+  assert.ok(texts.includes("另一平台同时写入"), `并发写入丢了：${texts}`);
+});
+
+await check("压缩期间文件被外部改动时基于新内容重做，两边都保留", async () => {
+  const many = Array.from({length: 200}, (_, i) => ({id: `x${i}`, text: `原有${i}`, at: ""}));
+  await write(many);
+  modelReply = async () => {
+    await new Promise((r) => setTimeout(r, 60));
+    return JSON.stringify([{text: "压缩结果"}]);
+  };
+  const pending = run("remember", "触发压缩");
+  await new Promise((r) => setTimeout(r, 20));
+  // Something else replaced the file while the model was thinking.
+  await write([{id: "other1", text: "外部写入", at: ""}]);
+  const out = await pending;
+  const texts = JSON.parse(await raw()).map((m) => m.text);
+  assert.ok(texts.includes("外部写入"), `外部写入被覆盖：${texts}`);
+  // The plan was recomputed from the fresh list, which is no longer over the
+  // cap, so the save is a plain append rather than a stale compaction.
+  assert.ok(texts.includes("触发压缩"), `用户要存的丢了：${texts}`);
+  assert.match(out, /已记住/);
 });
 
 await check("写入后不留临时文件", async () => {

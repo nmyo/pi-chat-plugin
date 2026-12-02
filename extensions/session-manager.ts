@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { readdir, lstat, readFile, mkdir, writeFile, chmod, rename, unlink, access } from "node:fs/promises";
+import { readdir, lstat, stat, readFile, mkdir, writeFile, chmod, rename, unlink, access } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
@@ -138,7 +138,10 @@ type Memory = { id: string; text: string; at: string };
 // `problem` is shown to the user, so it must not carry the file path: that is
 // host detail, and these notices travel over the chat platform. `detail` keeps
 // the full message for the log.
-type Read = { memories: Memory[]; problem: string | null; detail: string | null };
+// `rev` identifies the exact version that was read. A writer checks it again
+// before saving, so a slow compaction cannot overwrite a save that landed while
+// the model was thinking.
+type Read = { memories: Memory[]; problem: string | null; detail: string | null; rev: string | null };
 
 let reportedProblem = "";
 
@@ -146,28 +149,60 @@ async function readMemories(): Promise<Read> {
   const file = process.env.PI_MEMORY_FILE || "";
   if (!file) {
     const detail = "PI_MEMORY_FILE is not set";
-    return {memories: [], problem: "未配置记忆文件", detail};
+    return {memories: [], problem: "未配置记忆文件", detail, rev: null};
   }
   let text: string;
+  let rev: string;
   try {
+    const st = await stat(file);
     text = await readFile(file, "utf-8");
+    rev = `${st.mtimeMs}:${st.size}:${text.length}`;
   } catch (e) {
     const code = (e as {code?: string})?.code;
-    if (code === "ENOENT") return {memories: [], problem: null, detail: null};
+    if (code === "ENOENT") return {memories: [], problem: null, detail: null, rev: null};
     const message = e instanceof Error ? e.message : String(e);
-    return {memories: [], problem: `无法打开（${code ?? "未知错误"}）`, detail: `${file}：${message}`};
+    return {memories: [], problem: `无法打开（${code ?? "未知错误"}）`, detail: `${file}：${message}`, rev: null};
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
-    return {memories: [], problem: "内容不是合法 JSON", detail: `${file}：${message}`};
+    return {memories: [], problem: "内容不是合法 JSON", detail: `${file}：${message}`, rev};
   }
   if (!Array.isArray(parsed)) {
-    return {memories: [], problem: "内容格式不对（顶层不是数组）", detail: `${file}：top level is not an array`};
+    return {memories: [], problem: "内容格式不对（顶层不是数组）", detail: `${file}：top level is not an array`, rev};
   }
-  return {memories: parsed.filter((m): m is Memory => typeof m?.text === "string"), problem: null, detail: null};
+  return {memories: parsed.filter((m): m is Memory => typeof m?.text === "string"), problem: null, detail: null, rev};
+}
+
+// Both platforms write this file from separate processes, so a read-modify-write
+// can interleave: each reads the same base, the second save discards the first.
+// The lock file is created exclusively, and a stale one is broken after a while
+// so a killed process cannot wedge every later save.
+const LOCK_WAIT_MS = 10_000;
+const LOCK_STALE_MS = 120_000;
+
+async function acquireLock(file: string): Promise<() => Promise<void>> {
+  const lock = `${file}.lock`;
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  for (;;) {
+    try {
+      await writeFile(lock, `${process.pid}\n`, {flag: "wx", mode: 0o600});
+      return async () => { await unlink(lock).catch(() => {}); };
+    } catch (e) {
+      if ((e as {code?: string})?.code !== "EEXIST") throw e;
+      try {
+        const st = await stat(lock);
+        if (Date.now() - st.mtimeMs > LOCK_STALE_MS) {
+          await unlink(lock).catch(() => {});
+          continue;
+        }
+      } catch { continue; }
+      if (Date.now() > deadline) throw new Error("记忆文件正被另一个平台占用");
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  }
 }
 
 async function writeMemories(memories: Memory[]): Promise<void> {
@@ -179,7 +214,9 @@ async function writeMemories(memories: Memory[]): Promise<void> {
   // Write to a sibling file and rename it into place: a crash mid-write leaves
   // the previous version intact instead of a truncated file that reads as
   // corrupt. Same directory, so the rename stays atomic.
-  const temp = `${file}.${process.pid}.tmp`;
+  // The suffix must be unique per writer: a pid alone collides when one process
+  // hosts two extensions, and the two bodies then interleave into one file.
+  const temp = `${file}.${process.pid}.${Math.random().toString(36).slice(2, 10)}.tmp`;
   const body = JSON.stringify(memories.slice(-MAX_MEMORIES), null, 2) + "\n";
   try {
     await writeFile(temp, body, {mode: 0o600});
@@ -254,6 +291,37 @@ async function compactMemories(
   // different message from a failed call.
   if (!texts?.length) return {ok: false, reason: "模型没有给出可用的整理结果"};
   return {ok: true, texts: texts.slice(0, COMPACT_TARGET)};
+}
+
+// The lock cannot cover the model call: compaction takes seconds, and holding
+// the lock that long would stall the other platform. So the plan is computed
+// outside the lock and committed inside it, re-reading the file first. If
+// anything landed in between, the plan is recomputed from the fresh list instead
+// of overwriting it.
+type Plan<T> = { memories: Memory[]; result: T } | { problem: string };
+
+async function updateMemories<T>(
+  build: (memories: Memory[]) => Promise<Plan<T>>,
+): Promise<{ result?: T; problem?: string }> {
+  const file = process.env.PI_MEMORY_FILE || "";
+  if (!file) return {problem: "未配置记忆文件"};
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const read = await readMemories();
+    if (read.problem) return {problem: read.problem};
+    const plan = await build(read.memories);
+    if ("problem" in plan) return {problem: plan.problem};
+    const release = await acquireLock(file);
+    try {
+      const current = await readMemories();
+      if (current.problem) return {problem: current.problem};
+      if (current.rev !== read.rev) continue; // someone wrote while we planned
+      await writeMemories(plan.memories);
+      return {result: plan.result};
+    } finally {
+      release();
+    }
+  }
+  return {problem: "记忆一直在被另一个平台修改，已放弃本次写入，请重试。"};
 }
 
 async function memoryBlock(): Promise<{block: string; problem: string | null; detail: string | null}> {
@@ -384,41 +452,54 @@ export default function (pi: ExtensionAPI) {
       if (!text) return notify("用法：/remember 要记住的内容。发送 /memory 查看已保存内容。");
       if (text.length > MAX_MEMORY_CHARS) return notify(`内容过长，请控制在 ${MAX_MEMORY_CHARS} 字以内。`);
       try {
-        const {problem} = await readMemories();
-        let {memories} = await readMemories();
-        // Refuse rather than overwrite: a write here would replace a file we
-        // could not read, discarding whatever it actually held.
-        if (problem) return notify(`记忆文件无法读取（${problem}），未保存。修复或删除该文件后重试。`);
-        if (memories.some(m => m.text === text)) return notify("已在记忆中，未重复保存。");
-        // At the cap, merge through the model rather than refusing or dropping
-        // the oldest: silently discarding something the user asked to keep is
-        // worse, but so is making them do the bookkeeping by hand.
+        // `merged` is decided inside the planner, which may run more than once if
+        // the file changes mid-flight; report the outcome actually written.
         let merged = 0;
-        if (memories.length >= MAX_MEMORIES) {
-          const attempt = await compactMemories(memories, ctx);
-          // Nothing is written unless compaction produced usable entries, so a
-          // failed attempt leaves the existing memories exactly as they were.
-          if (!attempt.ok) {
-            ctx.logger?.warn?.(`memory compaction failed: ${attempt.reason}`);
-            const retry = /调用失败|没有可用模型/.test(attempt.reason) ? "可以稍后重试，" : "";
-            return notify(`记忆已满（${MAX_MEMORIES} 条），自动整理失败：${attempt.reason}。本次未保存。${retry}也可以用 /forget 手动删除一些。`);
+        let total = 0;
+        let duplicate = false;
+        let failure = "";
+        const outcome = await updateMemories<null>(async (memories) => {
+          merged = 0;
+          failure = "";
+          if (memories.some(m => m.text === text)) {
+            duplicate = true;
+            return {memories, result: null};
           }
-          merged = memories.length;
-          // Fresh ids: a merged entry is not the entry it replaced, and old ids
-          // may already be gone.
-          memories = attempt.texts.map((text) => ({
-            id: Math.random().toString(36).slice(2, 8),
-            text,
-            at: new Date().toISOString(),
-          }));
+          duplicate = false;
+          // At the cap, merge through the model rather than refusing or dropping
+          // the oldest: silently discarding something the user asked to keep is
+          // worse, but so is making them do the bookkeeping by hand.
+          let next = memories;
+          if (next.length >= MAX_MEMORIES) {
+            const attempt = await compactMemories(next, ctx);
+            if (!attempt.ok) {
+              failure = attempt.reason;
+              return {memories: next, result: null};
+            }
+            merged = next.length;
+            // Fresh ids: a merged entry is not the entry it replaced, and old ids
+            // may already be gone.
+            next = attempt.texts.map((t) => ({
+              id: Math.random().toString(36).slice(2, 8),
+              text: t,
+              at: new Date().toISOString(),
+            }));
+          }
+          next = [...next, {id: Math.random().toString(36).slice(2, 8), text, at: new Date().toISOString()}];
+          total = next.length;
+          return {memories: next, result: null};
+        });
+        if (outcome.problem) return notify(`记忆文件无法读取（${outcome.problem}），未保存。修复或删除该文件后重试。`);
+        if (failure) {
+          ctx.logger?.warn?.(`memory compaction failed: ${failure}`);
+          const retry = /调用失败|没有可用模型/.test(failure) ? "可以稍后重试，" : "";
+          return notify(`记忆已满（${MAX_MEMORIES} 条），自动整理失败：${failure}。本次未保存。${retry}也可以用 /forget 手动删除一些。`);
         }
-        if (memories.some(m => m.text === text)) return notify("已在记忆中，未重复保存。");
-        memories.push({id: Math.random().toString(36).slice(2, 8), text, at: new Date().toISOString()});
-        await writeMemories(memories);
+        if (duplicate) return notify("已在记忆中，未重复保存。");
         // Merging the user's memories is a change they did not ask for line by
         // line, so say it happened instead of reporting a plain save.
-        if (merged) return notify(`已记住。记忆已达上限，${merged} 条已整理为 ${memories.length - 1} 条，现共 ${memories.length} 条。`);
-        notify(`已记住（共 ${memories.length} 条）。发送 /memory 查看，/forget <编号> 删除。`);
+        if (merged) return notify(`已记住。记忆已达上限，${merged} 条已整理为 ${total - 1} 条，现共 ${total} 条。`);
+        notify(`已记住（共 ${total} 条）。发送 /memory 查看，/forget <编号> 删除。`);
       } catch (e) { notify(`保存失败：${e instanceof Error ? e.message : String(e)}`); }
     },
   });
@@ -441,25 +522,33 @@ export default function (pi: ExtensionAPI) {
       const requested = args.trim().split(/[\s,，]+/).filter(Boolean);
       if (!requested.length) return notify("用法：/forget <编号或 id>，来自 /memory 的列表。");
       try {
-        const {memories, problem} = await readMemories();
-        if (problem) return notify(`记忆文件无法读取（${problem}），未删除。修复或删除该文件后重试。`);
-        // Index and id both work: the list shows both, so rejecting one of them
-        // makes the user translate by hand after every deletion shifts numbering.
-        const drop = new Set<number>();
-        const unknown: string[] = [];
-        for (const token of requested) {
-          if (/^[1-9]\d{0,3}$/.test(token) && Number(token) <= memories.length) {
-            drop.add(Number(token) - 1);
-            continue;
+        let dropped = 0;
+        let remainingCount = 0;
+        let unknown: string[] = [];
+        const outcome = await updateMemories<null>(async (memories) => {
+          // Index and id both work: the list shows both, so rejecting one of them
+          // makes the user translate by hand after every deletion shifts numbering.
+          const drop = new Set<number>();
+          unknown = [];
+          for (const token of requested) {
+            if (/^[1-9]\d{0,3}$/.test(token) && Number(token) <= memories.length) {
+              drop.add(Number(token) - 1);
+              continue;
+            }
+            const byId = memories.findIndex(m => m.id === token);
+            if (byId !== -1) drop.add(byId);
+            else unknown.push(token);
           }
-          const byId = memories.findIndex(m => m.id === token);
-          if (byId !== -1) drop.add(byId);
-          else unknown.push(token);
-        }
+          // Refuse the whole request: a partial delete is not what was asked.
+          if (unknown.length) return {memories, result: null};
+          const remaining = memories.filter((_, i) => !drop.has(i));
+          dropped = drop.size;
+          remainingCount = remaining.length;
+          return {memories: remaining, result: null};
+        });
+        if (outcome.problem) return notify(`记忆文件无法读取（${outcome.problem}），未删除。修复或删除该文件后重试。`);
         if (unknown.length) return notify(`找不到：${unknown.join("、")}。发送 /memory 查看编号和 id。`);
-        const remaining = memories.filter((_, i) => !drop.has(i));
-        await writeMemories(remaining);
-        notify(`已删除 ${drop.size} 条记忆，剩余 ${remaining.length} 条。`);
+        notify(`已删除 ${dropped} 条记忆，剩余 ${remainingCount} 条。`);
       } catch (e) { notify(`删除失败：${e instanceof Error ? e.message : String(e)}`); }
     },
   });
