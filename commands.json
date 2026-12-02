@@ -1,16 +1,74 @@
 {
   "commands": [
-    {"name": "/start", "help": "查看连接状态", "menu": "查看连接状态"},
-    {"name": "/help", "help": "查看命令列表", "menu": "查看命令列表"},
-    {"name": "/aimodel", "help": "查看或切换模型", "menu": "查看或切换模型"},
-    {"name": "/schedule", "help": "创建定时消息", "menu": "创建定时消息"},
-    {"name": "/sessions", "help": "管理和清理会话", "menu": "管理和清理会话"},
-    {"name": "/new", "help": "开始一个新会话（记忆保留）", "menu": "开始新会话"},
-    {"name": "/remember", "help": "内容 — 永久记住一件事", "menu": "永久记住一件事"},
-    {"name": "/memory", "help": "查看已保存的记忆", "menu": "查看已保存的记忆"},
-    {"name": "/forget", "help": "编号 — 删除一条记忆", "menu": "删除一条记忆"},
-    {"name": "/status", "help": "查看系统负载、内存和硬盘", "menu": "查看系统状态"},
-    {"name": "/restart", "help": "重启服务", "menu": "重启服务"}
+    {
+      "name": "/start",
+      "owner": "bridge",
+      "help": "查看连接状态",
+      "menu": "查看连接状态"
+    },
+    {
+      "name": "/help",
+      "owner": "bridge",
+      "help": "查看命令列表",
+      "menu": "查看命令列表"
+    },
+    {
+      "name": "/aimodel",
+      "owner": "pi",
+      "help": "查看或切换模型",
+      "menu": "查看或切换模型"
+    },
+    {
+      "name": "/schedule",
+      "owner": "pi",
+      "help": "创建定时消息",
+      "menu": "创建定时消息"
+    },
+    {
+      "name": "/sessions",
+      "owner": "pi",
+      "help": "列出当前会话目录",
+      "menu": "列出会话"
+    },
+    {
+      "name": "/new",
+      "owner": "pi",
+      "help": "开始一个新会话（记忆保留）",
+      "menu": "开始新会话"
+    },
+    {
+      "name": "/remember",
+      "owner": "pi",
+      "help": "内容 — 永久记住一件事",
+      "menu": "永久记住一件事"
+    },
+    {
+      "name": "/memory",
+      "owner": "pi",
+      "help": "查看已保存的记忆",
+      "menu": "查看已保存的记忆"
+    },
+    {
+      "name": "/forget",
+      "owner": "pi",
+      "help": "编号 — 删除一条记忆",
+      "menu": "删除一条记忆"
+    },
+    {
+      "name": "/status",
+      "owner": "bridge",
+      "help": "查看系统负载、内存和硬盘",
+      "menu": "查看系统状态"
+    },
+    {
+      "name": "/restart",
+      "owner": "bridge",
+      "help": "重启服务",
+      "menu": "重启服务",
+      "platforms": [
+        "telegram"
+      ]
+    }
   ],
   "schedule_pattern": "^\\s*(?:(?:请)?(?:帮我|给我)?(?:在)?\\s*)?(\\d+)\\s*(秒|s|分钟?|m|小时|h)\\s*(?:后|之后)?\\s*(?:提醒我|提醒一下我?|通知我|告诉我)\\s*[，,]?\\s*(.*)$"
 }

@@ -1,0 +1,11 @@
+{
+  "title": "操作审批（具有进程当前权限）",
+  "ttl_seconds": 295,
+  "label": "操作审批（5分钟内有效）",
+  "approve_words": ["同意", "批准", "是", "y", "yes"],
+  "deny_words": ["拒绝", "否", "n", "no"],
+  "max_details": {
+    "qq": 1400,
+    "telegram": 2500
+  }
+}

@@ -63,14 +63,13 @@ args.push('--append-system-prompt', SECRET_INSTRUCTION + replyTo + scheduleRule 
 // codemode) take effect; the bridge extensions are added on top.
 args.push('-e',path.join(__dirname,'extensions/session-manager.ts'),'-e',path.join(__dirname,'extensions/approval-gate.ts'),'--no-mcp','--no-skills','--no-prompt-templates','--no-context-files','--agent-dir',common.agent_dir,'--session-dir',session,'--continue','--provider',activeProvider,'--model',activeModel);
 if (process.argv[2] === '--describe') {
-  console.log(JSON.stringify({executable:common.node,args,cwd:common.work_dir,model_switch:{request:process.env.PI_MODEL_SWITCH_REQUEST || null,platform,endpoints:{...modelEndpoints,...configuredEndpoints},provider:activeProvider,model:activeModel},model_state:{file:modelStateFile,used:!!selectedModel}}));
+  console.log(JSON.stringify({executable:common.node,args,cwd:common.work_dir,model_switch:{platform,endpoints:{...modelEndpoints,...configuredEndpoints},provider:activeProvider,model:activeModel},model_state:{file:modelStateFile,used:!!selectedModel}}));
 } else {
     // The extensions read their locations from the environment, so the published
   // package does not depend on one host layout.
   const childEnv = {
     ...process.env,
     PI_APPROVAL_HOST_READY: '1',
-    PI_MODEL_SWITCH_REQUEST: process.env.PI_MODEL_SWITCH_REQUEST || '',
     PI_MODEL_ENDPOINTS: JSON.stringify({...modelEndpoints, ...configuredEndpoints}),
     PI_DEFAULT_PROVIDER: activeProvider,
     PI_DEFAULT_MODEL: activeModel,

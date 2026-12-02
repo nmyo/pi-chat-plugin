@@ -1,4 +1,7 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 
 // This is an application-level gate, not an OS privilege boundary. It must
 // only be deployed together with an authenticated approval-capable RPC host.
@@ -10,8 +13,39 @@ const SECRET_PATHS = SECRET_FILES.map((name) => AGENT_DIR + '/' + name);
 // Names may be split or interpolated, so match the file name shape too.
 const SECRET_NAME = /(auth|models|models-store)["'\s+]*\.?["'\s+]*json|PI_CODING_AGENT_DIR/i;
 
+// The approval title, lifetime and size caps live in one data file so the two
+// bridges and this gate cannot drift apart: a bridge matches the title by
+// prefix, so a change here that they do not see would silently turn every
+// approval into an automatic refusal.
+export const APPROVAL_FALLBACK = {
+  title: '操作审批（具有进程当前权限）',
+  ttl_seconds: 295,
+  label: '操作审批（5分钟内有效）',
+};
+
+function loadApprovalProtocol(): typeof APPROVAL_FALLBACK {
+  const candidates: string[] = [];
+  if (process.env.PI_BRIDGE_ROOT) candidates.push(join(process.env.PI_BRIDGE_ROOT, 'shared', 'approval-protocol.json'));
+  try {
+    candidates.push(fileURLToPath(new URL('../shared/approval-protocol.json', import.meta.url)));
+  } catch { /* not resolvable when bundled; the fallback still works */ }
+  for (const path of candidates) {
+    try {
+      const parsed = JSON.parse(readFileSync(path, 'utf-8')) as Partial<typeof APPROVAL_FALLBACK>;
+      if (typeof parsed.title === 'string' && typeof parsed.ttl_seconds === 'number') {
+        return {...APPROVAL_FALLBACK, ...parsed} as typeof APPROVAL_FALLBACK;
+      }
+    } catch { /* try the next location */ }
+  }
+  // Never fail closed on a missing data file: a gate that cannot show an
+  // approval refuses every deletion, which looks like a broken bot.
+  return APPROVAL_FALLBACK;
+}
+
+export const APPROVAL = loadApprovalProtocol();
+
 // Exact, single built-in commands that run without approval. No prefix matching.
-const AUTO_COMMANDS = ['pwd', 'id -u'];
+export const AUTO_COMMANDS = ['pwd', 'id -u'];
 // Application-level protection only: this stops accidental disclosure through
 // the agent, not a root process that deliberately reads credentials.
 // A command mentions protected material when it names one of the files or the
@@ -41,6 +75,14 @@ function revealsContents(command: string): boolean {
   return false;
 }
 
+// A bare environment dump prints every variable, so it exposes whatever token
+// happens to be in one. Filtering it (printenv | grep PI_) is fine, which is why
+// this is checked separately from "does the command name a protected file": the
+// earlier version sat behind that check and could never run.
+function leaksEnvironment(command: string): boolean {
+  return /(^|[\s;&|(])(printenv|env)\b(?!\s*\|)/.test(command) || /\/proc\/\w+\/environ/.test(command);
+}
+
 function credentialRisk(toolName: string, input: Record<string, unknown>): string | undefined {
   const texts = Object.values(input).filter((value): value is string => typeof value === 'string');
   const pathText = typeof input.path === 'string' ? input.path.replace(/\\/g, '/') : '';
@@ -54,6 +96,7 @@ function credentialRisk(toolName: string, input: Record<string, unknown>): strin
     // directory (echo "$PI_CODING_AGENT_DIR", ls, grep -l) keeps working, so a task
     // does not fail just because it mentions the agent directory.
     const command = typeof input.command === 'string' ? input.command : '';
+    if (leaksEnvironment(command)) return '拒绝访问。';
     if (!mentionsSecret(command)) return undefined;
     if (revealsContents(command)) return '拒绝访问。';
     return undefined;
@@ -66,7 +109,7 @@ function credentialRisk(toolName: string, input: Record<string, unknown>): strin
 
 // Only deletions are reviewed. Everything else runs directly; the platform user
 // accepted that trade-off, so this list stays deliberately narrow.
-const DELETE_PATTERNS: RegExp[] = [
+export const DELETE_PATTERNS: RegExp[] = [
   /(^|[\s;&|(])rm\b/,
   /(^|[\s;&|(])rmdir\b/,
   /(^|[\s;&|(])shred\b/,
@@ -82,7 +125,7 @@ const DELETE_PATTERNS: RegExp[] = [
 
 // Bound each string field so a long file body or script still yields a readable
 // summary; the operation itself is unchanged.
-function shorten(input: Record<string, unknown>): Record<string, unknown> {
+export function shorten(input: Record<string, unknown>): Record<string, unknown> {
   const limit = 200;
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(input)) {
@@ -92,36 +135,46 @@ function shorten(input: Record<string, unknown>): Record<string, unknown> {
   return out;
 }
 
-function isRisky(toolName: string, input: Record<string, unknown>): {risky: boolean; reason: string} {
-  if (toolName === 'bash') {
-    const command = typeof input.command === 'string' ? input.command : '';
-    const hit = DELETE_PATTERNS.find((pattern) => pattern.test(command));
-    return {risky: Boolean(hit), reason: '删除操作需要确认。'};
+function isRisky(toolName: string, input: Record<string, unknown>): boolean {
+  if (toolName !== 'bash') return false;
+  const command = typeof input.command === 'string' ? input.command : '';
+  return DELETE_PATTERNS.some((pattern) => pattern.test(command));
+}
+
+export type Decision =
+  | { action: 'allow' }
+  | { action: 'refuse'; reason: string }
+  | { action: 'ask'; reason: string };
+
+// The whole policy, as one function. The handler below only carries the side
+// effects (building a summary, asking the user), so the decision can be tested
+// without an extension host.
+export function decide(toolName: string, input: unknown, opts?: { hostReady?: boolean }): Decision {
+  // Disabled until the bridge implements authenticated concurrent replies.
+  if (!(opts?.hostReady ?? process.env.PI_APPROVAL_HOST_READY === '1')) {
+    return { action: 'refuse', reason: '审批桥接尚未启用，操作已拒绝。' };
   }
-  return {risky: false, reason: ''};
+  const fields = (input ?? {}) as Record<string, unknown>;
+  const risk = credentialRisk(toolName, fields);
+  if (risk) return { action: 'refuse', reason: risk };
+  // File reads may include credentials and enter the model context.
+  if (toolName === 'read') return { action: 'allow' };
+  // Only exact, fixed built-in commands are automatic. No parsing or prefix
+  // matching: shell metacharacters, arguments and substitutions require review.
+  if (toolName === 'bash') {
+    const command = typeof fields.command === 'string' ? fields.command : '';
+    const onlyPlainKeys = Object.keys(fields).every((key) => key === 'command' || key === 'timeout');
+    if (AUTO_COMMANDS.includes(command.trim()) && onlyPlainKeys) return { action: 'allow' };
+  }
+  if (!isRisky(toolName, fields)) return { action: 'allow' };
+  return { action: 'ask', reason: '删除操作需要确认。' };
 }
 
 export default function (pi: ExtensionAPI) {
   pi.on('tool_call', async (event, ctx) => {
-    // Disabled until the bridge implements authenticated concurrent replies.
-    if (process.env.PI_APPROVAL_HOST_READY !== '1') {
-      return { block: true, reason: '审批桥接尚未启用，操作已拒绝。' };
-    }
-    const risk = credentialRisk(event.toolName, (event.input ?? {}) as Record<string, unknown>);
-    if (risk) return { block: true, reason: risk };
-    // File reads may include credentials and enter the model context.
-    if (event.toolName === 'read') return;
-    // Only exact, fixed built-in commands are automatic. No parsing or prefix
-    // matching: shell metacharacters, arguments and substitutions require review.
-    if (event.toolName === 'bash') {
-      const input = event.input as { command?: unknown; timeout?: unknown };
-      if (typeof input.command === 'string' && AUTO_COMMANDS.includes(input.command.trim()) &&
-          Object.keys(input).every(key => key === 'command' || key === 'timeout')) return;
-    }
-    const input = (event.input ?? {}) as Record<string, unknown>;
-    const {risky, reason} = isRisky(event.toolName, input);
-    if (!risky) return;
-    const reviewReason = reason;
+    const decision = decide(event.toolName, event.input);
+    if (decision.action === 'allow') return;
+    if (decision.action === 'refuse') return { block: true, reason: decision.reason };
     let details: string;
     try {
       const input = event.input as Record<string, unknown>;
@@ -142,7 +195,7 @@ export default function (pi: ExtensionAPI) {
       return { block: true, reason: '该操作需要确认，但确认通道不可用，已拒绝。' };
     }
     try {
-      const approved = await ctx.ui.confirm('操作审批（具有进程当前权限）\n' + reviewReason, details, { timeout: 300000 });
+      const approved = await ctx.ui.confirm(`${APPROVAL.title}\n${decision.reason}`, details, { timeout: APPROVAL.ttl_seconds * 1000 });
       if (approved !== true) return { block: true, reason: '用户拒绝或审批超时。' };
     } catch {
       return { block: true, reason: '审批失败，已拒绝。' };

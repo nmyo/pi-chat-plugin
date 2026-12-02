@@ -53,9 +53,15 @@ class SharedSourcesTests(unittest.TestCase):
         self.assertNotIn('def api(method, data):', bridge)
 
     def test_memory_and_session_commands_are_registered(self):
+        # Memory behaviour lives in its own module; the session manager only wires it
+        # in, so this asserts the split rather than one file having everything.
+        memory = read('extensions/memory.ts')
+        for command in ['remember', 'memory', 'forget']:
+            self.assertIn(f'pi.registerCommand("{command}"', memory)
         source = read('extensions/session-manager.ts')
-        for command in ['remember', 'memory', 'forget', 'new']:
-            self.assertIn(f'pi.registerCommand("{command}"', source)
+        self.assertIn('pi.registerCommand("new"', source)
+        self.assertIn('registerMemoryCommands(pi)', source)
+        self.assertNotIn('pi.registerCommand("remember"', source)
         # Memory is injected every turn, so deleting an entry takes effect at once.
         self.assertIn('memoryBlock()', source)
         self.assertIn('before_agent_start', source)

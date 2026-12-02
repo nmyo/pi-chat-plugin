@@ -14,6 +14,7 @@
     "bridges/*.js",
     "bridges/*.py",
     "shared/*.py",
+    "shared/*.json",
     "lib/*.js",
     "lib/*.py",
     "extensions/*.ts",

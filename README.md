@@ -115,7 +115,7 @@ systemd 单元示例见 [docs/deployment.md](docs/deployment.md)。
 | `/aimodel` | 切换模型，写入共用的 `model-state.json` |
 | `/new` | 开始新会话，保留模型和记忆 |
 | `/sessions` | 列出会话 |
-| `/remember` `/memory` `/forget` | 维护记忆，跨会话和 `/new` 保留 |
+| `/remember` `/memory` `/forget` | 长期记忆，跨会话和 `/new` 保留（`extensions/memory.ts`） |
 | `/schedule` | 定时提醒，由 `extensions/session-manager.ts` 执行 |
 | `/restart` | 重启当前平台服务 |
 
@@ -161,7 +161,7 @@ python3 -m unittest tests.test_rpc_gate      # 真实 RPC 审批冒烟测试，�
 bridges/      平台入口（telegram.py、qq.js、notify.py、cli.js）
 shared/       共用模块（状态、Telegram API、审批状态）
 lib/          路径与配置解析
-extensions/   Pi 扩展（会话、模型、记忆、定时、审批）
+extensions/   Pi 扩展（session-manager 会话与模型、memory 记忆、approval-gate 审批）
 prototypes/   未接入运行链路的原型
 tests/        全部测试
 ```

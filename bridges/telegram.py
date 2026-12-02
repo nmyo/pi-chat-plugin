@@ -28,19 +28,25 @@ USER_ID = CONFIG['user_id']
 # scheduled sender; TOKEN is only needed to build file download URLs.
 TOKEN = telegram_api.token()
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s')
-approvals = Approvals()
+# The approval protocol is shared with the gate and the QQ bridge so the title
+# they match and the lifetime they honour cannot drift apart.
+with open(ROOT / 'shared' / 'approval-protocol.json', encoding='utf-8') as f:
+    APPROVAL = json.load(f)
+APPROVAL_TITLE = APPROVAL['title']
+APPROVAL_LABEL = APPROVAL['label']
+APPROVAL_TTL = APPROVAL['ttl_seconds']
+MAX_APPROVAL_CHARS = APPROVAL['max_details']['telegram']
+approvals = Approvals(ttl=APPROVAL_TTL)
 pending_ui = {}
 pending_lock = threading.Lock()
 
 api = telegram_api.api
 
 # Environment overrides the launcher understands; anything else is not forwarded.
-BRIDGE_ENV = ('PI_MODEL_SWITCH_REQUEST', 'PI_MODEL_ENDPOINTS', 'PI_DEFAULT_PROVIDER',
+BRIDGE_ENV = ('PI_MODEL_ENDPOINTS', 'PI_DEFAULT_PROVIDER',
               'PI_DEFAULT_MODEL', 'PI_MODEL_STATE_FILE', 'PI_MEMORY_FILE', 'PI_BRIDGE_CONFIG')
 
-APPROVAL_TITLE = '操作审批（具有进程当前权限）'
 BUSY_TEXT = '已有任务正在运行或等待审批，请处理后重试。'
-APPROVAL_LABEL = '操作审批（5分钟内有效）'
 # The command catalog lives in commands.json so both bridges and the Telegram menu
 # list the same commands with the same wording.
 with open(ROOT / 'commands.json', encoding='utf-8') as f:
@@ -107,7 +113,7 @@ class Pi:
                     texts.append(event.get('message', ''))
                 elif event.get('method') == 'confirm' and str(event.get('title', '')).startswith(APPROVAL_TITLE):
                     details = event.get('message', '')
-                    if len(details) > 2500:
+                    if len(details) > MAX_APPROVAL_CHARS:
                         self.process.stdin.write(json.dumps({'type': 'extension_ui_response', 'id': event['id'], 'confirmed': False}) + '\n')
                         self.process.stdin.flush()
                         continue
@@ -120,7 +126,7 @@ class Pi:
                         send_approval(details, req.code)
                         # Wait in short slices so a dead Pi process ends the wait
                         # immediately instead of holding the platform busy.
-                        deadline = time.monotonic() + 295
+                        deadline = time.monotonic() + APPROVAL_TTL
                         while not ready.wait(1):
                             if self.process is None or self.process.poll() is not None:
                                 break
@@ -383,10 +389,10 @@ while True:
                 else:
                     busy.acquire()
                     threading.Thread(target=handle_media, args=fetched, daemon=True).start()
-            elif schedule_from_text(text):
+            elif (command := schedule_from_text(text)):
                 # Answered by the bridge so it works even if the model does not call
-                # /schedule itself.
-                command = schedule_from_text(text)
+                # /schedule itself. Parsed once: the helper is pure today, and calling
+                # it in both the test and the body lets the two disagree later.
                 busy_notice = False
                 with busy_lock:
                     if busy.acquire(blocking=False):
@@ -395,10 +401,10 @@ while True:
                         busy_notice = True
                 if busy_notice:
                     send(BUSY_TEXT)
-            elif is_command(text) and text.split()[0] not in KNOWN_COMMANDS:
-                # Only a bare command word is treated as a command; paths such as
-                # /var/log are ordinary messages and reach the model.
-                send('无此命令。')
+            # Built-in commands are answered before anything is handed to the model,
+            # in the same order as the QQ bridge: media, reminders, built-ins, then
+            # the task. Keeping one order means the same message gets the same
+            # answer on both platforms.
             elif text.split()[0] == '/help':
                 send(HELP_TEXT)
             elif text == '/start':
@@ -411,6 +417,10 @@ while True:
                 api('getUpdates', {'offset': offset, 'timeout': 0, 'limit': 1, 'allowed_updates': ['message', 'callback_query']})
                 subprocess.run(['/usr/bin/systemctl', '--no-block', 'restart', 'pi-telegram.service'], check=True)
                 break
+            elif is_command(text) and text.split()[0] not in KNOWN_COMMANDS:
+                # Only a bare command word is treated as a command; paths such as
+                # /var/log are ordinary messages and reach the model.
+                send('无此命令。')
             else:
                 busy_notice = False
                 with busy_lock:

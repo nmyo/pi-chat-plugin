@@ -21,9 +21,17 @@ const seen = new Map();
 const pendingApprovals = new Map();
 // A command is a slash followed by letters only; "/etc/hosts" is a path.
 const isCommand = text => /^\/[A-Za-z][A-Za-z0-9_-]*$/.test(text.split(/\s+/)[0] || '');
-const APPROVAL_TITLE = '操作审批（具有进程当前权限）';
-const APPROVE_WORDS = ['同意', '批准', 'y', 'yes'];
-const DENY_WORDS = ['拒绝', '否', 'n', 'no'];
+// The approval protocol is shared with the gate and the Telegram bridge so the
+// title they match and the lifetime they honour cannot drift apart.
+const APPROVAL = JSON.parse(fs.readFileSync(path.join(ROOT, 'shared', 'approval-protocol.json'), 'utf8'));
+const APPROVAL_TITLE = APPROVAL.title;
+const APPROVE_WORDS = APPROVAL.approve_words;
+const DENY_WORDS = APPROVAL.deny_words;
+const APPROVAL_TTL_MS = APPROVAL.ttl_seconds * 1000;
+// The whole message must fit one QQ reply: reply() splits at 1500, so a longer
+// approval would reach the user truncated and they would approve what they
+// cannot fully read.
+const MAX_APPROVAL_CHARS = APPROVAL.max_details.qq;
 // The catalog is shared with the Telegram bridge so both list the same commands.
 const COMMANDS = JSON.parse(fs.readFileSync(path.join(ROOT, 'commands.json'), 'utf8')).commands;
 const KNOWN_COMMANDS = COMMANDS.map(c => c.name);
@@ -31,8 +39,8 @@ const HELP_TEXT = COMMANDS.filter(c => c.help).map(c => `${c.name} ${c.help}`).j
 // Answered by the bridge, so the wording stays identical on both platforms.
 const BUSY_TEXT = '已有任务正在运行或等待审批，请处理后重试。';
 // Environment overrides the launcher understands; anything else is not forwarded.
-const BRIDGE_ENV = ['PI_MODEL_SWITCH_REQUEST', 'PI_MODEL_ENDPOINTS', 'PI_DEFAULT_PROVIDER', 'PI_DEFAULT_MODEL', 'PI_MODEL_STATE_FILE', 'PI_MEMORY_FILE', 'PI_BRIDGE_CONFIG'];
-const APPROVAL_HINT = '操作审批（5分钟内有效）\n';
+const BRIDGE_ENV = ['PI_MODEL_ENDPOINTS', 'PI_DEFAULT_PROVIDER', 'PI_DEFAULT_MODEL', 'PI_MODEL_STATE_FILE', 'PI_MEMORY_FILE', 'PI_BRIDGE_CONFIG'];
+const APPROVAL_HINT = APPROVAL.label + '\n';
 let activeMessage = null;
 // Replies are sent after the model finishes, which routinely takes longer than the
 // global fetch pool keeps an idle connection (measured: reuse stops at ~4s, and a
@@ -136,20 +144,23 @@ class Pi {
       if(e.type==='extension_ui_request') {
         if(e.method==='notify') p.text.push(e.message || '');
         // The title may carry a reason line; match the prefix, never the whole string.
-        else if(e.method==='confirm' && typeof e.title==='string' && e.title.startsWith(APPROVAL_TITLE) && activeMessage && typeof e.message==='string' && e.message.length<=2500) {
+        else if(e.method==='confirm' && typeof e.title==='string' && e.title.startsWith(APPROVAL_TITLE) && activeMessage && typeof e.message==='string') {
+          // One QQ message, so the whole operation is visible before any decision.
+          // Checked before sending: a request that cannot be shown is refused
+          // explicitly instead of being delivered in a truncated form.
+          const prompt=APPROVAL_HINT+e.message+'\n\n回复“同意/是/y”继续，或“拒绝/否/n”结束任务。';
+          if(prompt.length>MAX_APPROVAL_CHARS) {
+            proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:e.id,confirmed:false,cancelled:true})+'\n');
+            p.errors.push('操作内容过长，无法完整呈现，已自动拒绝。');
+            return;
+          }
           const code=crypto.randomBytes(16).toString('hex');
           const timer=setTimeout(()=>{
             pendingApprovals.delete(code);
             if(proc.stdin.writable) proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:e.id,confirmed:false})+'\n');
-          }, 295000);
+          }, APPROVAL_TTL_MS);
           pendingApprovals.set(code,{id:e.id,proc,timer});
-          // Single QQ message, ensuring the entire operation is visible before approval.
-          if (('操作审批：\n'+e.message+'\n\n回复“同意”或“拒绝”\n5分钟内有效').length > 1400) {
-            clearTimeout(timer); pendingApprovals.delete(code);
-            proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:e.id,confirmed:false})+'\n');
-            return;
-          }
-          reply(activeMessage,APPROVAL_HINT+e.message+'\n\n回复“同意/是/y”继续，或“拒绝/否/n”结束任务。').catch(()=>{
+          reply(activeMessage,prompt).catch(()=>{
             const entry=pendingApprovals.get(code);
             if(entry){clearTimeout(entry.timer);pendingApprovals.delete(code);if(proc.stdin.writable)proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:e.id,confirmed:false})+'\n');}
           });
@@ -341,6 +352,9 @@ async function connect() {
     else if(p.t==='RESUMED') console.log('QQ gateway resumed');
     else if(p.t==='C2C_MESSAGE_CREATE') {
       const d=p.d, text=(d?.content||'').trim(), word=text.toLowerCase();
+      // Parsed once: the helper is pure today, and calling it in both the branch
+      // test and the body let the two disagree the moment it gains any state.
+      const scheduleCommand=scheduleFromText(text);
       if (!d || d.author?.user_openid !== owner || !d.id || seen.has(d.id)) return;
       seen.set(d.id, Date.now()); if (seen.size > 1000) seen.delete(seen.keys().next().value);
       if(APPROVE_WORDS.includes(word) || DENY_WORDS.includes(word)) {
@@ -383,19 +397,20 @@ async function connect() {
             await reply(d, '任务失败，请稍后重试。');
           }
         })().catch(()=>console.error('Media processing failed')).finally(()=>{ taskBusy = false; });
-      } else if (scheduleFromText(text)) {
+      } else if (scheduleCommand) {
         // A short natural-language reminder is answered by the bridge itself, so it
         // does not depend on the model choosing to call /schedule.
-        const command = scheduleFromText(text);
         taskBusy = true;
-        handle({...d, content: command})
+        handle({...d, content: scheduleCommand})
           .catch(()=>console.error('Schedule request failed'))
           .finally(()=>{ taskBusy = false; });
+      } else if (text.split(/\s+/)[0] === '/help') {
+        // Built-ins are answered before the unknown-command check, in the order the
+        // Telegram bridge uses, so one message gets one answer on either platform.
+        reply(d, HELP_TEXT).catch(()=>console.error('Command reply failed'));
       } else if (isCommand(text) && !KNOWN_COMMANDS.includes(text.split(/\s+/)[0])) {
         // Unknown slash commands are answered locally; they never reach Pi.
         reply(d,'无此命令。').catch(()=>console.error('Command reply failed'));
-      } else if (text.split(/\s+/)[0] === '/help') {
-        reply(d, HELP_TEXT).catch(()=>console.error('Command reply failed'));
       } else if (KNOWN_COMMANDS.includes(text.split(/\s+/)[0])) {
         // Command words are handled by Pi (or by handle() above), never treated as a
         // task, so they are also not blocked by a running task.

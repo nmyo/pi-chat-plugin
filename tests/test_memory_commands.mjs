@@ -14,6 +14,7 @@ const memoryFile = join(dir, "memory.json");
 // A .mts copy loads as ESM even though the package itself has no "type": "module".
 const modulePath = join(dir, "session-manager.mts");
 await copyFile(join(ROOT, "extensions/session-manager.ts"), modulePath);
+await copyFile(join(ROOT, "extensions/memory.ts"), join(dir, "memory.ts"));
 process.env.PI_MEMORY_FILE = memoryFile;
 
 const commands = new Map();
@@ -320,7 +321,9 @@ const dirB = await mkdtemp(join(tmpdir(), "memB-"));
 const modA = join(dirA, "session-manager.mts");
 const modB = join(dirB, "session-manager.mts");
 await copyFile(join(ROOT, "extensions/session-manager.ts"), modA);
+await copyFile(join(ROOT, "extensions/memory.ts"), join(dirA, "memory.ts"));
 await copyFile(join(ROOT, "extensions/session-manager.ts"), modB);
+await copyFile(join(ROOT, "extensions/memory.ts"), join(dirB, "memory.ts"));
 
 async function loadExtension(modulePath, notify) {
   const commands = new Map();

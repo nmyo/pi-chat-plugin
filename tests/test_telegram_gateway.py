@@ -31,6 +31,21 @@ class TelegramGatewayTests(unittest.TestCase):
         self.assertLess(source.index('KNOWN_COMMANDS = '), index)
         self.assertIn("text.split()[0] not in KNOWN_COMMANDS", source)
 
+    def test_builtins_are_answered_before_the_unknown_command_check(self):
+        """Both bridges answer /help, /start, /status the same way, in one order."""
+        source = TELEGRAM.read_text(encoding='utf-8')
+        unknown = source.index("send('无此命令。')")
+        for builtin in ('/help', '/start', '/status', '/restart'):
+            branch = f"text.split()[0] == '{builtin}'" if builtin == '/help' else f"text == '{builtin}'"
+            self.assertIn(branch, source)
+            self.assertLess(source.index(branch), unknown, f'{builtin} is answered after the unknown-command check')
+
+    def test_reminder_phrase_is_parsed_once(self):
+        source = TELEGRAM.read_text(encoding='utf-8')
+        # The definition line is not a call.
+        calls = [line for line in source.splitlines() if 'schedule_from_text(text)' in line and not line.strip().startswith('def ')]
+        self.assertEqual(len(calls), 1, calls)
+
     def test_paths_are_not_commands(self):
         source = TELEGRAM.read_text(encoding='utf-8')
         self.assertIn('def is_command(text):', source)

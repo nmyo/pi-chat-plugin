@@ -103,6 +103,11 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   assert.ok(!replies.some(r=>r.msg_id==='sched' && r.content === '无此命令。'), '/schedule is a known command');
   send('help','/help'); await tick();
   assert.ok(replies.some(r=>r.msg_id==='help' && r.content.includes('/aimodel')), 'help lists commands');
+  // Built-ins must be answered before the unknown-command check, or /help would be
+  // reported as 无此命令 on one platform only.
+  const qqSource = fs.readFileSync(__dirname+'/../bridges/qq.js','utf8');
+  assert.ok(qqSource.indexOf("=== '/help'") < qqSource.indexOf("reply(d,'无此命令。')"), 'built-ins are answered before the unknown-command check');
+  assert.ok(!replies.some(r=>r.msg_id==='help' && r.content === '无此命令。'), '/help is never reported as unknown');
   send('pathlike','/var/log 是什么'); await tick();
   assert.ok(!replies.some(r=>r.msg_id==='pathlike' && r.content === '无此命令。'), 'paths are not treated as commands');
   send('unknown','/nosuchcommand'); await tick();
