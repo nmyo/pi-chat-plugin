@@ -22,7 +22,9 @@ const scheduleRule = '用户要求定时提醒时，直接调用内置命令 /sc
 const timeRule = '禁止推测当前时间或日期；需要时间时必须先执行 date 命令查询，并原样使用查询结果。\n';
 const platformInstruction = '回复用纯文本，不用 Markdown，列举用编号。回答简短，先给结论，不复述已知信息。';
 args.push('--append-system-prompt', SECRET_INSTRUCTION + replyTo + scheduleRule + timeRule + platformInstruction);
-args.push('--no-extensions','-e',path.join(__dirname,'extensions/session-manager.ts'),'-e',path.join(__dirname,'extensions/approval-gate.ts'),'--no-mcp','--no-skills','--no-prompt-templates','--no-context-files','--agent-dir',common.agent_dir,'--session-dir',session,'--continue','--provider',common.provider,'--model',common.model);
+// Built-in extensions stay loaded so settings' defaultTools (for example
+// codemode) take effect; the bridge extensions are added on top.
+args.push('-e',path.join(__dirname,'extensions/session-manager.ts'),'-e',path.join(__dirname,'extensions/approval-gate.ts'),'--no-mcp','--no-skills','--no-prompt-templates','--no-context-files','--agent-dir',common.agent_dir,'--session-dir',session,'--continue','--provider',common.provider,'--model',common.model);
 if (process.argv[2] === '--describe') {
   console.log(JSON.stringify({executable:common.node,args,cwd:common.work_dir,model_switch:{request:process.env.PI_MODEL_SWITCH_REQUEST || null,platform,endpoints:{...modelEndpoints,...configuredEndpoints},provider:common.provider,model:common.model}}));
 } else {
