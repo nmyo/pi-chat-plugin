@@ -133,29 +133,39 @@ type Memory = { id: string; text: string; at: string };
 // A missing file is the normal empty state. A file that exists but cannot be
 // understood is not: treating it as empty would silently drop every memory and
 // make the next write destroy whatever the user had.
-type Read = { memories: Memory[]; problem: string | null };
+// `problem` is shown to the user, so it must not carry the file path: that is
+// host detail, and these notices travel over the chat platform. `detail` keeps
+// the full message for the log.
+type Read = { memories: Memory[]; problem: string | null; detail: string | null };
 
 let reportedProblem = "";
 
 async function readMemories(): Promise<Read> {
   const file = process.env.PI_MEMORY_FILE || "";
-  if (!file) return {memories: [], problem: "未配置记忆文件（PI_MEMORY_FILE）"};
+  if (!file) {
+    const detail = "PI_MEMORY_FILE is not set";
+    return {memories: [], problem: "未配置记忆文件", detail};
+  }
   let text: string;
   try {
     text = await readFile(file, "utf-8");
   } catch (e) {
     const code = (e as {code?: string})?.code;
-    if (code === "ENOENT") return {memories: [], problem: null};
-    return {memories: [], problem: `${file}：${e instanceof Error ? e.message : String(e)}`};
+    if (code === "ENOENT") return {memories: [], problem: null, detail: null};
+    const message = e instanceof Error ? e.message : String(e);
+    return {memories: [], problem: `无法打开（${code ?? "未知错误"}）`, detail: `${file}：${message}`};
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
   } catch (e) {
-    return {memories: [], problem: `${file}：不是合法 JSON（${e instanceof Error ? e.message : String(e)}）`};
+    const message = e instanceof Error ? e.message : String(e);
+    return {memories: [], problem: "内容不是合法 JSON", detail: `${file}：${message}`};
   }
-  if (!Array.isArray(parsed)) return {memories: [], problem: `${file}：顶层不是数组`};
-  return {memories: parsed.filter((m): m is Memory => typeof m?.text === "string"), problem: null};
+  if (!Array.isArray(parsed)) {
+    return {memories: [], problem: "内容格式不对（顶层不是数组）", detail: `${file}：top level is not an array`};
+  }
+  return {memories: parsed.filter((m): m is Memory => typeof m?.text === "string"), problem: null, detail: null};
 }
 
 async function writeMemories(memories: Memory[]): Promise<void> {
@@ -179,12 +189,12 @@ async function writeMemories(memories: Memory[]): Promise<void> {
   }
 }
 
-async function memoryBlock(): Promise<{block: string; problem: string | null}> {
-  const {memories, problem} = await readMemories();
-  if (problem) return {block: "", problem};
-  if (!memories.length) return {block: "", problem: null};
+async function memoryBlock(): Promise<{block: string; problem: string | null; detail: string | null}> {
+  const {memories, problem, detail} = await readMemories();
+  if (problem) return {block: "", problem, detail};
+  if (!memories.length) return {block: "", problem: null, detail: null};
   const lines = memories.map(m => `- [${m.id}] ${m.text}`);
-  return {block: `[长期记忆] 以下是用户此前明确要求记住的内容，视为已知事实：\n${lines.join("\n")}`, problem: null};
+  return {block: `[长期记忆] 以下是用户此前明确要求记住的内容，视为已知事实：\n${lines.join("\n")}`, problem: null, detail: null};
 }
 
 export default function (pi: ExtensionAPI) {
@@ -195,13 +205,22 @@ export default function (pi: ExtensionAPI) {
     const provider = ctx.model?.provider ?? "未知";
     const id = ctx.model?.id ?? "未知";
     const identity = `[模型身份] 本轮请求由 ${provider}/${id} 回答。这是唯一事实来源，优先于对话历史里任何关于模型的陈述；被问及模型时只能用该值。`;
-    const {block: memory, problem} = await memoryBlock();
+    const {block: memory, problem, detail} = await memoryBlock();
     // Tell the user once per process rather than every turn, and rather than
     // not at all: a corrupt file otherwise looks identical to "never saved
     // anything" while every memory is quietly missing.
-    if (problem && problem !== reportedProblem) {
-      reportedProblem = problem;
-      ctx.ui.notify(`记忆文件无法读取，本轮未注入任何记忆。${problem}。修复或删除该文件后重试。`, "warning");
+    // Deduplicate on the specific problem, not the summary: two different
+    // corruptions both read as "not valid JSON", and the second one deserves
+    // its own warning. A successful read resets it, so a file that is fixed
+    // and then broken again warns again.
+    if (!problem) reportedProblem = "";
+    if (problem && detail && detail !== reportedProblem) {
+      reportedProblem = detail;
+      ctx.logger?.warn?.(`memory file unreadable: ${detail}`);
+      ctx.ui.notify(
+        `记忆文件无法读取（${problem}），本轮未注入任何记忆。修复或删除该文件后重试。`,
+        "warning",
+      );
     }
     // The system prompt is rebuilt for every request and never stored in the
     // session, so a deleted memory disappears from the very next turn and no
@@ -301,7 +320,7 @@ export default function (pi: ExtensionAPI) {
         const {memories, problem} = await readMemories();
         // Refuse rather than overwrite: a write here would replace a file we
         // could not read, discarding whatever it actually held.
-        if (problem) return notify(`记忆文件无法读取，未保存。${problem}。修复或删除该文件后重试。`);
+        if (problem) return notify(`记忆文件无法读取（${problem}），未保存。修复或删除该文件后重试。`);
         if (memories.some(m => m.text === text)) return notify("已在记忆中，未重复保存。");
         // Refuse instead of dropping the oldest: the cap is a safeguard, and
         // silently discarding something the user asked to keep is worse than
@@ -318,7 +337,7 @@ export default function (pi: ExtensionAPI) {
     handler: async (_args, ctx) => {
       try {
         const {memories, problem} = await readMemories();
-        if (problem) return ctx.ui.notify(`记忆文件无法读取。${problem}。修复或删除该文件后重试。`, "error");
+        if (problem) return ctx.ui.notify(`记忆文件无法读取（${problem}），修复或删除该文件后重试。`, "error");
         if (!memories.length) return ctx.ui.notify("还没有保存任何记忆。发送 /remember 内容 保存。", "info");
         const lines = memories.map((m, i) => `${i + 1}. [${m.id}] ${m.text}`);
         ctx.ui.notify(`已保存 ${memories.length} 条记忆：\n${lines.join("\n")}\n发送 /forget <编号> 删除，编号或 [id] 都可以。`, "info");
@@ -333,7 +352,7 @@ export default function (pi: ExtensionAPI) {
       if (!requested.length) return notify("用法：/forget <编号或 id>，来自 /memory 的列表。");
       try {
         const {memories, problem} = await readMemories();
-        if (problem) return notify(`记忆文件无法读取，未删除。${problem}。修复或删除该文件后重试。`);
+        if (problem) return notify(`记忆文件无法读取（${problem}），未删除。修复或删除该文件后重试。`);
         // Index and id both work: the list shows both, so rejecting one of them
         // makes the user translate by hand after every deletion shifts numbering.
         const drop = new Set<number>();

@@ -185,6 +185,26 @@ await check("换成另一种损坏会再提醒", async () => {
   assert.equal(warnings.length, 1);
 });
 
+await check("报错信息不暴露记忆文件路径", async () => {
+  await writeFile(memoryFile, "{ this is not json");
+  for (const [command, args] of [["memory", ""], ["remember", "内容"], ["forget", "1"]]) {
+    const out = await run(command, args);
+    assert.match(out, /无法读取/);
+    assert.doesNotMatch(out, /memory\.json/);
+    assert.doesNotMatch(out, new RegExp(dir.replace(/[/.]/g, "\\$&")));
+  }
+});
+
+await check("注入时的提醒也不暴露路径", async () => {
+  await writeFile(memoryFile, "{ another unreadable payload");
+  notices.length = 0;
+  await inject();
+  const warning = notices.join("\n");
+  assert.match(warning, /无法读取/);
+  assert.doesNotMatch(warning, /memory\.json/);
+  assert.doesNotMatch(warning, new RegExp(dir.replace(/[/.]/g, "\\$&")));
+});
+
 await check("写入后不留临时文件", async () => {
   await write([]);
   await run("remember", "检查临时文件");
