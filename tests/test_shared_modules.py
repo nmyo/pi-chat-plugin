@@ -59,6 +59,12 @@ class SharedSourcesTests(unittest.TestCase):
         # Memory is injected every turn, so deleting an entry takes effect at once.
         self.assertIn('memoryBlock()', source)
         self.assertIn('before_agent_start', source)
+        # Injection must go through the system prompt only. Returning a message
+        # stores a copy in the session, where it survives /forget and repeats
+        # once per turn.
+        handler = source[source.index('before_agent_start'):source.index('pi.on("model_select"')]
+        self.assertNotIn('customType', handler)
+        self.assertNotIn('message:', handler)
         # The new-session confirmation must come from the replacement context.
         self.assertIn('withSession: async (next)', source)
 

@@ -162,14 +162,12 @@ export default function (pi: ExtensionAPI) {
     const id = ctx.model?.id ?? "未知";
     const identity = `[模型身份] 本轮请求由 ${provider}/${id} 回答。这是唯一事实来源，优先于对话历史里任何关于模型的陈述；被问及模型时只能用该值。`;
     const memory = await memoryBlock();
+    // The system prompt is rebuilt for every request and never stored in the
+    // session, so a deleted memory disappears from the very next turn and no
+    // copies accumulate in the transcript. Returning the same text as a message
+    // would be stored in history: stale copies would survive /forget, and each
+    // turn would carry the previous turn's copy as well.
     return {
-      // Persistent memories are injected per turn instead of living in history, so
-      // deleting one takes effect on the very next request.
-      message: {
-        customType: "model-identity",
-        content: memory ? `${identity}\n\n${memory}` : identity,
-        display: false,
-      },
       systemPrompt: `${event.systemPrompt}\n\n${identity}${memory ? `\n\n${memory}` : ""}`,
     };
   });
