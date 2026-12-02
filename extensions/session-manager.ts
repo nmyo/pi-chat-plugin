@@ -127,6 +127,8 @@ async function recordModel(model: { provider: string; id: string } | undefined):
 // effect immediately instead of leaving a stale copy buried in history.
 const MAX_MEMORIES = 200;
 const MAX_MEMORY_CHARS = 500;
+// Compaction runs at the cap; the result has to leave room before the next save.
+const COMPACT_TARGET = 100;
 
 type Memory = { id: string; text: string; at: string };
 
@@ -187,6 +189,71 @@ async function writeMemories(memories: Memory[]): Promise<void> {
     await unlink(temp).catch(() => {});
     throw e;
   }
+}
+
+// Over the cap, the list is handed to the active model to merge into fewer,
+// denser facts instead of being refused. Compaction runs only on overflow, so
+// the normal path stays local and free.
+const COMPACT_INSTRUCTION = [
+  "你在为用户整理长期记忆。下面是已有的记忆条目。",
+  "请合并重复或相关的条目，把冗长的内容压缩成短句，保留每条独有的事实、标识符、路径和数字。",
+  "不要添加原有条目里没有的信息，不要评论。",
+  `合并后最多 ${COMPACT_TARGET} 条，每条不超过 ${MAX_MEMORY_CHARS} 字。`,
+  '只输出 JSON 数组，形如 [{"text":"..."}]，不要输出其他内容。',
+].join("\n");
+
+function parseCompacted(raw: string): string[] | null {
+  // Models wrap JSON in fences or prose; take the outermost array text has.
+  const start = raw.indexOf("[");
+  const end = raw.lastIndexOf("]");
+  if (start < 0 || end <= start) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw.slice(start, end + 1));
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed)) return null;
+  return parsed
+    .map((item) => (typeof item === "string" ? item : typeof item?.text === "string" ? item.text : ""))
+    .map((text) => text.trim().slice(0, MAX_MEMORY_CHARS))
+    .filter(Boolean);
+}
+
+// Distinguishes "the model failed" from "the model answered with nothing
+// usable": the first is worth retrying later, the second means the instruction
+// or the model is wrong and retrying will not help.
+type Attempt = {ok: true; texts: string[]} | {ok: false; reason: string};
+
+async function compactMemories(
+  memories: Memory[],
+  ctx: {model?: {provider: string; id: string}; modelRegistry: {complete(...args: any[]): Promise<any>}},
+): Promise<Attempt> {
+  const model = ctx.model;
+  if (!model) return {ok: false, reason: "没有可用模型"};
+  const list = memories.map((m) => `- ${m.text}`).join("\n");
+  let response: any;
+  try {
+    response = await ctx.modelRegistry.complete(
+      model,
+      {
+        systemPrompt: COMPACT_INSTRUCTION,
+        messages: [{role: "user", content: [{type: "text", text: list}], timestamp: Date.now()}],
+      },
+      {},
+    );
+  } catch (e) {
+    return {ok: false, reason: `调用失败（${e instanceof Error ? e.message : String(e)}）`};
+  }
+  const text = (response?.content ?? [])
+    .filter((part: {type: string}) => part.type === "text")
+    .map((part: {text: string}) => part.text)
+    .join("\n");
+  const texts = parseCompacted(text);
+  // An empty or unparseable answer will not improve on a retry, so it is a
+  // different message from a failed call.
+  if (!texts?.length) return {ok: false, reason: "模型没有给出可用的整理结果"};
+  return {ok: true, texts: texts.slice(0, COMPACT_TARGET)};
 }
 
 async function memoryBlock(): Promise<{block: string; problem: string | null; detail: string | null}> {
@@ -317,17 +384,40 @@ export default function (pi: ExtensionAPI) {
       if (!text) return notify("用法：/remember 要记住的内容。发送 /memory 查看已保存内容。");
       if (text.length > MAX_MEMORY_CHARS) return notify(`内容过长，请控制在 ${MAX_MEMORY_CHARS} 字以内。`);
       try {
-        const {memories, problem} = await readMemories();
+        const {problem} = await readMemories();
+        let {memories} = await readMemories();
         // Refuse rather than overwrite: a write here would replace a file we
         // could not read, discarding whatever it actually held.
         if (problem) return notify(`记忆文件无法读取（${problem}），未保存。修复或删除该文件后重试。`);
         if (memories.some(m => m.text === text)) return notify("已在记忆中，未重复保存。");
-        // Refuse instead of dropping the oldest: the cap is a safeguard, and
-        // silently discarding something the user asked to keep is worse than
-        // asking them to choose.
-        if (memories.length >= MAX_MEMORIES) return notify(`记忆已满（${MAX_MEMORIES} 条）。发送 /forget <编号> 删除一些后再保存。`);
+        // At the cap, merge through the model rather than refusing or dropping
+        // the oldest: silently discarding something the user asked to keep is
+        // worse, but so is making them do the bookkeeping by hand.
+        let merged = 0;
+        if (memories.length >= MAX_MEMORIES) {
+          const attempt = await compactMemories(memories, ctx);
+          // Nothing is written unless compaction produced usable entries, so a
+          // failed attempt leaves the existing memories exactly as they were.
+          if (!attempt.ok) {
+            ctx.logger?.warn?.(`memory compaction failed: ${attempt.reason}`);
+            const retry = /调用失败|没有可用模型/.test(attempt.reason) ? "可以稍后重试，" : "";
+            return notify(`记忆已满（${MAX_MEMORIES} 条），自动整理失败：${attempt.reason}。本次未保存。${retry}也可以用 /forget 手动删除一些。`);
+          }
+          merged = memories.length;
+          // Fresh ids: a merged entry is not the entry it replaced, and old ids
+          // may already be gone.
+          memories = attempt.texts.map((text) => ({
+            id: Math.random().toString(36).slice(2, 8),
+            text,
+            at: new Date().toISOString(),
+          }));
+        }
+        if (memories.some(m => m.text === text)) return notify("已在记忆中，未重复保存。");
         memories.push({id: Math.random().toString(36).slice(2, 8), text, at: new Date().toISOString()});
         await writeMemories(memories);
+        // Merging the user's memories is a change they did not ask for line by
+        // line, so say it happened instead of reporting a plain save.
+        if (merged) return notify(`已记住。记忆已达上限，${merged} 条已整理为 ${memories.length - 1} 条，现共 ${memories.length} 条。`);
         notify(`已记住（共 ${memories.length} 条）。发送 /memory 查看，/forget <编号> 删除。`);
       } catch (e) { notify(`保存失败：${e instanceof Error ? e.message : String(e)}`); }
     },

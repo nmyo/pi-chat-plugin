@@ -23,7 +23,7 @@ const pi = {on(name, fn) { hooks.set(name, fn); }, registerCommand(name, def) { 
 const extension = await import(modulePath);
 extension.default(pi);
 
-const ctx = {ui: {notify: (text) => notices.push(text)}, model: null, modelRegistry: {}};
+const ctx = {ui: {notify: (text) => notices.push(text)}, model: {provider: "test", id: "test-model"}, modelRegistry: {}, logger: {warn() {}}};
 async function run(command, args) {
   notices.length = 0;
   await commands.get(command).handler(args, ctx);
@@ -32,6 +32,20 @@ async function run(command, args) {
 const write = (memories) => writeFile(memoryFile, JSON.stringify(memories, null, 2) + "\n");
 const ids = async () => JSON.parse(await readFile(memoryFile, "utf-8")).map((m) => m.id);
 const raw = () => readFile(memoryFile, "utf-8");
+// Stands in for the model: compaction is the one place that calls out, and the
+// checks decide what it answers without any network.
+let modelReply = () => "";
+let modelCalls = 0;
+let modelFails = false;
+ctx.modelRegistry = {
+  complete: async () => {
+    modelCalls++;
+    if (modelFails) throw new Error("model unavailable");
+    const text = modelReply();
+    return {stopReason: "stop", content: [{type: "text", text}]};
+  },
+};
+
 // Drives the real before_agent_start hook and returns what would reach the model.
 async function inject() {
   return hooks.get("before_agent_start")({systemPrompt: "BASE"}, ctx);
@@ -203,6 +217,99 @@ await check("注入时的提醒也不暴露路径", async () => {
   assert.match(warning, /无法读取/);
   assert.doesNotMatch(warning, /memory\.json/);
   assert.doesNotMatch(warning, new RegExp(dir.replace(/[/.]/g, "\\$&")));
+});
+
+await check("/remember 超过上限时调用模型压缩，而不是拒绝", async () => {
+  const many = Array.from({length: 200}, (_, i) => ({id: `m${i}`, text: `记忆第${i}条`, at: ""}));
+  await write(many);
+  // The model groups the 200 lines into 4 merged facts.
+  modelReply = () => JSON.stringify([
+    {text: "合并事实一"}, {text: "合并事实二"}, {text: "合并事实三"}, {text: "合并事实四"},
+  ]);
+  modelCalls = 0;
+  const out = await run("remember", "新的一条");
+  assert.match(out, /已整理|已压缩/);
+  assert.equal(modelCalls, 1);
+  const saved = JSON.parse(await raw());
+  // 200 merged into 4, plus the new one.
+  assert.equal(saved.length, 5);
+  assert.ok(saved.some((m) => m.text === "新的一条"));
+  assert.ok(!saved.some((m) => m.text === "记忆第5条"));
+});
+
+await check("压缩后的条目有新 id，仍可 /forget", async () => {
+  const out = await run("memory", "");
+  assert.match(out, /合并事实一/);
+  const firstId = JSON.parse(await raw())[0].id;
+  assert.ok(firstId);
+  assert.match(await run("forget", firstId), /已删除 1 条/);
+});
+
+await check("模型调用失败时不丢记忆，保持原样并报错", async () => {
+  const many = Array.from({length: 200}, (_, i) => ({id: `k${i}`, text: `原有${i}`, at: ""}));
+  await write(many);
+  modelFails = true;
+  const out = await run("remember", "不该被保存");
+  modelFails = false;
+  assert.match(out, /整理失败|压缩失败/);
+  const saved = JSON.parse(await raw());
+  assert.equal(saved.length, 200);
+  assert.ok(!saved.some((m) => m.text === "不该被保存"));
+});
+
+await check("模型返回的不是合法列表时按失败处理", async () => {
+  const many = Array.from({length: 200}, (_, i) => ({id: `z${i}`, text: `原有${i}`, at: ""}));
+  await write(many);
+  modelReply = () => "抱歉，我无法完成。";
+  const out = await run("remember", "不该被保存");
+  assert.match(out, /整理失败|压缩失败/);
+  assert.equal(JSON.parse(await raw()).length, 200);
+});
+
+await check("压缩结果为空时按失败处理，不抹掉记忆", async () => {
+  const many = Array.from({length: 200}, (_, i) => ({id: `y${i}`, text: `原有${i}`, at: ""}));
+  await write(many);
+  modelReply = () => "[]";
+  const out = await run("remember", "不该被保存");
+  assert.match(out, /整理失败|压缩失败/);
+  assert.equal(JSON.parse(await raw()).length, 200);
+});
+
+await check("压缩后条目仍受单条字数上限约束", async () => {
+  const many = Array.from({length: 200}, (_, i) => ({id: `x${i}`, text: `原有${i}`, at: ""}));
+  await write(many);
+  modelReply = () => JSON.stringify([{text: "长".repeat(900)}, {text: "短"}]);
+  await run("remember", "新内容");
+  const saved = JSON.parse(await raw());
+  assert.ok(saved.every((m) => m.text.length <= 500));
+  assert.equal(saved.length, 3);
+});
+
+await check("未到上限时不调用模型", async () => {
+  await write(sample());
+  modelCalls = 0;
+  await run("remember", "再来一条");
+  assert.equal(modelCalls, 0);
+});
+
+await check("模型返回空数组时提示是模型没给出内容，而非稍后重试", async () => {
+  const many = Array.from({length: 200}, (_, i) => ({id: `e${i}`, text: `原有${i}`, at: ""}));
+  await write(many);
+  modelReply = () => "[]";
+  const out = await run("remember", "不该被保存");
+  assert.match(out, /没有给出|无法整理/);
+  assert.doesNotMatch(out, /稍后重试/);
+  assert.equal(JSON.parse(await raw()).length, 200);
+});
+
+await check("模型调用抛错时提示稍后重试", async () => {
+  const many = Array.from({length: 200}, (_, i) => ({id: `f${i}`, text: `原有${i}`, at: ""}));
+  await write(many);
+  modelFails = true;
+  const out = await run("remember", "不该被保存");
+  modelFails = false;
+  assert.match(out, /稍后重试/);
+  assert.equal(JSON.parse(await raw()).length, 200);
 });
 
 await check("写入后不留临时文件", async () => {
