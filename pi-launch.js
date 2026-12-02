@@ -40,7 +40,16 @@ const platformName = platform === 'telegram' ? 'Telegram' : 'QQ';
 const replyTo = `当前消息来自 ${platformName}，所有回复与定时通知都必须发回 ${platformName}，不要使用另一个平台的接口或凭据。\n`;
 const scheduleRule = '用户要求定时提醒时，直接调用内置命令 /schedule（如 /schedule once 1m 内容、/schedule daily 09:30 内容），不要要求用户自己发命令，也不要查找该命令的文档或自行编写脚本。\n';
 const timeRule = '禁止推测当前时间或日期；需要时间时必须先执行 date 命令查询，并原样使用查询结果。\n';
-const platformInstruction = '回复用纯文本，不用 Markdown，列举用编号。回答简短，先给结论，不复述已知信息。';
+// The reader is a researcher: they want density and evidence, not prose. Every line
+// here is about cutting filler or separating what was checked from what was assumed.
+const platformInstruction = [
+  '读者是研究人员：要信息密度，不要客套、铺垫和总结段。',
+  '先给结论或结果，再给支撑证据；能用数字、路径或一行命令说清就不写句子。',
+  '区分事实、推断与未知：未验证的必须标出，不要编造数值、出处或接口行为。',
+  '涉及具体值或行为时直接运行命令或读文件，引用实际输出，不要凭记忆回答。',
+  '默认 3 句以内；确需展开时分点，每点一句，不复述问题、背景和已知信息。',
+  '纯文本，不用 Markdown。',
+].join('\n');
 args.push('--append-system-prompt', SECRET_INSTRUCTION + replyTo + scheduleRule + timeRule + platformInstruction);
 // Built-in extensions stay loaded so settings' defaultTools (for example
 // codemode) take effect; the bridge extensions are added on top.

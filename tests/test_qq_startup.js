@@ -7,6 +7,7 @@ const {PassThrough} = require('node:stream');
 const vm = require('node:vm');
 const fs = require('node:fs');
 const realRequire = require;
+const {makeHttps} = require('./fake_https.js');
 
 const logs = [];
 let exits = 0;
@@ -31,17 +32,25 @@ const fakeFs = {...fs, readFileSync(p, ...a) {
   return fs.readFileSync(p, ...a);
 }};
 let failMode = 'transient';
-const context = {__dirname, require(name) {
+const https = makeHttps((options) => {
+  const path = options.path || '';
+  if (path.includes('getAppAccessToken')) {
+    attempts++;
+    if (failMode === 'transient') throw new Error('SECRET_MARKER');
+    return {body:{access_token:'fake',expires_in:3600}};
+  }
+  if (path === '/gateway') return {body:{url:'wss://fake'}};
+  return {body:{}};
+});
+// qq.js resolves commands.json from its own directory, so the sandbox must
+// mirror the real one instead of the test file's.
+const context = {__dirname: require('node:path').join(__dirname, '..', 'bridges'), require(name) {
   if (name === 'fs') return fakeFs;
   if (name === 'child_process') return {spawn, execFile(){}};
+  if (name === 'https') return https;
   return realRequire(name);
-}, console:{log(){}, error:(...a)=>logs.push(a.map(String).join(' '))}, WebSocket:FakeWebSocket, AbortSignal, setTimeout, clearTimeout, setInterval, clearInterval,
-process:{...process, exit(code){ exits++; throw new Error('exit:'+code); }},
-fetch:async (url, opts={}) => {
-  if (url.includes('getAppAccessToken')) { attempts++; if (failMode === 'transient') throw new Error('SECRET_MARKER'); return {ok:true,json:async()=>({access_token:'fake',expires_in:3600})}; }
-  if (url.endsWith('/gateway')) return {ok:true,json:async()=>({url:'wss://fake'})};
-  return {ok:true,json:async()=>({})};
-}};
+}, console:{log(){}, error:(...a)=>logs.push(a.map(String).join(' '))}, WebSocket:FakeWebSocket, AbortSignal, URL, setTimeout, clearTimeout, setInterval, clearInterval,
+process:{...process, exit(code){ exits++; throw new Error('exit:'+code); }}};
 vm.runInNewContext(fs.readFileSync(__dirname+'/../bridges/qq.js','utf8'), context, {filename:'qq.js'});
 const wait = ms => new Promise(r => setTimeout(r, ms));
 (async () => {

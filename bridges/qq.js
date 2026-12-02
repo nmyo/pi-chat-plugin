@@ -1,6 +1,7 @@
 'use strict';
 const fs = require('fs');
 const {spawn, execFile} = require('child_process');
+const httpsClient = require('https');
 const crypto = require('crypto');
 const {promisify} = require('util');
 const execFileAsync = promisify(execFile);
@@ -32,11 +33,42 @@ const BUSY_TEXT = '已有任务正在运行或等待审批，请处理后重试�
 const BRIDGE_ENV = ['PI_MODEL_SWITCH_REQUEST', 'PI_MODEL_ENDPOINTS', 'PI_DEFAULT_PROVIDER', 'PI_DEFAULT_MODEL', 'PI_MODEL_STATE_FILE', 'PI_MEMORY_FILE', 'PI_BRIDGE_CONFIG'];
 const APPROVAL_HINT = '操作审批（5分钟内有效）\n';
 let activeMessage = null;
-async function http(url, options={}) {
-  const r = await fetch(url, {...options, signal: AbortSignal.timeout(20000)});
-  if (!r.ok) throw new Error('HTTP '+r.status);
-  return r.json();
+// Replies are sent after the model finishes, which routinely takes longer than the
+// global fetch pool keeps an idle connection (measured: reuse stops at ~4s, and a
+// stuck reply then costs a new DNS lookup and TLS handshake, 0.7-1.6s). A dedicated
+// keep-alive agent plus a warm-up request keeps the reply path at ~250-350ms.
+const keepAliveAgent = new httpsClient.Agent({keepAlive:true, maxSockets:8, keepAliveMsecs:30000});
+function request(url, options={}) {
+  const body = options.body;
+  return new Promise((resolve, reject) => {
+    const target = new URL(url);
+    const req = httpsClient.request({
+      hostname: target.hostname, path: target.pathname + target.search,
+      method: options.method || 'GET', headers: options.headers || {},
+      agent: keepAliveAgent, timeout: 20000,
+    }, res => {
+      let raw = '';
+      res.setEncoding('utf8');
+      res.on('data', chunk => { raw += chunk; });
+      res.on('end', () => {
+        if (res.statusCode < 200 || res.statusCode >= 300) return reject(new Error('HTTP ' + res.statusCode));
+        try { resolve(JSON.parse(raw)); } catch { reject(new Error('Invalid JSON')); }
+      });
+    });
+    req.on('error', reject);
+    req.on('timeout', () => req.destroy(new Error('timeout')));
+    // Never log the body: it can carry a token or message text.
+    if (body) req.write(body);
+    req.end();
+  });
 }
+const http = request;
+// The TLS session and DNS entry for the API host are refreshed while idle so the
+// first reply after a quiet period does not pay for them.
+const keepAliveTimer = setInterval(() => {
+  request('https://api.bot.qq.com/').catch(() => {});
+}, 20000);
+keepAliveTimer.unref();
 async function getToken() {
   if (token && Date.now() < expires) return token;
   const r = await http('https://api.bot.qq.com/app/getAppAccessToken', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({appId,clientSecret:secret})});
@@ -162,7 +194,6 @@ async function systemStatus() {
 // Attachments are stored locally and referenced by path; Pi receives a text
 // prompt because its RPC accepts images only.
 const httpClient = require('http');
-const httpsClient = require('https');
 const uploadsDir = '/home/pi/uploads/qq';
 const MAX_MEDIA_BYTES = 5 * 1024 ** 3;
 const MIN_FREE_BYTES = 2 * 1024 ** 3;

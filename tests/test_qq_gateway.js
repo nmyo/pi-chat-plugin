@@ -6,6 +6,7 @@ const {PassThrough} = require('node:stream');
 const vm = require('node:vm');
 const fs = require('node:fs');
 const realRequire = require;
+const {makeHttps} = require('./fake_https.js');
 const replies = [];
 const sockets = [];
 let socket, child;
@@ -27,11 +28,17 @@ function spawn() {
   child.kill = () => { child.exitCode = 0; child.emit('exit'); };
   return child;
 }
-const context = {__dirname, require(name) { if(name==='fs') return fakeFs; if(name==='child_process') return {spawn,execFile(){}}; return realRequire(name); }, console, WebSocket:FakeWebSocket, AbortSignal, setTimeout, clearTimeout, setInterval, clearInterval, process, fetch:async (url, opts={}) => {
-  if (url.includes('getAppAccessToken')) return {ok:true,json:async()=>({access_token:'fake',expires_in:3600})};
-  if (url.endsWith('/gateway')) return {ok:true,json:async()=>({url:'wss://fake'})};
-  replies.push(JSON.parse(opts.body)); return {ok:true,json:async()=>({})};
-}};
+// The bridge sends through node:https, so the transport is faked at that module.
+const https = makeHttps((options, body) => {
+  const path = options.path || '';
+  if (path.includes('getAppAccessToken')) return {body:{access_token:'fake',expires_in:3600}};
+  if (path === '/gateway') return {body:{url:'wss://fake'}};
+  replies.push(JSON.parse(body));
+  return {body:{}};
+});
+// qq.js resolves commands.json from its own directory, so the sandbox must
+// mirror the real one instead of the test file's.
+const context = {__dirname: require('node:path').join(__dirname, '..', 'bridges'), require(name) { if(name==='fs') return fakeFs; if(name==='child_process') return {spawn,execFile(){}}; if(name==='https') return https; return realRequire(name); }, console, WebSocket:FakeWebSocket, AbortSignal, URL, setTimeout, clearTimeout, setInterval, clearInterval, process};
 vm.runInNewContext(fs.readFileSync(__dirname+'/../bridges/qq.js','utf8'),context,{filename:'qq.js'});
 const tick = () => new Promise(r=>setTimeout(r,20));
 (async()=>{

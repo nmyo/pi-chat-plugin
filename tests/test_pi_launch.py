@@ -24,6 +24,11 @@ class LaunchContractTests(unittest.TestCase):
             self.assertIn('auth.json', instruction)
             self.assertIn('models.json', instruction)
             self.assertIn('禁止', instruction)
-            self.assertIn('简短', instruction)
+            # The reply style is part of the launch contract: a researcher-facing
+            # reader gets conclusion first, evidence attached, and a short answer.
+            self.assertIn('先给结论', instruction)
+            self.assertIn('未验证', instruction)
+            self.assertIn('3 句以内', instruction)
+            self.assertIn('不用 Markdown', instruction)
 
 if __name__ == '__main__': unittest.main()
