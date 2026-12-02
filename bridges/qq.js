@@ -224,6 +224,18 @@ function attachmentOf(d) {
   return Array.isArray(list) && list[0] ? list[0] : null;
 }
 
+// QQ reports a MIME type for media (image/jpeg, video/mp4) and a bare tag for the
+// rest (voice, file), so the kind has to come from the prefix, not equality.
+function mediaKind(contentType) {
+  const ct = String(contentType || '').toLowerCase();
+  if (ct.startsWith('image/') || ct === 'image') return 'image';
+  if (ct.startsWith('video/') || ct === 'video') return 'video';
+  if (ct.startsWith('audio/') || ct === 'voice' || ct === 'audio') return 'voice';
+  return 'file';
+}
+const MEDIA_EXT = {image: '.jpg', video: '.mp4', voice: '.ogg', file: ''};
+const MEDIA_LABEL = {image: '图片', video: '视频', voice: '语音', file: '文件'};
+
 function downloadTo(url, target, limitBytes) {
   return new Promise((resolve, reject) => {
     const client = url.startsWith('https:') ? httpsClient : httpClient;
@@ -251,8 +263,10 @@ async function receiveAttachment(att) {
   if (free - declared < MIN_FREE_BYTES) return {reason: '磁盘剩余空间不足，已拒绝接收。'};
   if (!att.url) return {reason: '无法获取文件地址。'};
   fs.mkdirSync(uploadsDir, {recursive: true});
-  const ext = (att.filename && path.extname(att.filename)) || (att.content_type === 'video' ? '.mp4' : '');
-  const target = path.join(uploadsDir, String(att.filename || 'file').replace(/[^\w.-]/g, '_') + ext);
+  const kind = mediaKind(att.content_type);
+  const ext = (att.filename && path.extname(att.filename)) || MEDIA_EXT[kind];
+  const safeName = String(att.filename || ('file-' + Date.now())).replace(/[^\w.-]/g, '_').replace(/\.[^.]*$/, '').slice(0, 80);
+  const target = path.join(uploadsDir, safeName + ext);
   try {
     await downloadTo(att.url, target, MAX_MEDIA_BYTES);
   } catch (err) {
@@ -282,12 +296,13 @@ async function handle(d) {
   const text=(d.content||'').trim();
   if (!text) {
     const att = attachmentOf(d);
-    if (!att) return reply(d,'目前只支持文字、图片和视频消息。');
+    if (!att) return reply(d,'目前只支持文字、图片、语音、视频和文件消息。');
     const size = Number(att.size || 0);
     if (size > MAX_MEDIA_BYTES) return reply(d, '文件超过 5G 上限。');
     if (!att.url) return reply(d, '无法获取文件地址。');
     const token = rememberMedia(att, d);
-    const label = att.content_type === 'video' ? '视频' : (att.content_type === 'image' ? '图片' : '文件');
+    const kind = mediaKind(att.content_type);
+    const label = MEDIA_LABEL[kind];
     return reply(d, `收到${label}（约 ${(size / 1048576).toFixed(1)} MB）。\n回复“处理 ${token}”下载并分析，回复“忽略”不保存。`);
   }
   if (text === '/restart') {

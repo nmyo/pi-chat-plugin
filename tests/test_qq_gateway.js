@@ -79,6 +79,20 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   const prompt = replies.find(r=>r.msg_id==='media3');
   assert.ok(prompt && /回复“处理 [0-9a-f]{8}”/.test(prompt.content), 'media asks for confirmation instead of downloading');
   assert.ok(!/"message":"已收到文件/.test(input), 'media is not downloaded before confirmation');
+  // QQ reports media as a MIME type (image/jpeg, video/mp4) and plain tags for the
+  // rest, so a bare equality check would label every photo and video as a file.
+  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'mime-img',content:'',attachments:[{url:'https://example.invalid/p.jpg',size:2048,content_type:'image/jpeg'}],author:{user_openid:'owner'}}});
+  await new Promise(r=>setTimeout(r,80));
+  const imgPrompt = replies.find(r=>r.msg_id==='mime-img');
+  assert.ok(imgPrompt && imgPrompt.content.includes('收到图片'), 'image/jpeg is labelled an image: ' + (imgPrompt && imgPrompt.content));
+  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'mime-vid',content:'',attachments:[{url:'https://example.invalid/v.mp4',size:2048,content_type:'video/mp4'}],author:{user_openid:'owner'}}});
+  await new Promise(r=>setTimeout(r,80));
+  const vidPrompt = replies.find(r=>r.msg_id==='mime-vid');
+  assert.ok(vidPrompt && vidPrompt.content.includes('收到视频'), 'video/mp4 is labelled a video: ' + (vidPrompt && vidPrompt.content));
+  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'tag-voice',content:'',attachments:[{url:'https://example.invalid/a.silk',size:2048,content_type:'voice'}],author:{user_openid:'owner'}}});
+  await new Promise(r=>setTimeout(r,80));
+  const voicePrompt = replies.find(r=>r.msg_id==='tag-voice');
+  assert.ok(voicePrompt && voicePrompt.content.includes('收到语音'), 'voice tag is labelled voice: ' + (voicePrompt && voicePrompt.content));
   send('remind','1分钟后提醒我喝水'); await tick();
   assert.ok(!replies.some(r=>r.msg_id==='remind' && r.content === '无此命令。'), 'reminder is routed by the bridge');
   send('sched','/schedule once 2m 测试'); await tick();

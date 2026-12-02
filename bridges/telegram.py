@@ -358,7 +358,7 @@ while True:
             if not text:
                 kind, value = media_ref(msg)
                 if not kind:
-                    send('目前只支持文字、图片和视频消息。')
+                    send('目前只支持文字、图片、语音、视频和文件消息。')
                     continue
                 size = file_size_of(kind, value)
                 if size > MAX_MEDIA_BYTES:
