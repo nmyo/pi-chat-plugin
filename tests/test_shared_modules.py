@@ -9,8 +9,14 @@ import unittest
 from pathlib import Path
 
 
+ROOT = Path(__file__).resolve().parent.parent
+BRIDGE_TELEGRAM = 'bridges/telegram.py'
+BRIDGE_QQ = 'bridges/qq.js'
+BRIDGE_NOTIFY = 'bridges/notify.py'
+
+
 def read(name):
-    return Path(name).read_text(encoding='utf-8')
+    return (ROOT / name).read_text(encoding='utf-8')
 
 
 class SharedSourcesTests(unittest.TestCase):
@@ -22,27 +28,27 @@ class SharedSourcesTests(unittest.TestCase):
                          '/aimodel', '/schedule', '/new', '/remember', '/memory', '/forget']:
             self.assertIn(required, names)
         # Neither bridge may hard-code its own list again.
-        self.assertIn("commands.json", read('telegram.py'))
-        self.assertIn("commands.json", read('qq.js'))
+        self.assertIn("commands.json", read(BRIDGE_TELEGRAM))
+        self.assertIn("commands.json", read(BRIDGE_QQ))
 
     def test_schedule_phrase_pattern_is_shared(self):
         catalog = json.loads(read('commands.json'))
         self.assertIn('schedule_pattern', catalog)
-        self.assertIn("CATALOG['schedule_pattern']", read('telegram.py'))
+        self.assertIn("CATALOG['schedule_pattern']", read(BRIDGE_TELEGRAM))
 
     def test_status_has_one_implementation(self):
-        source = read('telegram.py')
-        self.assertIn('from status import status_text as system_status', source)
+        source = read(BRIDGE_TELEGRAM)
+        self.assertIn('from shared.status import status_text as system_status', source)
         self.assertNotIn('def system_status(', source)
-        qq = read('qq.js')
+        qq = read(BRIDGE_QQ)
         self.assertIn("'status.py'", qq)
         self.assertNotIn('/proc/meminfo', qq)
 
     def test_telegram_send_path_is_shared(self):
-        notify = read('notify.py')
-        self.assertIn('from telegram_api import send_message', notify)
+        notify = read(BRIDGE_NOTIFY)
+        self.assertIn('from shared.telegram_api import send_message', notify)
         self.assertNotIn('api.telegram.org', notify)
-        bridge = read('telegram.py')
+        bridge = read(BRIDGE_TELEGRAM)
         self.assertIn('telegram_api.send_message(text, USER_ID)', bridge)
         self.assertNotIn('def api(method, data):', bridge)
 
@@ -57,7 +63,7 @@ class SharedSourcesTests(unittest.TestCase):
         self.assertIn('withSession: async (next)', source)
 
     def test_status_report_runs_and_has_expected_shape(self):
-        result = subprocess.run(['python3', 'status.py'], capture_output=True, text=True, check=True)
+        result = subprocess.run(['python3', str(ROOT / 'shared' / 'status.py')], capture_output=True, text=True, check=True)
         for line in ['系统负载', 'CPU 逻辑核心数', '内存已用', 'Swap 已用', '根目录硬盘已用']:
             self.assertIn(line, result.stdout)
 

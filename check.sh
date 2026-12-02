@@ -4,10 +4,13 @@ set -eu
 cd "$(dirname "$0")"
 PYTHON=${PYTHON:-python3}
 NODE=${NODE:-/opt/pi-telegram/node/node}
-"$PYTHON" -m py_compile ./*.py
-"$NODE" --check qq.js
+"$PYTHON" -m py_compile bridges/*.py shared/*.py prototypes/*.py
+"$NODE" --check bridges/qq.js
 "$NODE" --check pi-launch.js
-"$NODE" test_qq_gateway.js
-"$NODE" test_qq_startup.js
-"$PYTHON" -m unittest -v test_approval test_policy test_executor test_telegram_gateway test_telegram_logging test_pi_launch test_model_switch test_credential_guard test_shared_modules
+"$NODE" tests/test_qq_gateway.js
+"$NODE" tests/test_qq_startup.js
+"$PYTHON" -m unittest -v \
+  tests.test_approval tests.test_policy tests.test_executor \
+  tests.test_telegram_gateway tests.test_telegram_logging tests.test_pi_launch \
+  tests.test_model_switch tests.test_credential_guard tests.test_shared_modules
 printf '\nOffline checks passed. Pi RPC and real platform tests were not run.\n'

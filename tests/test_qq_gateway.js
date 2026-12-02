@@ -32,7 +32,7 @@ const context = {__dirname, require(name) { if(name==='fs') return fakeFs; if(na
   if (url.endsWith('/gateway')) return {ok:true,json:async()=>({url:'wss://fake'})};
   replies.push(JSON.parse(opts.body)); return {ok:true,json:async()=>({})};
 }};
-vm.runInNewContext(fs.readFileSync(__dirname+'/qq.js','utf8'),context,{filename:'qq.js'});
+vm.runInNewContext(fs.readFileSync(__dirname+'/../bridges/qq.js','utf8'),context,{filename:'qq.js'});
 const tick = () => new Promise(r=>setTimeout(r,20));
 (async()=>{
   await tick();

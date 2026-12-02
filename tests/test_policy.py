@@ -1,5 +1,12 @@
+import sys
+
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
 import unittest
-from policy import classify
+from prototypes.policy import classify
 
 class PolicyTests(unittest.TestCase):
     def test_only_exact_structured_queries_auto(self):

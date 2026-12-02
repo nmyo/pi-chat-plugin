@@ -1,21 +1,17 @@
 {
-  "name": "pi-telegram-bridge-local",
+  "name": "pi-chat-bridge",
   "version": "1.0.0",
   "private": true,
-  "description": "Pi session extension and independently deployed Telegram/QQ bridges",
+  "description": "Pi 通信桥接：Telegram 与 QQ 共用的会话扩展、审批入口和消息桥接",
   "files": [
     "extensions",
-    "telegram.py",
-    "qq.js",
-    "approval.py",
+    "bridges",
+    "shared",
     "pi-launch.js",
+    "commands.json",
     "pi-defaults.json",
     "README.md",
-    "docs/deployment.md",
-    "!README.md.bak",
-    "commands.json",
-    "status.py",
-    "telegram_api.py"
+    "docs/deployment.md"
   ],
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*"

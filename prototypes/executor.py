@@ -10,9 +10,15 @@ import os
 import socketserver
 import struct
 import subprocess
+import sys
 import threading
-from approval import Approvals
-from policy import classify
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from shared.approval import Approvals
+from prototypes.policy import classify
 
 SOCKET = '/run/pi-approval/executor.sock'
 MAX_LINE = 16384

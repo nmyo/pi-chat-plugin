@@ -6,6 +6,8 @@ const {promisify} = require('util');
 const execFileAsync = promisify(execFile);
 const readline = require('readline');
 const path = require('path');
+// The bridge lives in bridges/; shared modules and data files sit at the repo root.
+const ROOT = path.join(__dirname, '..');
 const settings = JSON.parse(fs.readFileSync('/etc/pi-telegram/platforms.json', 'utf8'));
 const config = settings.qq;
 const appId = fs.readFileSync(config.appid_file,'utf8').trim();
@@ -21,7 +23,7 @@ const APPROVAL_TITLE = '操作审批（具有进程当前权限）';
 const APPROVE_WORDS = ['同意', '批准', 'y', 'yes'];
 const DENY_WORDS = ['拒绝', '否', 'n', 'no'];
 // The catalog is shared with the Telegram bridge so both list the same commands.
-const COMMANDS = JSON.parse(fs.readFileSync(path.join(__dirname, 'commands.json'), 'utf8')).commands;
+const COMMANDS = JSON.parse(fs.readFileSync(path.join(ROOT, 'commands.json'), 'utf8')).commands;
 const KNOWN_COMMANDS = COMMANDS.map(c => c.name);
 const HELP_TEXT = COMMANDS.filter(c => c.help).map(c => `${c.name} ${c.help}`).join('\n');
 // Answered by the bridge, so the wording stays identical on both platforms.
@@ -84,14 +86,14 @@ async function notifyActive(text) {
 class Pi {
   constructor() { this.proc = null; this.pending = null; }
   start() {
-    const args=[path.join(__dirname,'pi-launch.js'),'qq'];
+    const args=[path.join(ROOT,'pi-launch.js'),'qq'];
     // Pi reads its own provider credentials from the shared agent directory;
     // the bridge never reads, copies or echoes them.
     // Only the bridge's own overrides are forwarded: an inherited PI_SESSION_FILE or
     // PI_MODEL must not steer the child's session or model.
     const env={HOME:'/root',PATH:'/opt/pi-telegram/node:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',LANG:'C.UTF-8',PI_APPROVAL_HOST_READY:'1'};
     for (const key of BRIDGE_ENV) if (process.env[key] !== undefined) env[key]=process.env[key];
-    this.proc=spawn('/opt/pi-telegram/node/node',args,{cwd:__dirname,env,stdio:['pipe','pipe','ignore']});
+    this.proc=spawn('/opt/pi-telegram/node/node',args,{cwd:ROOT,env,stdio:['pipe','pipe','ignore']});
     const proc=this.proc;
     readline.createInterface({input:proc.stdout,crlfDelay:Infinity}).on('line',line=>{
       let e; try { e=JSON.parse(line); } catch { return; }
@@ -154,7 +156,7 @@ class Pi {
 const pi = new Pi();
 // One status implementation for both bridges, so the numbers and wording match.
 async function systemStatus() {
-  const {stdout} = await execFileAsync('/usr/bin/python3', [path.join(__dirname, 'status.py')]);
+  const {stdout} = await execFileAsync('/usr/bin/python3', [path.join(ROOT, 'shared', 'status.py')]);
   return stdout.trim();
 }
 // Attachments are stored locally and referenced by path; Pi receives a text
@@ -345,7 +347,9 @@ async function connect() {
         reply(d,'无此命令。').catch(()=>console.error('Command reply failed'));
       } else if (text.split(/\s+/)[0] === '/help') {
         reply(d, HELP_TEXT).catch(()=>console.error('Command reply failed'));
-      } else if (['/start', '/status', '/restart', '/sessions', '/aimodel', '/schedule', '/new', '/remember', '/memory', '/forget'].includes(text.split(/\s+/)[0])) {
+      } else if (KNOWN_COMMANDS.includes(text.split(/\s+/)[0])) {
+        // Command words are handled by Pi (or by handle() above), never treated as a
+        // task, so they are also not blocked by a running task.
         handle(d).catch(e=>console.error('Message processing failed'));
       } else if (taskBusy) {
         reply(d,BUSY_TEXT).catch(e=>console.error('Busy reply failed'));

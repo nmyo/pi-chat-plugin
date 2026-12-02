@@ -1,5 +1,10 @@
 #!/usr/bin/python3
-"""Supervisor for platform adapters. Each adapter owns its own Pi session."""
+"""Unused prototype: run the two adapters from one process.
+
+Deployment runs each adapter under its own systemd unit; this supervisor is kept
+only as a reference for a single-process alternative and is not started by any
+unit. Each adapter still owns its own Pi session.
+"""
 import logging
 import os
 import signal
@@ -7,10 +12,10 @@ import subprocess
 import time
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s')
-ROOT = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 ADAPTERS = {
-    'telegram': ['/usr/bin/python3', '-u', os.path.join(ROOT, 'telegram.py')],
-    'qq': ['/opt/pi-telegram/node/node', os.path.join(ROOT, 'qq.js')],
+    'telegram': ['/usr/bin/python3', '-u', os.path.join(ROOT, 'bridges', 'telegram.py')],
+    'qq': ['/opt/pi-telegram/node/node', os.path.join(ROOT, 'bridges', 'qq.js')],
 }
 children = {}
 stopping = False

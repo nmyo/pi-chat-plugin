@@ -5,8 +5,14 @@ The bridge itself talks to Telegram; this entry only reuses the shared API modul
 so a scheduled job needs no second implementation.
 """
 import sys
+from pathlib import Path
 
-from telegram_api import send_message
+# The scheduled sender is a separate process, so it needs the repo root on its path
+# to reach the shared module it reuses.
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from shared.telegram_api import send_message
 
 
 def main(argv):

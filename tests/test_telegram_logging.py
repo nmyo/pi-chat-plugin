@@ -7,6 +7,10 @@ import runpy
 import threading
 import unittest
 from unittest.mock import patch
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+TELEGRAM = ROOT / 'bridges' / 'telegram.py'
 
 class StopGateway(BaseException):
     pass
@@ -18,15 +22,17 @@ class TelegramLogRedactionTests(unittest.TestCase):
         class Handler(logging.Handler):
             def emit(self, record): logs.append(record.getMessage())
         class Response:
+            def __init__(self, body): self.body = body
             def __enter__(self): return self
             def __exit__(self, *args): pass
-            def read(self): return json.dumps({'ok':True,'result':True}).encode()
+            def read(self): return json.dumps(self.body).encode()
         def urlopen(req, timeout):
             body = json.loads(req.data)
             if body.get('limit') == 1:
                 item = updates.get(timeout=5)
-            if item is None: raise StopGateway()
-            return Response()
+                if item is None: raise StopGateway()
+                return Response({'ok': True, 'result': [item]})
+            return Response({'ok': True, 'result': True})
         real_open = builtins.open
         def open_file(path, *args, **kwargs):
             if path == '/etc/pi-telegram/platforms.json':
@@ -35,7 +41,7 @@ class TelegramLogRedactionTests(unittest.TestCase):
             return real_open(path, *args, **kwargs)
         def update(i, text): return {'update_id':i,'message':{'chat':{'type':'private','id':42},'from':{'id':42},'text':text}}
         def gateway():
-            try: runpy.run_path('telegram.py', run_name='__test_gateway__')
+            try: runpy.run_path(str(TELEGRAM), run_name='__test_gateway__')
             except StopGateway: pass
         def no_sleep(_seconds):
             updates.put(None)

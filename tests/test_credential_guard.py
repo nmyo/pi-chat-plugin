@@ -2,7 +2,8 @@ import re
 import unittest
 from pathlib import Path
 
-GATE = Path(__file__).with_name('extensions') / 'approval-gate.ts'
+ROOT = Path(__file__).resolve().parent.parent
+GATE = ROOT / 'extensions' / 'approval-gate.ts'
 
 
 class CredentialGuardTests(unittest.TestCase):

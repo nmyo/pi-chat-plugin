@@ -41,8 +41,8 @@ async function probeProvider(ctx: { modelRegistry: { getProviderAuth(id: string)
 const SCHEDULE_DIR = "/var/lib/pi-telegram/schedule";
 // Each platform uses its own bridge entry point; no side implementation exists.
 const PLATFORM_SENDER: Record<string, {file: string; args: string}> = {
-  telegram: {file: "/opt/pi-telegram/plugin/notify.py", args: "/usr/bin/python3"},
-  qq: {file: "/opt/pi-telegram/plugin/qq.js", args: "/opt/pi-telegram/node/node"},
+  telegram: {file: "/opt/pi-telegram/plugin/bridges/notify.py", args: "/usr/bin/python3"},
+  qq: {file: "/opt/pi-telegram/plugin/bridges/qq.js", args: "/opt/pi-telegram/node/node"},
 };
 
 function schedulePlatform(): string {

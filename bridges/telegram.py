@@ -8,12 +8,18 @@ import secrets
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
-import telegram_api
-from approval import Approvals
-from status import status_text as system_status
+
+# The bridge lives in bridges/; shared modules and data files sit at the repo root.
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from shared import telegram_api
+from shared.approval import Approvals
+from shared.status import status_text as system_status
 
 with open('/etc/pi-telegram/platforms.json', encoding='utf-8') as f:
     CONFIG = json.load(f)['telegram']
@@ -37,7 +43,7 @@ BUSY_TEXT = '已有任务正在运行或等待审批，请处理后重试。'
 APPROVAL_LABEL = '操作审批（5分钟内有效）'
 # The command catalog lives in commands.json so both bridges and the Telegram menu
 # list the same commands with the same wording.
-with open(Path(__file__).with_name('commands.json'), encoding='utf-8') as f:
+with open(ROOT / 'commands.json', encoding='utf-8') as f:
     CATALOG = json.load(f)
 KNOWN_COMMANDS = {c['name'] for c in CATALOG['commands']}
 HELP_TEXT = "\n".join(f"{c['name']} {c['help']}" for c in CATALOG['commands'] if c.get('help'))
@@ -77,9 +83,8 @@ class Pi:
         # steer the child's session or model.
         env = {key: os.environ[key] for key in BRIDGE_ENV if key in os.environ}
         env.update(HOME='/root', PATH='/opt/pi-telegram/node:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', LANG='C.UTF-8', PI_APPROVAL_HOST_READY='1')
-        root = Path(__file__).resolve().parent
-        args = ['/opt/pi-telegram/node/node', str(root / 'pi-launch.js'), 'telegram']
-        self.process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=str(root), env=env, text=True, encoding='utf-8', bufsize=1)
+        args = ['/opt/pi-telegram/node/node', str(ROOT / 'pi-launch.js'), 'telegram']
+        self.process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=str(ROOT), env=env, text=True, encoding='utf-8', bufsize=1)
     def ask(self, message, images=None):
         if self.process is None or self.process.poll() is not None:
             self.start()

@@ -9,33 +9,35 @@ import unittest
 from unittest.mock import patch
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parent.parent
+TELEGRAM = ROOT / 'bridges' / 'telegram.py'
+CATALOG_FILE = ROOT / 'commands.json'
+
 class StopGateway(BaseException):
     pass
 
 class TelegramGatewayTests(unittest.TestCase):
     def test_typing_indicator_is_wired_and_uses_send_chat_action(self):
-        source = Path('telegram.py').read_text(encoding='utf-8')
+        source = TELEGRAM.read_text(encoding='utf-8')
         self.assertIn("sendChatAction", source)
         self.assertIn("'action': 'typing'", source)
         self.assertIn('send(ask_with_typing(text, images))', source)
 
     def test_unknown_command_is_answered_locally(self):
-        source = Path('telegram.py').read_text(encoding='utf-8')
+        source = TELEGRAM.read_text(encoding='utf-8')
         self.assertIn("send('无此命令。')", source)
         index = source.index("send('无此命令。')")
         self.assertLess(source.index('KNOWN_COMMANDS = '), index)
         self.assertIn("text.split()[0] not in KNOWN_COMMANDS", source)
 
     def test_paths_are_not_commands(self):
-        import runpy
-        module = runpy.run_path('telegram.py', run_name='__paths__') if False else None
-        source = Path('telegram.py').read_text(encoding='utf-8')
+        source = TELEGRAM.read_text(encoding='utf-8')
         self.assertIn('def is_command(text):', source)
         self.assertIn("re.fullmatch(r'/[A-Za-z][A-Za-z0-9_-]*', first)", source)
         self.assertIn('is_command(text) and text.split()[0] not in KNOWN_COMMANDS', source)
 
     def test_media_limits_and_kinds(self):
-        source = Path('telegram.py').read_text(encoding='utf-8')
+        source = TELEGRAM.read_text(encoding='utf-8')
         self.assertIn('MAX_MEDIA_BYTES = 5 * 1024 ** 3', source)
         self.assertIn('MIN_FREE_BYTES = 2 * 1024 ** 3', source)
         for kind in ["'video'", "'photo'", "'document'", "'audio'", "'voice'"]:
@@ -44,7 +46,7 @@ class TelegramGatewayTests(unittest.TestCase):
         self.assertIn('磁盘剩余空间不足，已拒绝接收。', source)
 
     def test_media_requires_confirmation_before_download(self):
-        source = Path('telegram.py').read_text(encoding='utf-8')
+        source = TELEGRAM.read_text(encoding='utf-8')
         self.assertIn('def remember_media', source)
         self.assertIn('回复“处理 ', source)
         self.assertIn("elif text == '忽略':", source)
@@ -54,29 +56,29 @@ class TelegramGatewayTests(unittest.TestCase):
         self.assertNotIn('receive_media(', branch)
 
     def test_approval_title_matches_prefix_only(self):
-        source = Path('telegram.py').read_text(encoding='utf-8')
+        source = TELEGRAM.read_text(encoding='utf-8')
         self.assertIn("startswith(APPROVAL_TITLE)", source)
         self.assertNotIn("event.get('title') == '操作审批", source)
 
     def test_reminder_phrase_maps_to_schedule(self):
-        source = Path('telegram.py').read_text(encoding='utf-8')
+        source = TELEGRAM.read_text(encoding='utf-8')
         self.assertIn('def schedule_from_text', source)
         self.assertIn('SCHEDULE_HINT', source)
         self.assertIn("return '/schedule once ' + delay", source)
 
     def test_schedule_is_a_known_command(self):
         # The catalog is the single source for both bridges.
-        catalog = json.loads(Path('commands.json').read_text(encoding='utf-8'))
+        catalog = json.loads(CATALOG_FILE.read_text(encoding='utf-8'))
         names = [c['name'] for c in catalog['commands']]
         self.assertIn('/schedule', names)
         self.assertIn('创建定时消息', ''.join(c.get('help', '') for c in catalog['commands']))
 
     def test_help_lists_bridge_commands(self):
-        source = Path('telegram.py').read_text(encoding='utf-8')
+        source = TELEGRAM.read_text(encoding='utf-8')
         self.assertIn('HELP_TEXT', source)
         self.assertIn('send(HELP_TEXT)', source)
         self.assertIn('commands.json', source)
-        catalog = json.loads(Path('commands.json').read_text(encoding='utf-8'))
+        catalog = json.loads(CATALOG_FILE.read_text(encoding='utf-8'))
         names = [c['name'] for c in catalog['commands']]
         for command in ['/start', '/aimodel', '/sessions', '/status', '/restart', '/new', '/remember', '/memory', '/forget']:
             self.assertIn(command, names)
@@ -149,7 +151,7 @@ class TelegramGatewayTests(unittest.TestCase):
             return real_open(path,*args,**kwargs)
         def update(i, text): return {'update_id':i,'message':{'chat':{'type':'private','id':42},'from':{'id':42},'text':text}}
         def gateway():
-            try: runpy.run_path('telegram.py',run_name='__test_gateway__')
+            try: runpy.run_path(str(TELEGRAM),run_name='__test_gateway__')
             except StopGateway: pass
         with patch('builtins.open',side_effect=open_file), patch('urllib.request.urlopen',side_effect=urlopen), patch('subprocess.Popen',FakeProcess):
             thread = threading.Thread(target=gateway,daemon=True); thread.start()

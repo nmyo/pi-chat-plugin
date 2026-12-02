@@ -42,7 +42,7 @@ fetch:async (url, opts={}) => {
   if (url.endsWith('/gateway')) return {ok:true,json:async()=>({url:'wss://fake'})};
   return {ok:true,json:async()=>({})};
 }};
-vm.runInNewContext(fs.readFileSync(__dirname+'/qq.js','utf8'), context, {filename:'qq.js'});
+vm.runInNewContext(fs.readFileSync(__dirname+'/../bridges/qq.js','utf8'), context, {filename:'qq.js'});
 const wait = ms => new Promise(r => setTimeout(r, ms));
 (async () => {
   await wait(2500);

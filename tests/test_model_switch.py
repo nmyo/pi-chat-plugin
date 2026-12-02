@@ -1,3 +1,10 @@
+import sys
+
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
 import json
 import os
 import subprocess
@@ -8,7 +15,7 @@ import unittest
 
 class ModelSwitchRequestTests(unittest.TestCase):
     def test_launch_passes_only_the_request_path_and_shared_model(self):
-        with open("pi-defaults.json", encoding="utf-8") as f:
+        with open(ROOT / "pi-defaults.json", encoding="utf-8") as f:
             defaults = json.load(f)
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "switch.json")
@@ -16,7 +23,7 @@ class ModelSwitchRequestTests(unittest.TestCase):
                 json.dump({"token": "t" * 32, "provider": "deepseek", "model": "deepseek-flash", "label": "deepseek/deepseek-flash", "expires": time.time() * 1000 + 60_000}, f)
             env = dict(os.environ, PI_MODEL_SWITCH_REQUEST=path)
             for platform in ("telegram", "qq"):
-                out = subprocess.run(["/opt/pi-telegram/node/node", "pi-launch.js", "--describe", platform], env=env, capture_output=True, text=True, check=True).stdout
+                out = subprocess.run(["/opt/pi-telegram/node/node", str(ROOT / "pi-launch.js"), "--describe", platform], env=env, capture_output=True, text=True, check=True).stdout
                 spec = json.loads(out)
                 self.assertEqual(spec["model_switch"]["request"], path)
                 # The request path is forwarded; the active provider stays the shared default.
@@ -30,14 +37,14 @@ class ModelSwitchRequestTests(unittest.TestCase):
         # The bridge reports a configured endpoint; an unreachable host must stop
         # the switch instead of claiming the model is active.
         env = dict(os.environ, PI_MODEL_ENDPOINTS='{"api":"https://127.0.0.1:1/v1"}')
-        out = subprocess.run(["/opt/pi-telegram/node/node", "pi-launch.js", "--describe", "telegram"], env=env, capture_output=True, text=True, check=True).stdout
+        out = subprocess.run(["/opt/pi-telegram/node/node", str(ROOT / "pi-launch.js"), "--describe", "telegram"], env=env, capture_output=True, text=True, check=True).stdout
         self.assertEqual(json.loads(out)["model_switch"]["endpoints"].get("api"), "https://127.0.0.1:1/v1")
-        source = open("extensions/session-manager.ts", encoding="utf-8").read()
+        source = (ROOT / "extensions" / "session-manager.ts").read_text(encoding="utf-8")
         self.assertIn("probeProvider(ctx, selected.provider)", source)
         self.assertIn("当前不可用：无法连接服务，未切换", source)
 
     def test_unusable_model_is_replaced_on_session_start(self):
-        source = open("extensions/session-manager.ts", encoding="utf-8").read()
+        source = (ROOT / "extensions" / "session-manager.ts").read_text(encoding="utf-8")
         self.assertIn("已切回", source)
         self.assertIn("PI_DEFAULT_PROVIDER", source)
         self.assertIn("PI_DEFAULT_MODEL", source)
@@ -45,7 +52,7 @@ class ModelSwitchRequestTests(unittest.TestCase):
 
 
     def test_schedule_command_uses_the_calling_platform(self):
-        source = open("extensions/session-manager.ts", encoding="utf-8").read()
+        source = (ROOT / "extensions" / "session-manager.ts").read_text(encoding="utf-8")
         self.assertIn('pi.registerCommand("schedule"', source)
         self.assertIn('process.env.PI_PLATFORM === "qq" ? "qq" : "telegram"', source)
         self.assertIn("OnActiveSec=", source)
