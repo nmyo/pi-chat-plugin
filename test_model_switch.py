@@ -8,6 +8,8 @@ import unittest
 
 class ModelSwitchRequestTests(unittest.TestCase):
     def test_launch_passes_only_the_request_path_and_shared_model(self):
+        with open("pi-defaults.json", encoding="utf-8") as f:
+            defaults = json.load(f)
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "switch.json")
             with open(path, "w", encoding="utf-8") as f:
@@ -17,8 +19,9 @@ class ModelSwitchRequestTests(unittest.TestCase):
                 out = subprocess.run(["/opt/pi-telegram/node/node", "pi-launch.js", "--describe", platform], env=env, capture_output=True, text=True, check=True).stdout
                 spec = json.loads(out)
                 self.assertEqual(spec["model_switch"]["request"], path)
-                self.assertEqual(spec["model_switch"]["provider"], "deepseek")
-                self.assertEqual(spec["model_switch"]["model"], "deepseek-flash")
+                # The request path is forwarded; the active provider stays the shared default.
+                self.assertEqual(spec["model_switch"]["provider"], defaults["provider"])
+                self.assertEqual(spec["model_switch"]["model"], defaults["model"])
                 self.assertNotIn("apiKey", json.dumps(spec))
                 self.assertNotIn("secret", json.dumps(spec).lower())
 

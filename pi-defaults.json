@@ -3,11 +3,11 @@
   "cli": "/opt/pi-telegram/runtime/node_modules/@earendil-works/pi-coding-agent/dist/cli.js",
   "work_dir": "/home/pi",
   "agent_dir": "/root/.pi/agent",
-  "provider": "deepseek",
-  "model": "deepseek-flash",
+  "provider": "ccproxy",
+  "model": "deepseek/deepseek-v4.1-flash",
   "models": {
-    "api": {
-      "baseUrl": "https://pi.example.inv/v1"
+    "ccproxy": {
+      "baseUrl": "http://127.0.0.1:3050/v1"
     }
   }
 }
