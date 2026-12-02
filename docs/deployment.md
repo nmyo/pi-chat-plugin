@@ -1,31 +1,276 @@
 # 安装与部署
 
-## Pi package
+面向首次部署。日常用法见 [usage.md](usage.md)。
 
-Pi 1.7.0 的 package 清单（`pi-chat-bridge`）只自动加载会话管理扩展；审批扩展由受信任的桥接宿主显式加载，普通 Pi 会话不会因此启用该审批门。此扩展要求持久化会话；会话清理确认暂时禁用。
+## 前置条件
 
-从审阅过的本地目录安装：
+- Linux，使用 systemd 管理进程
+- Python 3.9+
+- Node.js 20+
+- 一个可用的 Pi 安装（`@earendil-works/pi-coding-agent`），且已配置好模型和凭据
+- 两个平台分别需要：Telegram bot token，或 QQ 官方机器人的 AppID/Secret
 
-```sh
-pi install /absolute/path/to/pi-chat-bridge
+Pi 的模型凭据由 Pi 自己管理，桥接不读取也不保存，只传递路径。
+
+## 1. 安装包
+
+```bash
+npm install -g pi-chat-bridge
 ```
 
-或使用可访问的 Git 源：`pi install git:<仓库地址>`。`pi list` 可查看配置。安装 Pi package 不会安装平台桥接进程、创建 systemd 单元或配置凭据。该包目前为 private，未发布 npm。
+或者从源码：
 
-## 单独部署桥接
-
-当前部署依赖 Linux、systemd、Python 3、带 WebSocket 和 fetch 的 Node.js、已配置模型的 Pi RPC 运行时和工作目录；目前路径固定为 `/opt/pi-telegram/plugin`（入口在 `bridges/`）、`/opt/pi-telegram/node/node`、`/opt/pi-telegram/runtime`、`/home/pi` 和 `/var/lib/pi-telegram/agent`。跨机器部署前需要准备这些路径及模型配置，不能仅靠 Pi package 安装完成。
-
-在 `/etc/pi-telegram/platforms.json` 单独配置两个平台及各自会话目录，令其引用仓库外的受限凭据和授权身份文件。准备独立 systemd 单元，分别运行 `bridges/telegram.py` 和 `bridges/qq.js`；配置文件、密钥、身份和会话不得打包或提交。桥接进程显式加载审批扩展，并通过平台验证用户身份。root 运行的应用层审批不构成系统隔离。
-
-部署前运行 `./check.sh`、模型 RPC 冒烟测试，并分别完成真实平台审批与故障验证。当前尚未完成全部故障验证，不应将此包标记为经过完整生产验收。服务启用及重启应分别验证，避免误中断正在运行的任务。
-
-## 开发与发布
-
-`master` 是本地稳定基准。使用独立工作树和功能分支开发，避免修改正在运行的部署目录：
-
-```sh
-git worktree add -b feature/example /path/to/separate-worktree master
+```bash
+git clone <仓库地址> pi-chat-bridge
+cd pi-chat-bridge
+npm install
 ```
 
-在工作树测试、审查并提交；合并回 `master` 前确认部署目录无未提交修改，避免覆盖用户工作。合并不会自动重启桥接进程；按平台分别安排部署与重启，部署后验证。若需要真正隔离源码合并与线上目录更新，应使用独立发布目录；当前部署直接指向此工作树，故不能在运行中直接合并或切换。
+下文假设包安装在 `$BRIDGE`（全局安装时通常是 npm 的 `lib/node_modules/pi-chat-bridge`，源码安装时就是 clone 目录）。
+
+## 2. Pi 启动参数
+
+包内不带 `pi-defaults.json`——每台机器的 Node、Pi CLI 和 agent 目录都不同。从示例复制：
+
+```bash
+cp "$BRIDGE/pi-defaults.example.json" "$BRIDGE/pi-defaults.json"
+```
+
+编辑 `pi-defaults.json`：
+
+```json
+{
+  "node": "/usr/bin/node",
+  "cli": "/usr/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js",
+  "work_dir": "/home/you",
+  "agent_dir": "/root/.pi/agent",
+  "provider": "anthropic",
+  "model": "claude-sonnet-4-5",
+  "models": {}
+}
+```
+
+| 键 | 说明 |
+| --- | --- |
+| `node` | 运行 Pi 的 Node 可执行文件，建议绝对路径 |
+| `cli` | Pi 的 `dist/cli.js` 绝对路径 |
+| `work_dir` | Pi 进程工作目录，模型读写文件以此为根 |
+| `agent_dir` | Pi 的 agent 目录，含 `auth.json` 等凭据 |
+| `provider` / `model` | 默认模型，之后可用 `/aimodel` 切换 |
+| `models` | 各 provider 的 `baseUrl` 覆盖，留空表示用 Pi 自带配置 |
+
+确认路径存在：
+
+```bash
+test -x "$(node -p "require('$BRIDGE/pi-defaults.json').node")" && echo node ok
+test -f "$(node -p "require('$BRIDGE/pi-defaults.json').cli")" && echo cli ok
+test -d "$(node -p "require('$BRIDGE/pi-defaults.json').agent_dir")" && echo agent ok
+```
+
+## 3. 平台凭据
+
+凭据单独存放，`platforms.json` 只记录路径。这样配置文件可以打日志、可以分享，密钥不会跟着走。
+
+```bash
+sudo install -d -m 700 /etc/pi-chat-bridge
+sudo install -m 600 /dev/null /etc/pi-chat-bridge/telegram-token
+sudo install -m 600 /dev/null /etc/pi-chat-bridge/qq-appid
+sudo install -m 600 /dev/null /etc/pi-chat-bridge/qq-secret
+sudo install -m 600 /dev/null /etc/pi-chat-bridge/qq-owner
+```
+
+写入各自的真实值：
+
+```bash
+sudo sh -c 'printf %s "你的bot token" > /etc/pi-chat-bridge/telegram-token'
+sudo sh -c 'printf %s "你的AppID" > /etc/pi-chat-bridge/qq-appid'
+sudo sh -c 'printf %s "你的AppSecret" > /etc/pi-chat-bridge/qq-secret'
+sudo sh -c 'printf %s "你的openid" > /etc/pi-chat-bridge/qq-owner'
+```
+
+`platforms.json`：
+
+```bash
+sudo install -m 600 /dev/null /etc/pi-chat-bridge/platforms.json
+```
+
+```json
+{
+  "telegram": {
+    "user_id": 123456789,
+    "token_file": "/etc/pi-chat-bridge/telegram-token",
+    "session_dir": "/var/lib/pi-chat-bridge/sessions"
+  },
+  "qq": {
+    "appid_file": "/etc/pi-chat-bridge/qq-appid",
+    "secret_file": "/etc/pi-chat-bridge/qq-secret",
+    "user_openid_file": "/etc/pi-chat-bridge/qq-owner",
+    "session_dir": "/var/lib/pi-chat-bridge/qq-sessions"
+  },
+  "common": {}
+}
+```
+
+- `user_id` / `user_openid_file` 是**授权身份**：只有这个账号的私聊会被处理，其他消息一律忽略。这是唯一的身份验证，务必填对。
+- `session_dir` 两个平台必须不同，否则会共用一个会话历史。
+- `common` 可覆盖 `pi-defaults.json` 的同名键，用于按部署调整而不改文件。
+
+创建状态目录：
+
+```bash
+sudo install -d -m 700 /var/lib/pi-chat-bridge
+sudo install -d -m 700 /var/lib/pi-chat-bridge/sessions
+sudo install -d -m 700 /var/lib/pi-chat-bridge/qq-sessions
+```
+
+## 4. 首次运行
+
+先前台跑一次，确认能看到日志再交给 systemd：
+
+```bash
+sudo pi-chat-bridge telegram
+```
+
+正常输出类似：
+
+```
+机器人服务已启动。
+```
+
+发一条 `/status` 给机器人。能收到系统负载说明配置正确。
+
+然后 Ctrl-C，用同样方式验证 QQ：
+
+```bash
+sudo pi-chat-bridge qq
+```
+
+看到 `QQ gateway ready` 即连接成功。
+
+## 5. systemd
+
+两个平台各一个单元，互不依赖——一个挂了另一个照常工作。
+
+`/etc/systemd/system/pi-telegram.service`：
+
+```ini
+[Unit]
+Description=Pi Telegram bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/you
+ExecStart=/usr/local/bin/pi-chat-bridge telegram
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+```
+
+`/etc/systemd/system/pi-qq.service`：
+
+```ini
+[Unit]
+Description=Pi QQ bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/you
+ExecStart=/usr/local/bin/pi-chat-bridge qq
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+```
+
+`ExecStart` 用 `command -v pi-chat-bridge` 的实际路径替换。源码安装时改成 `ExecStart=/usr/bin/node /path/to/pi-chat-bridge/bridges/cli.js telegram`。
+
+启用：
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now pi-telegram pi-qq
+```
+
+**先手动跑通再 enable**，否则开机自启会把配置错误变成反复重启。
+
+## 6. 验证
+
+```bash
+systemctl is-active pi-telegram pi-qq
+journalctl -u pi-telegram -n 20 --no-pager
+```
+
+两个服务都要用真实平台各发一条消息确认，看到回复才算通过。
+
+离线检查（不联网、不动服务）：
+
+```bash
+cd "$BRIDGE" && ./check.sh
+```
+
+## 6.1 定时消息的前提
+
+`/schedule` 由 systemd timer 承载，需要桥接进程有写 `/etc/systemd/system` 和调用 `systemctl` 的权限。以 root 运行时不需额外配置；非 root 需授予相应权限，否则 `/schedule` 会报「当前平台缺少发送入口」。
+
+## 7. 升级
+
+```bash
+npm install -g pi-chat-bridge@latest
+sudo systemctl restart pi-telegram pi-qq
+```
+
+`pi-defaults.json`、`platforms.json` 和状态目录都在包外，升级不会覆盖。
+
+如果之前用的是旧布局（`/etc/pi-telegram`、`/var/lib/pi-telegram`），`lib/config.js` 检测到就继续用旧目录，无需迁移；想换到新路径时显式设置环境变量即可。
+
+## 8. 反向代理与网络
+
+桥接需要**主动出站**访问：
+
+- Telegram：`api.telegram.org:443`
+- QQ：`api.bot.qq.com:443` 和网关 WebSocket
+- 模型服务：由 `pi-defaults.json` 决定
+
+不需要入站端口，不需要公网 IP。需要代理时设置 `HTTPS_PROXY`，两个桥接都会遵循。
+
+## 9. 故障排查
+
+**启动即退出**
+
+```bash
+sudo pi-chat-bridge telegram    # 前台跑，直接看报错
+```
+
+常见原因：`pi-defaults.json` 缺失或路径错、凭据文件权限不足、`platforms.json` 里 `user_id` 类型写成字符串。
+
+**连续 `HTTPError; retrying`**
+
+同一个 bot 有两个进程在轮询（Telegram 返回 409）：
+
+```bash
+pgrep -af "bridges/telegram.py"
+```
+
+只应有一个。多出来的先停掉 systemd 单元再清理残留进程。
+
+**收不到回复但服务是 active**
+
+确认发消息的账号就是 `user_id` / `user_openid_file` 里配置的身份。其他账号的消息会被静默忽略，这是设计行为。
+
+**日志里看不到 token**
+
+桥接刻意不记录凭据，出错时只记录异常类型。诊断时不要把凭据直接贴进日志或终端历史。
+
+## 安全边界
+
+- 桥接通常以 root 运行，因为 Pi 的 `agent_dir` 在 `/root` 下。
+- `approval-gate.ts` 是**应用层**控制，防止误操作，不是系统级隔离。批准的命令及其子进程不受限制。
+- 模型无法读取 `agent_dir` 下的 `auth.json`、`models.json`、`models-store.json`，这类请求直接拒绝。
+- 身份验证只有平台侧的用户 ID 匹配。bot token 泄露等于控制权泄露，务必 0600 保存。

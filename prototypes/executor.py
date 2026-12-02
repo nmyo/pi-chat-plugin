@@ -49,7 +49,7 @@ def dispatch(req):
             raise ValueError('operation policy changed')
         log.info('approved platform=%s', platform)
         try:
-            result = subprocess.run(['/bin/bash', '-c', operation['command']], cwd='/home/pi',
+            result = subprocess.run(['/bin/bash', '-c', operation['command']], cwd=os.environ.get('PI_WORK_DIR', '/home/you'),
                                     env={'HOME':'/root','PATH':'/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin','LANG':'C.UTF-8'},
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120, start_new_session=True)
             output = result.stdout[:65536].decode('utf-8', errors='replace')

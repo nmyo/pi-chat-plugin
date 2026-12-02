@@ -1,18 +1,21 @@
 from pathlib import Path
-
-ROOT = Path(__file__).resolve().parent.parent
-
 import json
 import os
+import shutil
 import subprocess
 import unittest
+
+ROOT = Path(__file__).resolve().parent.parent
+# Resolve the interpreter instead of pinning one host's path.
+NODE = os.environ.get('NODE') or shutil.which('node') or 'node'
+
 
 class LaunchContractTests(unittest.TestCase):
     def test_launch_uses_common_pi_settings_and_platform_session(self):
         # A leftover model-state file from a real session must not leak into this test.
         env = dict(os.environ, PI_MODEL_STATE_FILE='/nonexistent/model-state.json', PI_BRIDGE_CONFIG=json.dumps({'common':{'node':'/test/node','cli':'/test/cli','work_dir':'/test/work','agent_dir':'/test/agent','provider':'test-provider','model':'test-model'},'telegram':{'session_dir':'/test/tg'},'qq':{'session_dir':'/test/qq'}}))
         for platform, session in [('telegram','/test/tg'),('qq','/test/qq')]:
-            result = subprocess.run(['/opt/pi-telegram/node/node',str(ROOT / 'pi-launch.js'),'--describe',platform], env=env, capture_output=True, text=True, check=True)
+            result = subprocess.run([NODE, str(ROOT / 'pi-launch.js'), '--describe', platform], env=env, capture_output=True, text=True, check=True)
             spec = json.loads(result.stdout)
             self.assertEqual(spec['executable'],'/test/node')
             self.assertEqual(spec['cwd'],'/test/work')

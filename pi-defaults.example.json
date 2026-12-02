@@ -1,13 +1,9 @@
 {
   "node": "/usr/bin/node",
   "cli": "/usr/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js",
-  "work_dir": "/home/pi",
+  "work_dir": "/home/you",
   "agent_dir": "/root/.pi/agent",
-  "provider": "ccproxy",
-  "model": "deepseek/deepseek-v4.1-flash",
-  "models": {
-    "ccproxy": {
-      "baseUrl": "http://127.0.0.1:3050/v1"
-    }
-  }
+  "provider": "anthropic",
+  "model": "claude-sonnet-4-5",
+  "models": {}
 }

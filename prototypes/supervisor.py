@@ -15,7 +15,7 @@ logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s')
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 ADAPTERS = {
     'telegram': ['/usr/bin/python3', '-u', os.path.join(ROOT, 'bridges', 'telegram.py')],
-    'qq': ['/opt/pi-telegram/node/node', os.path.join(ROOT, 'bridges', 'qq.js')],
+    'qq': [os.environ.get('PI_NODE', 'node'), os.path.join(ROOT, 'bridges', 'qq.js')],
 }
 children = {}
 stopping = False

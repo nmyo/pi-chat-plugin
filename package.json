@@ -22,6 +22,7 @@
     "commands.json",
     "README.md",
     "LICENSE",
+    "docs/usage.md",
     "docs/deployment.md"
   ],
   "keywords": [

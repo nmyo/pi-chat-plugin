@@ -40,7 +40,7 @@ cp pi-defaults.example.json pi-defaults.json
 {
   "node": "/usr/bin/node",
   "cli": "/usr/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js",
-  "work_dir": "/home/pi",
+  "work_dir": "/home/you",
   "agent_dir": "/root/.pi/agent",
   "provider": "your-provider",
   "model": "your-model"
