@@ -35,8 +35,9 @@
 /forget 3
 ```
 
-- 上限 200 条，每条 500 字
-- `/forget` 按编号删除，编号从 `/memory` 的列表里看
+- 上限 200 条，每条 500 字；满了会拒绝保存并提示先删除，不会自动丢弃旧的
+- `/forget` 接受列表编号或 `[id]`，可以一次删多条：`/forget 1 3` 或 `/forget 1 aaa111`
+- 编号会随删除重排，所以一次删多条时用同一条命令里的编号；拿不准就用 id
 - 删除**下一轮立即生效**，不用重启
 - 存放在 `memory.json`（默认 `/var/lib/pi-chat-bridge/memory.json`，权限 0600），只此一份，建议纳入备份
 
@@ -225,7 +226,7 @@ systemctl status pi-once-<时间戳>.timer
 /aimodel                   查看/切换模型
 /remember 内容             记住一件事
 /memory                    查看记忆
-/forget 编号               删除一条记忆
+/forget 编号或id           删除记忆（可多条）
 /schedule once 5m 内容     定时提醒
 /schedule daily 09:30 内容 每日提醒
 /sessions                  列出会话

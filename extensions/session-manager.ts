@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { readdir, lstat, readFile, mkdir, writeFile, access } from "node:fs/promises";
+import { readdir, lstat, readFile, mkdir, writeFile, chmod, access } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
@@ -143,7 +143,10 @@ async function writeMemories(memories: Memory[]): Promise<void> {
   const file = process.env.PI_MEMORY_FILE || "";
   if (!file) throw new Error("未配置记忆文件");
   await mkdir(dirname(file), {recursive: true});
+  // The mode option only applies when the file is created, so an existing file
+  // restored with looser permissions would stay readable. Set it every write.
   await writeFile(file, JSON.stringify(memories.slice(-MAX_MEMORIES), null, 2) + "\n", {mode: 0o600});
+  await chmod(file, 0o600);
 }
 
 async function memoryBlock(): Promise<string> {
@@ -259,9 +262,13 @@ export default function (pi: ExtensionAPI) {
       try {
         const memories = await readMemories();
         if (memories.some(m => m.text === text)) return notify("已在记忆中，未重复保存。");
+        // Refuse instead of dropping the oldest: the cap is a safeguard, and
+        // silently discarding something the user asked to keep is worse than
+        // asking them to choose.
+        if (memories.length >= MAX_MEMORIES) return notify(`记忆已满（${MAX_MEMORIES} 条）。发送 /forget <编号> 删除一些后再保存。`);
         memories.push({id: Math.random().toString(36).slice(2, 8), text, at: new Date().toISOString()});
         await writeMemories(memories);
-        notify(`已记住（共 ${Math.min(memories.length, MAX_MEMORIES)} 条）。发送 /memory 查看，/forget <编号> 删除。`);
+        notify(`已记住（共 ${memories.length} 条）。发送 /memory 查看，/forget <编号> 删除。`);
       } catch (e) { notify(`保存失败：${e instanceof Error ? e.message : String(e)}`); }
     },
   });
@@ -272,25 +279,35 @@ export default function (pi: ExtensionAPI) {
         const memories = await readMemories();
         if (!memories.length) return ctx.ui.notify("还没有保存任何记忆。发送 /remember 内容 保存。", "info");
         const lines = memories.map((m, i) => `${i + 1}. [${m.id}] ${m.text}`);
-        ctx.ui.notify(`已保存 ${memories.length} 条记忆：\n${lines.join("\n")}\n发送 /forget <编号> 删除。`, "info");
+        ctx.ui.notify(`已保存 ${memories.length} 条记忆：\n${lines.join("\n")}\n发送 /forget <编号> 删除，编号或 [id] 都可以。`, "info");
       } catch (e) { ctx.ui.notify(`读取失败：${e instanceof Error ? e.message : String(e)}`, "error"); }
     },
   });
   pi.registerCommand("forget", {
-    description: "删除一条记忆：/forget <编号或编号列表>",
+    description: "删除记忆：/forget <编号或 id>",
     handler: async (args, ctx) => {
       const notify = (text: string) => ctx.ui.notify(text, "info");
       const requested = args.trim().split(/[\s,，]+/).filter(Boolean);
-      if (!requested.length) return notify("用法：/forget <编号>，编号来自 /memory 的列表。");
-      if (!requested.every(n => /^[1-9]\d{0,3}$/.test(n))) return notify("编号无效，发送 /memory 查看编号。");
+      if (!requested.length) return notify("用法：/forget <编号或 id>，来自 /memory 的列表。");
       try {
         const memories = await readMemories();
-        const invalid = requested.filter(n => Number(n) > memories.length);
-        if (invalid.length) return notify(`编号超出范围：${invalid.join("、")}。发送 /memory 查看编号。`);
-        const drop = new Set(requested.map(n => Number(n) - 1));
-        const removed = memories.filter((_, i) => drop.has(i));
-        await writeMemories(memories.filter((_, i) => !drop.has(i)));
-        notify(`已删除 ${removed.length} 条记忆，剩余 ${memories.length - removed.length} 条。`);
+        // Index and id both work: the list shows both, so rejecting one of them
+        // makes the user translate by hand after every deletion shifts numbering.
+        const drop = new Set<number>();
+        const unknown: string[] = [];
+        for (const token of requested) {
+          if (/^[1-9]\d{0,3}$/.test(token) && Number(token) <= memories.length) {
+            drop.add(Number(token) - 1);
+            continue;
+          }
+          const byId = memories.findIndex(m => m.id === token);
+          if (byId !== -1) drop.add(byId);
+          else unknown.push(token);
+        }
+        if (unknown.length) return notify(`找不到：${unknown.join("、")}。发送 /memory 查看编号和 id。`);
+        const remaining = memories.filter((_, i) => !drop.has(i));
+        await writeMemories(remaining);
+        notify(`已删除 ${drop.size} 条记忆，剩余 ${remaining.length} 条。`);
       } catch (e) { notify(`删除失败：${e instanceof Error ? e.message : String(e)}`); }
     },
   });

@@ -20,6 +20,7 @@ fi
 "$NODE" --check lib/config.js
 "$NODE" tests/test_qq_gateway.js
 "$NODE" tests/test_qq_startup.js
+"$NODE" tests/test_memory_commands.mjs
 "$PYTHON" -m unittest -v \
   tests.test_approval tests.test_policy tests.test_executor \
   tests.test_telegram_gateway tests.test_telegram_logging tests.test_pi_launch \
