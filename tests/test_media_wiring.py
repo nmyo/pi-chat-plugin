@@ -82,10 +82,16 @@ class QqTextWithAttachment(unittest.TestCase):
         self.assertNotIn("'已收到文件：' + received.path", QQ)
 
     def test_images_are_forwarded_to_pi(self):
-        """QQ never sent an `images` block, so an image could never be seen."""
-        self.assertIn('ask(text, images)', QQ)
-        self.assertIn('payload.images=images', QQ)
-        self.assertIn("images.push({type: 'image'", QQ)
+        """QQ never sent an `images` block, so an image could never be seen.
+
+        The behaviour is asserted in tests/test_qq_gateway.js, which drives the real
+        handler and reads the RPC payload. This only pins that the encoding path and
+        the payload field still exist together; it deliberately does not restate the
+        call shape, which changes whenever a parameter is added.
+        """
+        self.assertIn('images', QQ)
+        self.assertIn('payload.images', QQ)
+        self.assertIn('imageMime', QQ)
 
     def test_mime_type_is_sniffed_from_the_bytes(self):
         """QQ reports a bare 'image' tag, and a PNG labelled image/jpeg is rejected."""

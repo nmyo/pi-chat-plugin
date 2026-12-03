@@ -61,6 +61,8 @@
 **边界**：
 - 确认码 5 分钟有效，单次使用。
 - 单文件上限：Telegram **20MB**（Bot API `getFile` 的硬限制），QQ 5GB（走自己的 HTTP 直链）。
+- **图片另有 20MB 上限**（`shared/media-prompts.json` 的 `solver_image_mb`），两个平台相同。文件可以大，因为模型只拿到路径；图片不行，桥接会把整张图 base64 塞进一次 RPC 请求。QQ 的 5GB 附件闸若也用在图片上，一张满额图片会分配出约 6.7GB 的字符串并把服务打死。超限时只报一行原因，不编码、不送模型。测试：`tests/test_media.py` 断言 `solver_image_mb` 是 20 且不大于 Telegram 的下载上限；`tests/test_telegram_gateway.py::test_an_image_larger_than_the_solver_cap_is_not_encoded` 与 `tests/test_qq_gateway.js` 的 `img-huge` 段驱动真实处理器，断言超限图片**不进** RPC 请求且回复点名 20MB。
+
 - 超限在**下载前**拒绝，并用上报的大小判断。旧版本先调 `getFile`，靠异常发现超限，于是 20MB～5GB 的文件被正常受理、发确认码、用户回复后才失败。
 - 磁盘剩余低于 2GB 拒绝接收。
 - 附言与文件一起交给模型，不会被丢弃。

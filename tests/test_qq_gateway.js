@@ -20,6 +20,12 @@ class FakeWebSocket {
   send() {}
   message(data) { this.handlers.message({data: JSON.stringify(data)}); }
 }
+// Downloads write real files, so the uploads directory must be writable. It is a
+// temp directory, never the host's state dir.
+const uploadsRoot = fs.mkdtempSync(require('node:os').tmpdir() + '/qqgw-');
+process.env.PI_BRIDGE_UPLOADS_DIR = uploadsRoot;
+// Downloads land in a real temp directory, so reads from it must reach the real
+// filesystem instead of the config stubs below.
 const fakeFs = {...fs, readFileSync(path, ...args) {
   if (path === '/etc/pi-telegram/platforms.json') return JSON.stringify({qq:{appid_file:'/fake/id',secret_file:'/fake/secret',user_openid_file:'/fake/owner',session_dir:'/tmp'}});
   if (path === '/fake/owner') return 'owner';
@@ -36,16 +42,27 @@ function spawn() {
 // What the bridge sent to a specific child process.
 function newInputFor(proc) { return proc.written || ''; }
 // The bridge sends through node:https, so the transport is faked at that module.
+// Real PNG bytes: the bridge sniffs the type from the content, so a placeholder
+// string would make every download test pass on an image that is not an image.
+const PNG = Buffer.concat([
+  Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]),
+  Buffer.alloc(64),
+]);
+// Downloads go through the same https module, so the fake has to answer them with
+// bytes. `oversizedImage` switches the response to a file above the solver cap
+// without actually allocating 20MB.
+let oversizedImage = false;
 const https = makeHttps((options, body) => {
   const path = options.path || '';
   if (path.includes('getAppAccessToken')) return {body:{access_token:'fake',expires_in:3600}};
   if (path === '/gateway') return {body:{url:'wss://fake'}};
+  if (path.startsWith('/download')) return {body: oversizedImage ? Buffer.alloc(21 * 1024 * 1024) : PNG};
   replies.push(JSON.parse(body));
   return {body:{}};
 });
 // qq.js resolves commands.json from its own directory, so the sandbox must
 // mirror the real one instead of the test file's.
-const context = {__dirname: require('node:path').join(__dirname, '..', 'bridges'), require(name) { if(name==='fs') return fakeFs; if(name==='child_process') return {spawn,execFile(){}}; if(name==='https') return https; if(name.startsWith('.')) return realRequire(require('node:path').resolve(context.__dirname, name)); return realRequire(name); }, console, WebSocket:FakeWebSocket, AbortSignal, URL, setTimeout, clearTimeout, setInterval, clearInterval, process};
+const context = {__dirname: require('node:path').join(__dirname, '..', 'bridges'), require(name) { if(name==='fs') return fakeFs; if(name==='child_process') return {spawn,execFile(){}}; if(name==='https') return https; if(name.startsWith('.')) return realRequire(require('node:path').resolve(context.__dirname, name)); return realRequire(name); }, console, WebSocket:FakeWebSocket, AbortSignal, URL, Buffer, setTimeout, clearTimeout, setInterval, clearInterval, process};
 // The bridge resolves its config through lib/config.js, which reads the real
 // environment. Point it at the fake platform record so the test never touches
 // the host's credentials.
@@ -131,6 +148,56 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   await new Promise(r=>setTimeout(r,80));
   const voicePrompt = replies.find(r=>r.msg_id==='tag-voice');
   assert.ok(voicePrompt && voicePrompt.content.includes('收到语音'), 'voice tag is labelled voice: ' + (voicePrompt && voicePrompt.content));
+  // --- an image must reach the model as an image -------------------------
+  // The wiring test only ever asserted that the source contains the right lines.
+  // This drives the real handler: confirmation, download, encoding, RPC payload.
+  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'img-take',content:'这是什么',attachments:[{url:'https://example.invalid/download/a.png',size:PNG.length,content_type:'image'}],author:{user_openid:'owner'}}});
+  await new Promise(r=>setTimeout(r,80));
+  const ask = replies.find(r=>r.msg_id==='img-take');
+  const code = ask && /处理 ([0-9a-f]{8})/.exec(ask.content);
+  assert.ok(code, 'the image asks for a confirmation code: ' + (ask && ask.content));
+  const beforeImage = newInputFor(child).length;
+  const beforeCount = replies.length;
+  send('img-go','处理 ' + code[1]); await new Promise(r=>setTimeout(r,250));
+  const imagePayload = newInputFor(child).slice(beforeImage);
+  const sentImage = JSON.parse(imagePayload.trim().split('\n').filter(Boolean).pop() || '{}');
+  assert.strictEqual(sentImage.type, 'prompt', 'the image is sent as a prompt: ' + imagePayload);
+  assert.ok(Array.isArray(sentImage.images) && sentImage.images.length === 1,
+    'the downloaded image reaches Pi as an images block: ' + imagePayload.slice(0, 200));
+  assert.strictEqual(sentImage.images[0].type, 'image');
+  assert.strictEqual(sentImage.images[0].mimeType, 'image/png',
+    'the MIME type comes from the bytes, not the QQ tag');
+  assert.strictEqual(Buffer.from(sentImage.images[0].data, 'base64').subarray(0, 4).toString('latin1'), '\x89PNG');
+  assert.ok(/收到图片/.test(sentImage.message), 'the prompt is the shared image wording');
+
+  // --- an image above the solver cap is refused, not encoded ------------
+  // 20MB is what a provider accepts for one inline image. A 5GB photo would be
+  // base64-encoded into a single request (~6.7GB of string) and take the service
+  // down, so the cap has to be enforced before reading the file.
+  oversizedImage = true;
+  // The previous image is still being answered and a busy channel refuses new work.
+  // Let the model finish that turn the way the real RPC does, so the channel is
+  // free again instead of racing a fixed delay.
+  child.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'这是一只猫。'}]}})+'\n');
+  child.stdout.write(JSON.stringify({type:'agent_settled'})+'\n');
+  await new Promise(r=>setTimeout(r,80));
+  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'img-huge',content:'',attachments:[{url:'https://example.invalid/download/huge.png',size:21*1024*1024,content_type:'image'}],author:{user_openid:'owner'}}});
+  await new Promise(r=>setTimeout(r,120));
+  const hugeAsk = replies.find(r=>r.msg_id==='img-huge');
+  const hugeCode = hugeAsk && /处理 ([0-9a-f]{8})/.exec(hugeAsk.content);
+  assert.ok(hugeCode, 'the oversized image still asks first: ' + (hugeAsk && hugeAsk.content));
+  const beforeHuge = newInputFor(child).length;
+  send('img-huge-go','处理 ' + hugeCode[1]);
+  // Wait for the refusal rather than a fixed delay: the reply is async and a slow
+  // host would otherwise assert on a reply that has not been sent yet.
+  const refusedBy = Date.now() + 3000;
+  while (Date.now() < refusedBy && !replies.some(r=>r.msg_id==='img-huge-go')) await new Promise(r=>setTimeout(r,20));
+  const hugeInput = newInputFor(child).slice(beforeHuge);
+  assert.ok(!/"images"/.test(hugeInput), 'an oversized image is never base64-encoded into the request');
+  assert.ok(replies.some(r=>r.msg_id==='img-huge-go' && /超过了 20MB/.test(r.content)),
+    'the refusal names the limit: ' + JSON.stringify(replies.filter(r=>r.msg_id==='img-huge-go')));
+  oversizedImage = false;
+
   send('remind','1分钟后提醒我喝水'); await tick();
   assert.ok(!replies.some(r=>r.msg_id==='remind' && r.content === UNKNOWN), 'reminder is routed by the bridge');
   send('sched','/schedule once 2m 测试'); await tick();

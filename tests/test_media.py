@@ -96,6 +96,38 @@ class PromptWording(unittest.TestCase):
         self.assertIn('[收到图片]', media.media_prompt('photo', '/tmp/a.jpg'))
 
 
+class SolverLimit(unittest.TestCase):
+    """The cap for an image handed to the model, not for an attachment on disk.
+
+    QQ accepted attachments up to 5GB, which is the platform's own limit and fine
+    for a file the model only reads a path to. It is not fine for an image: the
+    bridge base64-encodes the whole thing into one RPC request, so a 5GB photo
+    allocates ~6.7GB of string and takes the service down. The cap therefore has to
+    exist in the shared data file, where both bridges read it, and be small enough
+    for a provider to accept.
+    """
+
+    def test_the_cap_exists_and_is_reachable_from_both_languages(self):
+        self.assertIn('solver_image_mb', PROMPTS)
+        self.assertIsInstance(PROMPTS['solver_image_mb'], int)
+
+    def test_the_cap_is_twenty_megabytes(self):
+        """20MB, because that is what providers accept for one inline image.
+
+        Asserted as a number rather than "some cap exists": a cap of 5GB would pass
+        that weaker test while still taking the service down.
+        """
+        self.assertEqual(PROMPTS['solver_image_mb'], 20)
+
+    def test_the_cap_is_below_telegram_so_neither_platform_is_the_odd_one_out(self):
+        telegram = (Path(__file__).resolve().parent.parent / 'bridges' / 'telegram.py').read_text(encoding='utf-8')
+        import re
+        limit = re.search(r'BOT_API_MAX_BYTES = (\d+) \* 1024 \* 1024', telegram)
+        self.assertIsNotNone(limit)
+        self.assertLessEqual(PROMPTS['solver_image_mb'], int(limit.group(1)),
+                             'an image Telegram can download must also be one the model accepts')
+
+
 class ImageMime(unittest.TestCase):
     """The MIME type must come from the bytes, not a constant or an extension.
 

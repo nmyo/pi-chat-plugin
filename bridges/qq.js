@@ -83,6 +83,10 @@ const mediaKindOf = kind => {
   return 'file';
 };
 const mediaLabel = kind => MEDIA_PROMPTS.kinds[mediaKindOf(kind)].label;
+// One line naming a limit the user can act on, phrased identically to the Python
+// bridge so a photo refused on one platform is refused in the same words on the other.
+const mediaTooLargeReason = () => '这个文件超过了 ' + (MEDIA_PROMPTS.solver_image_mb || 20)
+  + 'MB，超过部分模型无法接收图片。请压缩后重发，或者直接发文字说明。';
 function mediaPrompt(kind, filePath, caption) {
   const k = mediaKindOf(kind);
   let text = MEDIA_PROMPTS.kinds[k].body.split('{path}').join(filePath);
@@ -301,7 +305,16 @@ async function systemStatus() {
 // prompt because its RPC accepts images only.
 const httpClient = require('http');
 const uploadsDir = paths.uploadsFor('qq');
+// Two different caps, because they answer different questions.
+//
+// MAX_MEDIA_BYTES is what QQ lets through and what this host can store: a file the
+// model only receives a path to can be large. SOLVER_IMAGE_BYTES is what can be put
+// in front of the model as an image. The image is base64-encoded into a single RPC
+// request, so a 5GB photo allocates about 6.7GB of string and takes the service
+// down. The number lives in shared/media-prompts.json so both bridges and both
+// languages read one value, and 20MB matches Telegram's download limit.
 const MAX_MEDIA_BYTES = 5 * 1024 ** 3;
+const SOLVER_IMAGE_BYTES = (MEDIA_PROMPTS.solver_image_mb || 20) * 1024 * 1024;
 const MIN_FREE_BYTES = 2 * 1024 ** 3;
 // An attachment is only downloaded after the user asks for it.
 const pendingMedia = new Map();
@@ -497,6 +510,14 @@ async function connect() {
           await reply(d, '文件收到了，正在处理。');
           const images = [];
           if (mediaKindOf(entry.att.content_type) === 'image') {
+            // The download cap is not a cap the model accepts. Anything above the
+            // shared limit is left as a path on disk and named as too large, rather
+            // than encoded into one request that would exhaust memory first.
+            let size = 0;
+            try { size = fs.statSync(received.path).size; } catch {}
+            if (size > SOLVER_IMAGE_BYTES) {
+              return reply(d, mediaTooLargeReason());
+            }
             try {
               const raw = fs.readFileSync(received.path);
               // The declared type can be a bare tag ('image') or wrong; the bytes

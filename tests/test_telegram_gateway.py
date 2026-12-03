@@ -181,7 +181,10 @@ class Gateway:
         url = request if isinstance(request, str) else request.full_url
         if 'api.telegram.org/file/bot' in url:
             self.downloads.append(url)
-            return FileResponse(PNG_BYTES)
+            # A test can serve more bytes than the reported size, which is how the
+            # "downloaded but too large to encode" case is reached without making
+            # every other download 20MB.
+            return FileResponse(getattr(self, 'oversize_download', None) or PNG_BYTES)
         method = url.rsplit('/', 1)[-1]
         body = json.loads(request.data) if request.data else {}
         self.calls.append((method, body))
@@ -579,6 +582,28 @@ class TelegramGatewayTests(unittest.TestCase):
         gateway.wait_text('20MB')
         gateway.absent_text('下载并分析')
         self.assertNotIn('getFile', gateway.methods())
+
+    def test_an_image_larger_than_the_solver_cap_is_not_encoded(self):
+        """The download cap is not a cap the model accepts.
+
+        A document may be 20MB because the model only reads its path, but an image
+        is base64-encoded into one RPC request the model has to decode. The bridge
+        used to encode whatever it downloaded, so one large image allocated a
+        string big enough to take the service down. The refusal must name a limit
+        the user can act on, and nothing may reach the model.
+        """
+        gateway = self.gateway()
+        # The reported size passes Telegram's getFile limit (so a download really
+        # happens) while the bytes that arrive exceed the shared solver limit.
+        gateway.message(1, photo=[{'file_id': 'big', 'file_size': 1024, 'width': 1, 'height': 1}])
+        code = re.search(r'处理 ([0-9a-f]{8})', gateway.wait_text('下载并分析')).group(1)
+        # Serve more bytes than the cap allows, without allocating them twice.
+        oversize = bytes.fromhex('89504e470d0a1a0a') + b'\0' * (20 * 1024 * 1024)
+        gateway.oversize_download = oversize
+        gateway.message(2, '处理 ' + code)
+        text = gateway.wait_text('超过了 20MB')
+        self.assertIn('超过部分模型无法接收图片', text, 'the refusal must name the real limit')
+        self.assertEqual(FakeProcess.instances, [], 'nothing may reach the model')
 
     def test_every_supported_attachment_kind_is_recognised(self):
         gateway = self.gateway()

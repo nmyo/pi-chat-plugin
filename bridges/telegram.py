@@ -291,6 +291,14 @@ def handle_media(kind, value, caption=None):
             return
         images = []
         if media.kind_of(kind) == 'image':
+            # An attachment may be up to 20MB, but that is the download cap, not a
+            # cap the model accepts. Anything above the shared limit is described
+            # instead of encoded, so one large image cannot allocate a string large
+            # enough to take the service down.
+            too_big = media.too_large_to_solve(Path(path).stat().st_size)
+            if too_big:
+                send(media.too_large_reason())
+                return
             try:
                 # Telegram always stores photos as JPEG, but `document` can be any
                 # image, and labelling a PNG as image/jpeg makes the model's
@@ -324,7 +332,7 @@ def receive_media(kind, value):
     info = api('getFile', {'file_id': file_id})
     size = info.get('file_size') or expected or 0
     if size > MAX_MEDIA_BYTES:
-        return None, '这个文件超过了 20MB，Telegram 不允许机器人下载。请压缩后重发。'
+        return None, '这个文件超过了 %dMB，Telegram 不允许机器人下载。请压缩后重发。' % (MAX_MEDIA_BYTES // (1024 * 1024))
     if shutil.disk_usage('/').free - size < MIN_FREE_BYTES:
         return None, '磁盘空间不够了，先清理一下再发。'
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
@@ -487,7 +495,8 @@ while True:
             if kind and (not text or promoted):
                 size = file_size_of(kind, value)
                 if size > MAX_MEDIA_BYTES:
-                    send('这个文件超过了 20MB，Telegram 不允许机器人下载。\n压缩后再发，或者只发关键部分。')
+                    send('这个文件超过了 %dMB，Telegram 不允许机器人下载。\n压缩后再发，或者只发关键部分。'
+                         % (MAX_MEDIA_BYTES // (1024 * 1024)))
                     continue
                 context = (text or '').strip() if promoted \
                     else with_quote(text or caption_of(msg) or '', msg).strip()

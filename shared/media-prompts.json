@@ -1,5 +1,6 @@
 {
   "_comment": "Wording for a received attachment, shared by both bridges. Two languages render this file; a copy in either bridge would drift, and the drift is silent (the model answers by guessing). {path} and {caption} are substituted; the caption block is appended whenever the user sent text with the media. {context} is what the user also sees in the confirmation: their own words and, when they replied to an earlier message, the quoted one.",
+  "solver_image_mb": 20,
   "caption_label": "你的附言：",
   "kinds": {
     "image": {
@@ -20,5 +21,6 @@
     }
   },
   "confirm": "收到{label}（约 {mb} MB）。{context}\n回复“处理 {token}”下载并分析，或回复“忽略”不保存。",
-  "unsupported": "这个类型还不支持。可以发文字、图片、语音、视频或文件。"
+  "unsupported": "这个类型还不支持。可以发文字、图片、语音、视频或文件。",
+  "_solver_image_mb_comment": "一个文件可以是 5GB，只要模型只拿到路径；图片不行——桥接会把整张图 base64 塞进一次 RPC 请求，5GB 会分配约 6.7GB 字符串并把服务打死。20MB 是 provider 接受单张内联图的上限，也与 Telegram 能下载的上限一致，两个平台因此没有例外。"
 }

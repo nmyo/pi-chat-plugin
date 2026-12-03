@@ -13,13 +13,27 @@ function makeHttps(handler) {
       .then(() => handler(options, body))
       .then(({status = 200, body: payload = {}} = {}) => {
         const events = {data: [], end: []};
+        // A binary payload is a file download, not a JSON API call: the bridge pipes
+        // the response straight to disk, so it needs `pipe` and raw chunks rather
+        // than a stringified body.
+        const binary = Buffer.isBuffer(payload);
         const res = {
           statusCode: status,
           setEncoding() {},
+          pipe(writable) {
+            if (!binary) { writable.end(JSON.stringify(payload)); return writable; }
+            setImmediate(() => {
+              for (let i = 0; i < payload.length; i += 65536) writable.write(payload.subarray(i, i + 65536));
+              writable.end();
+            });
+            writable.on('error', () => {});
+            return writable;
+          },
           on(name, fn) {
             if (events[name]) {
               events[name].push(fn);
               // Deliver after the caller has registered its listeners.
+              if (binary && name === 'end') { setImmediate(() => events.end.forEach(f => f())); return res; }
               setImmediate(() => {
                 if (name === 'data') events.data.forEach(f => f(JSON.stringify(payload)));
                 if (name === 'end') events.end.forEach(f => f());
@@ -36,10 +50,17 @@ function makeHttps(handler) {
   function request(options, onResponse) {
     const errors = [];
     let body = '';
+    let ended = false;
     const req = {
       on(name, fn) { if (name === 'error') errors.push(fn); return req; },
       write(chunk) { body += chunk; return true; },
-      end() { once(options, body, onResponse, error => errors.forEach(fn => fn(error))); },
+      end() {
+        // get() already ends the request; a second end must not fire the handler
+        // twice or the response is delivered to a caller that has moved on.
+        if (ended) return;
+        ended = true;
+        once(options, body, onResponse, error => errors.forEach(fn => fn(error)));
+      },
       destroy(error) { errors.forEach(fn => fn(error)); },
     };
     return req;
@@ -48,9 +69,13 @@ function makeHttps(handler) {
   return {
     Agent,
     request,
+    // https.get() is request() followed by end(); the real module sends the request
+    // without an explicit call, and downloadTo relies on that.
     get(url, options, onResponse) {
       const target = typeof url === 'string' ? new URL(url) : url;
-      return request({...options, hostname: target.hostname, path: target.pathname}, onResponse);
+      const req = request({...options, hostname: target.hostname, path: target.pathname}, onResponse);
+      req.end();
+      return req;
     },
   };
 }
