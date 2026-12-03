@@ -68,10 +68,13 @@ function imageMime(raw) {
   if (head[0] === 0x42 && head[1] === 0x4d) return 'image/bmp';
   return 'image/jpeg';
 }
-const confirmPrompt = (kind, size, token) => MEDIA_PROMPTS.confirm
+const confirmPrompt = (kind, size, token, context) => MEDIA_PROMPTS.confirm
   .split('{label}').join(mediaLabel(kind))
   .split('{mb}').join(((Number(size) || 0) / 1048576).toFixed(1))
-  .split('{token}').join(token);
+  .split('{token}').join(token)
+  // Same rule as the Telegram bridge: what the model will be told is shown before
+  // the download is confirmed, or the user approves a question they cannot see.
+  .split('{context}').join(context ? '\n' + context : '');
 const KNOWN_COMMANDS = COMMANDS.map(c => c.name);
 const HELP_TEXT = COMMANDS.filter(c => c.help).map(c => `${c.name} ${c.help}`).join('\n');
 // Answered by the bridge, so the wording stays identical on both platforms.
@@ -374,7 +377,7 @@ async function handle(d) {
     if (size > MAX_MEDIA_BYTES) return reply(d, '文件超过 5G 上限。');
     if (!att.url) return reply(d, '无法获取文件地址。');
     const token = rememberMedia(att, d, text);
-    return reply(d, confirmPrompt(att.content_type, size, token));
+    return reply(d, confirmPrompt(att.content_type, size, token, text));
   }
   if (text === '/restart') {
     await reply(d, '正在重启 QQ 服务，请稍候。');

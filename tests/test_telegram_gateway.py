@@ -305,6 +305,51 @@ class TelegramGatewayTests(unittest.TestCase):
         gateway.message(3, 'again')
         self.assertEqual(gateway.wait_prompt(), 'again')
 
+    # -- replied-to messages -----------------------------------------------
+    def test_the_quoted_message_reaches_the_model(self):
+        """Reply to an earlier message: without the quote the request is ambiguous.
+
+        Telegram delivers the quoted message inline in reply_to_message; the bridge
+        read only `text`, so "这条呢" arrived with no indication of what "这条" was.
+        """
+        gateway = self.gateway()
+        quoted = {'message_id': 7, 'date': 0, 'chat': {'type': 'private', 'id': 42},
+                  'from': {'id': 42}, 'text': '服务器上那个备份脚本在哪'}
+        gateway.message(1, '这条呢', reply_to_message=quoted)
+        prompt = gateway.wait_prompt()
+        self.assertIn('服务器上那个备份脚本在哪', prompt, 'the quoted message is missing from the prompt')
+        self.assertIn('这条呢', prompt, 'the user\'s own text is missing from the prompt')
+
+    def test_a_quoted_photo_is_described_rather_than_dropped(self):
+        gateway = self.gateway()
+        quoted = {'message_id': 8, 'date': 0, 'chat': {'type': 'private', 'id': 42},
+                  'from': {'id': 42}, 'photo': [{'file_id': 'small'}, {'file_id': 'big'}]}
+        gateway.message(1, '这张是什么', reply_to_message=quoted)
+        prompt = gateway.wait_prompt()
+        self.assertIn('这张是什么', prompt)
+        self.assertRegex(prompt, '图片|照片', 'a quoted photo is not identified at all')
+
+    def test_a_message_without_a_quote_is_unchanged(self):
+        gateway = self.gateway()
+        gateway.message(1, 'plain question')
+        self.assertEqual(gateway.wait_prompt(), 'plain question',
+                         'a plain message must not be wrapped or decorated')
+
+    def test_a_caption_on_a_replied_photo_keeps_the_quote(self):
+        """Reply to a message and attach a photo with a caption: both are context.
+
+        Confirming the download is the last point where the user can see what the
+        model is about to be told, so the quote has to be part of the confirmation.
+        """
+        gateway = self.gateway()
+        quoted = {'message_id': 9, 'date': 0, 'chat': {'type': 'private', 'id': 42},
+                  'from': {'id': 42}, 'text': '上一张图里的报错'}
+        gateway.message(1, photo=[{'file_id': 'big', 'file_size': 100}], caption='和这张一样吗',
+                        reply_to_message=quoted)
+        confirm = gateway.wait_text('收到图片')
+        self.assertIn('和这张一样吗', confirm, 'the caption is missing from the confirmation')
+        self.assertIn('上一张图里的报错', confirm, 'the quoted message is missing from the confirmation')
+
     def test_reload_while_a_task_is_running_is_refused(self):
         gateway = self.gateway()
         # A task blocked on an approval holds the busy lock, which is exactly when a

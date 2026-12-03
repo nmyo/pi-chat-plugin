@@ -72,10 +72,19 @@ def image_mime(raw):
     return 'image/jpeg'
 
 
-def confirm_prompt(kind, size, token):
-    """The "should I download this?" message, identical on both platforms."""
+def confirm_prompt(kind, size, token, context=None):
+    """The "should I download this?" message, identical on both platforms.
+
+    `context` is the user's own words and, when they replied to an earlier message,
+    the quoted one. Confirming is the last moment before the download, so what the
+    model will be told has to be visible here: asking someone to approve a download
+    whose question they cannot see is asking them to approve the wrong thing.
+    """
     mb = (size or 0) / 1048576
-    return PROMPTS['confirm'].format(label=label_of(kind), mb='%.1f' % mb, token=token)
+    context = (context or '').strip()
+    body = PROMPTS['confirm'].format(label=label_of(kind), mb='%.1f' % mb, token=token,
+                                     context=('\n' + context) if context else '')
+    return body
 
 
 def unsupported_prompt():

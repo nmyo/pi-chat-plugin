@@ -95,8 +95,14 @@ class QqTextWithAttachment(unittest.TestCase):
 
 class TelegramUsesSharedPrompts(unittest.TestCase):
     def test_confirm_and_unsupported_come_from_the_shared_source(self):
-        self.assertIn('media.confirm_prompt(kind, size, code)', TELEGRAM)
+        # The behaviour (the confirmation text actually sent) is asserted in
+        # test_telegram_gateway; this only pins that the bridge has no wording of its
+        # own, which the shared prompts file is the sole source of. A source check is
+        # the only way to say "this module is used at all", so it asserts an import,
+        # not an exact call shape -- the shape changes whenever a parameter is added.
+        self.assertIn('media.confirm_prompt(', TELEGRAM)
         self.assertIn('media.unsupported_prompt()', TELEGRAM)
+        self.assertNotIn('回复“处理 ', TELEGRAM, 'the confirmation wording is retyped in the bridge')
 
     def test_handle_media_uses_the_shared_prompt(self):
         self.assertIn('media.media_prompt(kind, path, caption=caption)', TELEGRAM)

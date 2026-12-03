@@ -203,6 +203,39 @@ def caption_of(msg):
     return value if isinstance(value, str) else None
 
 
+def quoted_of(msg):
+    """The message the user replied to, as a line to put in front of their own text.
+
+    Telegram delivers it inline as `reply_to_message`. Reading only `text` dropped it, so
+    a follow-up like 「这条呢」 reached the model with no idea what 「这条」 referred to,
+    and the model either guessed or asked. Only text and the kind of media are kept:
+    the quoted message is context, not a request, and a photo in it is not downloaded
+    here (the user confirms a download, as with any other media).
+    """
+    quoted = msg.get('reply_to_message')
+    if not isinstance(quoted, dict):
+        return None
+    body = (quoted.get('text') or quoted.get('caption') or '').strip()
+    if body:
+        return body
+    # A quoted message with no words: name the kind so the model does not answer as
+    # if it had seen the content.
+    kind, _ = media_ref(quoted)
+    return {'photo': '一张图片', 'video': '一段视频', 'voice': '一段语音',
+            'audio': '一段音频', 'document': '一个文件'}.get(kind)
+
+
+def with_quote(text, msg):
+    """Prefix a request with the quoted message, marked so it cannot be mistaken for it."""
+    quoted = quoted_of(msg)
+    if not quoted:
+        return text
+    # A photo carries no words of its own; the quote is then the whole message.
+    if not text:
+        return '[回复的消息] ' + quoted
+    return '[回复的消息] ' + quoted + '\n[我的消息] ' + text
+
+
 def file_id_of(kind, value):
     if kind == 'photo':
         return max(value, key=lambda p: p.get('file_size', 0)).get('file_id')
@@ -406,8 +439,9 @@ while True:
                 if size > MAX_MEDIA_BYTES:
                     send('文件超过 5G 上限。')
                     continue
-                code = remember_media(kind, value, caption_of(msg))
-                send(media.confirm_prompt(kind, size, code))
+                context = with_quote(caption_of(msg) or '', msg).strip()
+                code = remember_media(kind, value, context or None)
+                send(media.confirm_prompt(kind, size, code, context=context))
                 continue
             elif text == '忽略':
                 send('已忽略，未保存。')
@@ -471,7 +505,9 @@ while True:
                 busy_notice = False
                 with busy_lock:
                     if busy.acquire(blocking=False):
-                        threading.Thread(target=handle_task, args=(text,), daemon=True).start()
+                        # A reply carries the message it answers; without it the request is
+                        # ambiguous and the model has to guess what was meant.
+                        threading.Thread(target=handle_task, args=(with_quote(text, msg),), daemon=True).start()
                     else:
                         busy_notice = True
                 if busy_notice:
