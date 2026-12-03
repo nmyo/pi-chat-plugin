@@ -34,6 +34,44 @@ const APPROVAL_TTL_MS = APPROVAL.ttl_seconds * 1000;
 const MAX_APPROVAL_CHARS = APPROVAL.max_details.qq;
 // The catalog is shared with the Telegram bridge so both list the same commands.
 const COMMANDS = JSON.parse(fs.readFileSync(path.join(ROOT, 'commands.json'), 'utf8')).commands;
+// Attachment wording is shared with the Telegram bridge for the same reason: two
+// copies drift, and the drift is silent (the model answers by guessing).
+const MEDIA_PROMPTS = JSON.parse(fs.readFileSync(path.join(ROOT, 'shared', 'media-prompts.json'), 'utf8'));
+const MEDIA_KIND = {photo: 'image', voice: 'audio', video_note: 'video', animation: 'video'};
+// QQ reports a MIME type for media (image/jpeg) and a bare tag for the rest
+// (voice), so the kind comes from the prefix, not equality.
+const mediaKindOf = kind => {
+  if (MEDIA_KIND[kind]) return MEDIA_KIND[kind];
+  if (MEDIA_PROMPTS.kinds[kind]) return kind;
+  const ct = String(kind || '').toLowerCase();
+  if (ct.startsWith('image/') || ct === 'image') return 'image';
+  if (ct.startsWith('video/') || ct === 'video') return 'video';
+  if (ct.startsWith('audio/') || ct === 'voice' || ct === 'audio') return 'audio';
+  return 'file';
+};
+const mediaLabel = kind => MEDIA_PROMPTS.kinds[mediaKindOf(kind)].label;
+function mediaPrompt(kind, filePath, caption) {
+  const k = mediaKindOf(kind);
+  let text = MEDIA_PROMPTS.kinds[k].body.split('{path}').join(filePath);
+  const c = String(caption || '').trim();
+  if (c) text += '\n' + MEDIA_PROMPTS.caption_label + c;
+  return text;
+}
+// The real image type, from the magic bytes: QQ reports 'image' with no subtype,
+// and a PNG labelled image/jpeg is rejected or misread by providers.
+function imageMime(raw) {
+  const head = raw.subarray(0, 12);
+  if (head.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
+  if (head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) return 'image/jpeg';
+  if (head.subarray(0, 6).toString('latin1') === 'GIF87a' || head.subarray(0, 6).toString('latin1') === 'GIF89a') return 'image/gif';
+  if (head.subarray(0, 4).toString('latin1') === 'RIFF' && raw.subarray(8, 12).toString('latin1') === 'WEBP') return 'image/webp';
+  if (head[0] === 0x42 && head[1] === 0x4d) return 'image/bmp';
+  return 'image/jpeg';
+}
+const confirmPrompt = (kind, size, token) => MEDIA_PROMPTS.confirm
+  .split('{label}').join(mediaLabel(kind))
+  .split('{mb}').join(((Number(size) || 0) / 1048576).toFixed(1))
+  .split('{token}').join(token);
 const KNOWN_COMMANDS = COMMANDS.map(c => c.name);
 const HELP_TEXT = COMMANDS.filter(c => c.help).map(c => `${c.name} ${c.help}`).join('\n');
 // Answered by the bridge, so the wording stays identical on both platforms.
@@ -190,12 +228,16 @@ class Pi {
     });
   }
   finish(text) { if(this.pending){const p=this.pending;this.pending=null;clearTimeout(p.timer);p.resolve(text);} }
-  ask(text) {
+  ask(text, images) {
     if (!this.proc || this.proc.exitCode!==null) this.start();
     return new Promise(resolve=>{
       const timer=setTimeout(()=>{ const proc=this.proc; this.proc=null; if(proc) proc.kill('SIGKILL'); this.finish('任务超时，Pi 进程已终止。'); }, 30*60*1000);
       this.pending={resolve,timer,text:[],errors:[]};
-      this.proc.stdin.write(JSON.stringify({id:'qq',type:'prompt',message:text})+'\n', err=>{if(err)this.finish('无法向 Pi 发送请求。');});
+      const payload={id:'qq',type:'prompt',message:text};
+      // Same shape as the Telegram bridge: an image reaches the model only when it
+      // is sent as an `images` block, and only if the model declares image input.
+      if (images && images.length) payload.images=images;
+      this.proc.stdin.write(JSON.stringify(payload)+'\n', err=>{if(err)this.finish('无法向 Pi 发送请求。');});
     });
   }
 }
@@ -215,10 +257,10 @@ const MIN_FREE_BYTES = 2 * 1024 ** 3;
 const pendingMedia = new Map();
 const MEDIA_TTL_MS = 5 * 60_000;
 
-function rememberMedia(att, msg) {
+function rememberMedia(att, msg, caption) {
   const token = crypto.randomBytes(4).toString('hex');
   const timer = setTimeout(() => pendingMedia.delete(token), MEDIA_TTL_MS);
-  pendingMedia.set(token, {att, msg, timer});
+  pendingMedia.set(token, {att, msg, caption: caption || '', timer});
   if (pendingMedia.size > 20) {
     const [oldToken, old] = pendingMedia.entries().next().value;
     clearTimeout(old.timer); pendingMedia.delete(oldToken);
@@ -248,7 +290,6 @@ function mediaKind(contentType) {
   return 'file';
 }
 const MEDIA_EXT = {image: '.jpg', video: '.mp4', voice: '.ogg', file: ''};
-const MEDIA_LABEL = {image: '图片', video: '视频', voice: '语音', file: '文件'};
 
 function downloadTo(url, target, limitBytes) {
   return new Promise((resolve, reject) => {
@@ -308,16 +349,18 @@ function scheduleFromText(text) {
 async function handle(d) {
   if (!d || d.author?.user_openid !== owner || !d.id) return;
   const text=(d.content||'').trim();
-  if (!text) {
-    const att = attachmentOf(d);
-    if (!att) return reply(d,'目前只支持文字、图片、语音、视频和文件消息。');
+  const att = attachmentOf(d);
+  if (!text && !att) return reply(d, MEDIA_PROMPTS.unsupported);
+  // Text and attachment are not alternatives: QQ delivers a caption alongside the
+  // media, and treating them as mutually exclusive dropped the image whenever the
+  // user wrote anything. The caption is kept with the pending entry so it survives
+  // the "处理 <token>" round trip.
+  if (att) {
     const size = Number(att.size || 0);
     if (size > MAX_MEDIA_BYTES) return reply(d, '文件超过 5G 上限。');
     if (!att.url) return reply(d, '无法获取文件地址。');
-    const token = rememberMedia(att, d);
-    const kind = mediaKind(att.content_type);
-    const label = MEDIA_LABEL[kind];
-    return reply(d, `收到${label}（约 ${(size / 1048576).toFixed(1)} MB）。\n回复“处理 ${token}”下载并分析，回复“忽略”不保存。`);
+    const token = rememberMedia(att, d, text);
+    return reply(d, confirmPrompt(att.content_type, size, token));
   }
   if (text === '/restart') {
     await reply(d, '正在重启 QQ 服务，请稍候。');
@@ -391,8 +434,21 @@ async function connect() {
           const received = await receiveAttachment(entry.att);
           if (!received.path) return reply(d, received.reason);
           await reply(d, '已收到文件，正在处理。');
+          const images = [];
+          if (mediaKindOf(entry.att.content_type) === 'image') {
+            try {
+              const raw = fs.readFileSync(received.path);
+              // The declared type can be a bare tag ('image') or wrong; the bytes
+              // are the only reliable answer.
+              images.push({type: 'image', data: raw.toString('base64'), mimeType: imageMime(raw)});
+            } catch (err) {
+              console.error('Image encode failed: ' + (err && err.code ? err.code : 'error'));
+            }
+          }
           try {
-            await reply(d, await pi.ask('已收到文件：' + received.path + '\n请根据该文件作答。'));
+            // The caption is part of the prompt: it is the user's real question, and
+            // dropping it answers something they never asked.
+            await reply(d, await pi.ask(mediaPrompt(entry.att.content_type, received.path, entry.caption), images));
           } catch {
             await reply(d, '任务失败，请稍后重试。');
           }

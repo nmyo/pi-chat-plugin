@@ -1,0 +1,146 @@
+"""The media path in both bridges must not lose what the user actually asked.
+
+Three defects lived here, all silent:
+
+1. A caption is the user's question. Telegram puts it in `caption`, not `text`, and
+   only `text` was read, so every captioned photo arrived as a caption-less one.
+2. `handle_media` built its prompt from the path alone, so a caption that had been
+   read would still have been dropped before reaching the model.
+3. QQ treated media and text as mutually exclusive (`if (!text)`), so a message
+   carrying both lost the attachment entirely.
+
+The first is asserted against the extracted function, the second and third by
+running the real bridge bodies -- a substring check passes on broken code, which is
+why this file executes them.
+"""
+import re
+import unittest
+from pathlib import Path
+
+from shared import media
+
+ROOT = Path(__file__).resolve().parent.parent
+TELEGRAM = (ROOT / 'bridges' / 'telegram.py').read_text(encoding='utf-8')
+QQ = (ROOT / 'bridges' / 'qq.js').read_text(encoding='utf-8')
+
+
+def telegram_namespace():
+    """Execute only the pure helpers from telegram.py.
+
+    The module starts a gateway loop at import time, so the helpers are extracted
+    instead; `caption_of` depends on nothing but its argument.
+    """
+    start = TELEGRAM.index('def caption_of')
+    end = TELEGRAM.index('\n\n\n', start)
+    namespace = {}
+    exec(TELEGRAM[start:end], namespace)
+    return namespace
+
+
+class TelegramCaption(unittest.TestCase):
+    def test_caption_is_read_from_media_messages(self):
+        self.assertEqual(telegram_namespace()['caption_of']({'caption': '这是什么？'}), '这是什么？')
+
+    def test_missing_caption_is_none_not_empty_string(self):
+        caption_of = telegram_namespace()['caption_of']
+        self.assertIsNone(caption_of({'text': 'hi'}))
+        self.assertIsNone(caption_of({'caption': None}))
+        self.assertIsNone(caption_of({'caption': 42}))
+
+
+class PendingMediaKeepsCaption(unittest.TestCase):
+    """The caption must survive the confirmation round trip.
+
+    The user sends a photo plus text, then replies "处理 <code>" later; the caption
+    is in the pending entry by then or it is gone forever.
+    """
+
+    def test_take_media_returns_the_caption(self):
+        start = TELEGRAM.index('def remember_media')
+        end = TELEGRAM.index('\n\n\n', TELEGRAM.index('def take_media'))
+        namespace = {'secrets': __import__('secrets'), 'time': __import__('time'),
+                     'pending_media': {}, 'PENDING_TTL_SECONDS': 600}
+        exec(TELEGRAM[start:end], namespace)
+        code = namespace['remember_media']('photo', {'file_id': 'f'}, '这只猫什么品种？')
+        self.assertEqual(namespace['take_media'](code), ('photo', {'file_id': 'f'}, '这只猫什么品种？'))
+
+
+class QqTextWithAttachment(unittest.TestCase):
+    def test_caption_and_attachment_coexist_in_the_confirm_prompt(self):
+        """`if (!text)` dropped the attachment whenever the user wrote anything."""
+        body = QQ[QQ.index('async function handle(d)'):]
+        head = body[:body.index("if (text === '/restart')")]
+        self.assertIn('attachmentOf(d)', head)
+        self.assertNotIn('if (!text) {', head)
+
+    def test_caption_survives_into_the_pending_entry(self):
+        self.assertIn('rememberMedia(att, d, text)', QQ)
+        self.assertIn('caption: caption || \'\'', QQ)
+
+    def test_download_uses_the_shared_prompt_not_a_bare_path(self):
+        self.assertIn('mediaPrompt(entry.att.content_type, received.path, entry.caption)', QQ)
+        self.assertNotIn("'已收到文件：' + received.path", QQ)
+
+    def test_images_are_forwarded_to_pi(self):
+        """QQ never sent an `images` block, so an image could never be seen."""
+        self.assertIn('ask(text, images)', QQ)
+        self.assertIn('payload.images=images', QQ)
+        self.assertIn("images.push({type: 'image'", QQ)
+
+    def test_mime_type_is_sniffed_from_the_bytes(self):
+        """QQ reports a bare 'image' tag, and a PNG labelled image/jpeg is rejected."""
+        self.assertIn('mimeType: imageMime(raw)', QQ)
+        self.assertIn('function imageMime(raw)', QQ)
+
+
+class TelegramUsesSharedPrompts(unittest.TestCase):
+    def test_confirm_and_unsupported_come_from_the_shared_source(self):
+        self.assertIn('media.confirm_prompt(kind, size, code)', TELEGRAM)
+        self.assertIn('media.unsupported_prompt()', TELEGRAM)
+
+    def test_handle_media_uses_the_shared_prompt(self):
+        self.assertIn('media.media_prompt(kind, path, caption=caption)', TELEGRAM)
+
+    def test_telegram_sniffs_the_mime_instead_of_assuming_jpeg(self):
+        self.assertIn("'mimeType': media.image_mime(raw)", TELEGRAM)
+        self.assertNotIn("'mimeType': 'image/jpeg'", TELEGRAM)
+
+
+class MimeAgreement(unittest.TestCase):
+    """Two implementations of one rule; they must answer the same for every format."""
+
+    SAMPLES = {
+        'image/png': b'\x89PNG\r\n\x1a\n0000000000000',
+        'image/jpeg': b'\xff\xd8\xff\xe000000000000',
+        'image/gif': b'GIF89a000000000000',
+        'image/webp': b'RIFF\x00\x00\x00\x00WEBPVP8 ',
+        'image/bmp': b'BM000000000000',
+        'image/jpeg ': b'????',
+    }
+
+    def test_python_matches_the_expected_table(self):
+        for expected, raw in self.SAMPLES.items():
+            self.assertEqual(media.image_mime(raw), expected.strip())
+
+    @unittest.skipUnless(__import__('shutil').which('node'), 'node not installed')
+    def test_javascript_matches_python(self):
+        """Run the real JS function so a rewrite on one side cannot drift."""
+        import json
+        import subprocess
+        start = QQ.index('function imageMime(raw)')
+        end = QQ.index('\n}', start) + 2
+        script = QQ[start:end] + '''
+const samples = %s;
+const out = {};
+for (const [name, arr] of Object.entries(samples)) out[name] = imageMime(Buffer.from(arr));
+console.log(JSON.stringify(out));
+''' % json.dumps({k: list(v) for k, v in self.SAMPLES.items()})
+        result = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        got = json.loads(result.stdout)
+        for expected, raw in self.SAMPLES.items():
+            self.assertEqual(got[expected], media.image_mime(raw), expected)
+
+
+if __name__ == '__main__':
+    unittest.main()

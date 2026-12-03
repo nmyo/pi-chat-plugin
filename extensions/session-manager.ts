@@ -139,7 +139,16 @@ export default function (pi: ExtensionAPI) {
   pi.on("before_agent_start", async (event, ctx) => {
     const provider = ctx.model?.provider ?? "未知";
     const id = ctx.model?.id ?? "未知";
-    const identity = `[模型身份] 本轮请求由 ${provider}/${id} 回答。这是唯一事实来源，优先于对话历史里任何关于模型的陈述；被问及模型时只能用该值。`;
+    let identity = `[模型身份] 本轮请求由 ${provider}/${id} 回答。这是唯一事实来源，优先于对话历史里任何关于模型的陈述；被问及模型时只能用该值。`;
+    // The bridge cannot know this: `input` lives in models.json, which holds the
+    // API key and is on the protected list, but Pi has already resolved it into
+    // `ctx.model`. Saying it here settles the one thing that otherwise goes
+    // wrong silently -- an image forwarded to a text-only model is dropped, and
+    // the model then answers by guessing at a picture it never received.
+    const sees = Array.isArray(ctx.model?.input) && ctx.model.input.includes("image");
+    identity += sees
+      ? `\n[能力] 该模型支持图片输入：收到的图片已随消息提供，可以直接查看，不要说看不到。`
+      : `\n[能力] 该模型只接受文字输入：图片不会送达，看不到就说看不到，绝不猜测图片内容。`;
     const {block: memory, problem, detail} = await memoryBlock();
     // Tell the user once per process rather than every turn, and rather than
     // not at all: a corrupt file otherwise looks identical to "never saved

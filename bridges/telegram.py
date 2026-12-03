@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from lib.config import config, read_settings
-from shared import telegram_api
+from shared import media, telegram_api
 from shared.approval import Approvals
 from shared.status import status_text as system_status
 
@@ -64,9 +64,9 @@ pending_media = {}
 PENDING_TTL_SECONDS = 300
 
 
-def remember_media(kind, value):
+def remember_media(kind, value, caption=None):
     code = secrets.token_hex(4)
-    pending_media[code] = (time.time(), kind, value)
+    pending_media[code] = (time.time(), kind, value, caption)
     cutoff = time.time() - PENDING_TTL_SECONDS
     for key in [k for k, v in pending_media.items() if v[0] < cutoff]:
         pending_media.pop(key, None)
@@ -77,7 +77,7 @@ def take_media(code):
     entry = pending_media.pop(code, None)
     if not entry or entry[0] < time.time() - PENDING_TTL_SECONDS:
         return None
-    return entry[1], entry[2]
+    return entry[1:]
 
 
 class Pi:
@@ -176,6 +176,16 @@ def media_ref(msg):
     return None, None
 
 
+def caption_of(msg):
+    """Telegram puts the user's text in `caption` when it is attached to media.
+
+    Reading only `text` treated every captioned photo as a caption-less one, so the
+    actual question was dropped and the model answered a question nobody asked.
+    """
+    value = msg.get('caption')
+    return value if isinstance(value, str) else None
+
+
 def file_id_of(kind, value):
     if kind == 'photo':
         return max(value, key=lambda p: p.get('file_size', 0)).get('file_id')
@@ -188,19 +198,25 @@ def file_size_of(kind, value):
     return (value or {}).get('file_size', 0) or 0
 
 
-def handle_media(kind, value):
+def handle_media(kind, value, caption=None):
     try:
         path, reason = receive_media(kind, value)
         if not path:
             send(reason)
             return
         images = []
-        if kind == 'photo':
+        if media.kind_of(kind) == 'image':
             try:
-                images.append({'type': 'image', 'data': base64.b64encode(Path(path).read_bytes()).decode(), 'mimeType': 'image/jpeg'})
+                # Telegram always stores photos as JPEG, but `document` can be any
+                # image, and labelling a PNG as image/jpeg makes the model's
+                # provider reject or misread it.
+                raw = Path(path).read_bytes()
+                images.append({'type': 'image',
+                               'data': base64.b64encode(raw).decode(),
+                               'mimeType': media.image_mime(raw)})
             except Exception as exc:
                 logging.warning('Image encode failed (%s)', type(exc).__name__)
-        answer = ask_with_typing('已收到文件：' + path + '\n请根据该文件作答。', images)
+        answer = ask_with_typing(media.media_prompt(kind, path, caption=caption), images)
         send(answer)
     finally:
         busy.release()
@@ -367,16 +383,14 @@ while True:
             if not text:
                 kind, value = media_ref(msg)
                 if not kind:
-                    send('目前只支持文字、图片、语音、视频和文件消息。')
+                    send(media.unsupported_prompt())
                     continue
                 size = file_size_of(kind, value)
                 if size > MAX_MEDIA_BYTES:
                     send('文件超过 5G 上限。')
                     continue
-                code = remember_media(kind, value)
-                label = '视频' if kind in ('video', 'video_note', 'animation') else ('图片' if kind == 'photo' else '文件')
-                size_text = f'（约 {size / 1048576:.1f} MB）' if size else ''
-                send(f'收到{label}{size_text}。\n回复“处理 {code}”下载并分析，回复“忽略”不保存。')
+                code = remember_media(kind, value, caption_of(msg))
+                send(media.confirm_prompt(kind, size, code))
                 continue
             elif text == '忽略':
                 send('已忽略，未保存。')

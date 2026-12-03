@@ -1,0 +1,24 @@
+{
+  "_comment": "Wording for a received attachment, shared by both bridges. Two languages render this file; a copy in either bridge would drift, and the drift is silent (the model answers by guessing). {path} and {caption} are substituted; the caption block is appended whenever the user sent text with the media.",
+  "caption_label": "用户附言：",
+  "kinds": {
+    "image": {
+      "label": "图片",
+      "body": "[收到图片，但当前模型不一定能读取图片内容]。文件已保存：{path}\n不要猜测图片内容：若你看不到图，请直接说明，并把用户附言当作文字请求处理。"
+    },
+    "video": {
+      "label": "视频",
+      "body": "[收到视频] 文件已保存：{path}\n无法查看视频画面，也没有抽帧或转写能力；可以处理文件本身并使用文件名、大小等元数据，不要描述视频内容。"
+    },
+    "audio": {
+      "label": "语音",
+      "body": "[收到语音] 文件已保存：{path}\n无法收听音频，也没有转写能力；不要复述或猜测音频内容。"
+    },
+    "file": {
+      "label": "文件",
+      "body": "[收到文件] 文件已保存：{path}\n按文件类型读取内容；无法解析时说明原因，不要猜测内容。"
+    }
+  },
+  "confirm": "收到{label}（约 {mb} MB）。\n回复“处理 {token}”下载并分析，回复“忽略”不保存。",
+  "unsupported": "目前只支持文字、图片、语音、视频和文件消息。"
+}

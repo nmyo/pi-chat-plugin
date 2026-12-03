@@ -127,7 +127,13 @@ systemd 单元示例见 [docs/deployment.md](docs/deployment.md)。
 
 图片、视频、语音和文件**先询问再下载**：回复「处理 <确认码>」才下载并交给模型，回复「忽略」则不保存。确认码 5 分钟内有效。
 
-单文件上限 5G；磁盘剩余低于 2G 时拒绝接收。Pi 的 RPC 只接受图片进入模型上下文，视频会保存但不直接分析。
+单文件上限 5G；磁盘剩余低于 2G 时拒绝接收。
+
+**带文字说明的附件**：附言会和文件一起交给模型，不会因为同时有文字就丢掉附件（旧版本只读 `text`，Telegram 的 `caption` 和 QQ 的图文同条消息都会被丢掉）。
+
+**图片能否进入模型取决于当前模型**：`models.json` 里该模型声明了 `"input": ["text", "image"]` 才送图，否则 Pi 会静默丢弃。桥接不读凭据文件，所以能力判断在扩展里做——每轮把「该模型支持/不支持图片输入」写进系统提示词，模型看不到图时会明说，而不是猜内容。
+
+视频、音频没有抽帧和转写能力：文件会保存，提示词明确禁止描述其内容。
 
 ## 安全边界
 
@@ -159,7 +165,7 @@ python3 -m unittest tests.test_rpc_gate      # 真实 RPC 审批冒烟测试，�
 
 ```
 bridges/      平台入口（telegram.py、qq.js、notify.py、cli.js）
-shared/       共用模块（状态、Telegram API、审批状态）
+shared/       共用模块（状态、Telegram API、审批状态、附件文案/media-prompts.json）
 lib/          路径与配置解析
 extensions/   Pi 扩展（session-manager 会话与模型、memory 记忆、approval-gate 审批）
 prototypes/   未接入运行链路的原型（含 purge_stale_model_claims.py 会话清理脚本）

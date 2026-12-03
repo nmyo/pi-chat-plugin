@@ -64,7 +64,9 @@ class TelegramGatewayTests(unittest.TestCase):
     def test_media_requires_confirmation_before_download(self):
         source = TELEGRAM.read_text(encoding='utf-8')
         self.assertIn('def remember_media', source)
-        self.assertIn('回复“处理 ', source)
+        # The ask-and-confirm wording lives in shared/media-prompts.json so both
+        # bridges say the same thing; the bridge asks, it does not spell it out.
+        self.assertIn('media.confirm_prompt(kind, size, code)', source)
         self.assertIn("elif text == '忽略':", source)
         self.assertIn('re.fullmatch(r\'处理\\s+[0-9a-f]{8}\', text)', source)
         # the media branch must not call the downloader directly
