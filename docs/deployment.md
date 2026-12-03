@@ -219,6 +219,59 @@ cd "$BRIDGE" && ./check.sh
 
 `/schedule` 由 systemd timer 承载，需要桥接进程有写 `/etc/systemd/system` 和调用 `systemctl` 的权限。以 root 运行时不需额外配置；非 root 需授予相应权限，否则 `/schedule` 会报「当前平台缺少发送入口」。
 
+`/schedule once` 创建的单元**触发后自行删除**：发送成功后由该单元的 `ExecStartPost` 停掉 timer 并删掉两个 `.service`/`.timer` 文件。删文件但不 `systemctl stop` 会留下 `not-found ... active` 的幽灵条目，所以两步都要做；`--no-block` 是因为这个 stop 是从被停的单元内部发起的。`/schedule daily` 不会自删——它本来就要反复触发，删除请手动 `systemctl disable --now <单元名>`。
+
+## 6.2 保留期清理
+
+两个目录只增不减，各有一个保留期（默认 30 天，`PI_RETENTION_DAYS` 可改）：
+
+- `<state>/uploads/<平台>/` — 下载的附件。只为当次对话服务，过期即无用。
+- 会话目录下的 `.trash/` — 用 `/sessions` 或 Pi 删掉的会话，留着是为了可恢复，不是归档。
+
+会话 `.jsonl` **不在清理范围**：那是历史记录，按时间删除和丢数据没有区别。要删会话请显式操作。
+
+清理只删普通文件，不删目录，不跟随符号链接，也不进入 `uploads/<平台>/` 再下一层。文件在遍历和删除之间消失（另一个进程也在清）不会中断本轮。
+
+手动跑一次：
+
+```bash
+python3 "$BRIDGE/shared/retention.py"
+```
+
+它会打印删了什么，以及没东西可删；无人值守的运行必须留下可查的证据。
+
+做成每日任务：
+
+```ini
+# /etc/systemd/system/pi-cleanup.service
+[Unit]
+Description=Remove expired Pi attachments and trashed sessions
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/pi-telegram/plugin/shared/retention.py
+```
+
+```ini
+# /etc/systemd/system/pi-cleanup.timer
+[Unit]
+Description=Daily Pi retention sweep
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now pi-cleanup.timer
+```
+
+计时器不跑也不影响正确性：附件和回收站只是占磁盘，不会被读回。
+
 ## 7. 升级
 
 ```bash

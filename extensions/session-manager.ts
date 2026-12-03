@@ -80,13 +80,25 @@ async function createSchedule(kind: "once" | "daily", when: string, text: string
   if (!text.trim()) return {ok: false, message: "定时内容不能为空。"};
   const name = `pi-${kind}-${Date.now()}`;
   const unitDir = "/etc/systemd/system";
+  // A one-off timer stays loaded after it fires: systemd keeps it `active
+  // (elapsed)` and its two files in /etc/systemd/system forever, so every reminder
+  // left a permanent unit pair behind. The cleanup runs as part of the unit that
+  // just fired and has to do both halves. Deleting the files alone is not enough --
+  // systemd keeps the loaded unit until it is told to stop, which is what leaves a
+  // `not-found ... active` ghost behind. And the stop needs `--no-block`: it is
+  // called from inside the unit being stopped, so waiting for it would hang.
+  // The leading `-` makes systemd ignore the cleanup's exit status, so a failed
+  // cleanup never marks a delivered reminder as failed.
+  const selfClean = kind === "once"
+    ? `\nExecStartPost=-/bin/sh -c 'systemctl disable --now --no-block ${name}.timer; rm -f ${unitDir}/${name}.service ${unitDir}/${name}.timer; systemctl daemon-reload'`
+    : "";
   const service = [
     "[Unit]", `Description=Pi scheduled ${kind} message`, "", "[Service]", "Type=oneshot",
     platform === "qq"
       ? `Environment=PI_NOTIFY_TEXT=${JSON.stringify(text)}\nExecStart=${sender.args} ${sender.file} --notify`
       : `ExecStart=${sender.args} ${sender.file} ${JSON.stringify(text)}`,
-    "", "",
-  ].join("\n");
+    selfClean, "", "",
+  ].filter((line, i, all) => !(line === "" && all[i - 1] === "" && all[i - 2] === "")).join("\n");
   const timer = kind === "once"
     ? ["[Unit]", `Description=One-off Pi message in ${when}`, "", "[Timer]", `OnActiveSec=${when}`, `Unit=${name}.service`, "", "[Install]", "WantedBy=timers.target", ""].join("\n")
     : ["[Unit]", `Description=Daily Pi message at ${when}`, "", "[Timer]", `OnCalendar=*-*-* ${when}:00`, "Persistent=true", `Unit=${name}.service`, "", "[Install]", "WantedBy=timers.target", ""].join("\n");
