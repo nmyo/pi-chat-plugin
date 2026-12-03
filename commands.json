@@ -61,6 +61,12 @@
       "menu": "查看系统状态"
     },
     {
+      "name": "/reload",
+      "owner": "bridge",
+      "help": "重新读取会话（不重启服务）",
+      "menu": "重新读取会话"
+    },
+    {
       "name": "/restart",
       "owner": "bridge",
       "help": "重启服务",

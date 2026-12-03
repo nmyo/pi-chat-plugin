@@ -26,8 +26,12 @@ const fakeFs = {...fs, readFileSync(path, ...args) {
 function spawn() {
   child = new EventEmitter(); child.stdout = new PassThrough(); child.stdin = new PassThrough(); child.exitCode = null;
   child.kill = () => { child.exitCode = 0; child.emit('exit'); };
+  // Record what the bridge writes so a test can tell which child a task reached.
+  child.stdin.on('data', (b) => { child.written = (child.written || '') + b; });
   return child;
 }
+// What the bridge sent to a specific child process.
+function newInputFor(proc) { return proc.written || ''; }
 // The bridge sends through node:https, so the transport is faked at that module.
 const https = makeHttps((options, body) => {
   const path = options.path || '';
@@ -71,6 +75,33 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   child.stdout.write(JSON.stringify({type:'agent_settled'})+String.fromCharCode(10)); await tick();
   assert.ok(replies.some(r=>/无法处理|自动拒绝/.test(r.content)), 'undisplayable approval is reported');
   send('third','third task'); await tick(); assert.match(input,/third task/, 'new task accepted after completion');
+  // Let the third task finish; only then is the channel idle. The busy flag clears
+  // in a promise callback, so it is waited on rather than assumed after one tick.
+  child.stdout.write(JSON.stringify({type:'agent_settled'})+String.fromCharCode(10));
+  for (let i=0; i<40; i++) await tick();
+  // The channel is idle now: /reload replaces the child, the service keeps running.
+  const beforeReload = child;
+  send('reload','/reload'); await tick(); await new Promise(r=>setTimeout(r,100));
+  assert.ok(replies.some(r=>r.msg_id==='reload' && r.content.includes('已重新加载会话')), '/reload is answered: ' + JSON.stringify(replies.filter(r=>r.msg_id==='reload')));
+  assert.notStrictEqual(child, beforeReload, '/reload starts a new child');
+  assert.ok(beforeReload.exitCode !== null, '/reload stops the old child');
+  assert.ok(!replies.some(r=>r.msg_id==='reload' && r.content === '无此命令。'), '/reload is not reported as unknown');
+  let reloadInput=''; child.stdin.on('data', b=>{ reloadInput += b; });
+  send('afterreload','after reload'); await tick();
+  assert.match(reloadInput, /after reload/, 'the message after /reload reaches the new child');
+  child.stdout.write(JSON.stringify({type:'agent_settled'})+String.fromCharCode(10));
+  for (let i=0; i<40; i++) await tick();
+  send('failme','fail me'); await tick();
+  const failedChild = child;
+  failedChild.stdout.write(JSON.stringify({type:'response',id:'qq',success:false,error:'content is not iterable'})+String.fromCharCode(10));
+  await tick();
+  assert.ok(replies.some(r=>r.msg_id==='failme' && r.content==='Pi 请求失败：content is not iterable'), 'the failure reaches the user: ' + JSON.stringify(replies.filter(r=>r.msg_id==='failme')));
+  send('afterfailure','after failure'); await tick();
+  assert.notStrictEqual(child, failedChild, 'a failed turn discards the child so the next turn restarts');
+  assert.ok(failedChild.exitCode !== null, 'the failed child is stopped, not just forgotten');
+  // The message after the failure reached the replacement child, not the dead one.
+  assert.ok(/after failure/.test(String(newInputFor(child))), 'the new turn reaches the new child: ' + JSON.stringify(newInputFor(child)));
+  child.stdout.write(JSON.stringify({type:'agent_settled'})+String.fromCharCode(10)); await tick();
   // Media messages are downloaded then answered; a missing URL is refused locally.
   child.stdout.write(JSON.stringify({type:'agent_settled'})+String.fromCharCode(10)); await tick();
   socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'media2',content:'',attachments:[{url:'',size:10,content_type:'video',filename:'a.mp4'}],author:{user_openid:'owner'}}});
@@ -100,6 +131,15 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   send('remind','1分钟后提醒我喝水'); await tick();
   assert.ok(!replies.some(r=>r.msg_id==='remind' && r.content === '无此命令。'), 'reminder is routed by the bridge');
   send('sched','/schedule once 2m 测试'); await tick();
+  // A task is still running from the /schedule above and nothing has settled it,
+  // so the channel is busy. /reload must refuse: replacing the child would discard
+  // the running turn.
+  const busyChild = child;
+  send('busyreload','/reload'); await tick();
+  assert.strictEqual(child, busyChild, '/reload must not replace a busy child');
+  assert.strictEqual(busyChild.exitCode, null, 'the working child is not stopped');
+  assert.ok(replies.some(r=>r.msg_id==='busyreload' && r.content.includes('已有任务正在运行')), '/reload reports busy: ' + JSON.stringify(replies.filter(r=>r.msg_id==='busyreload')));
+  assert.ok(!replies.some(r=>r.msg_id==='sched' && r.content === '无此命令。'), '/schedule is a known command');
   assert.ok(!replies.some(r=>r.msg_id==='sched' && r.content === '无此命令。'), '/schedule is a known command');
   send('help','/help'); await tick();
   assert.ok(replies.some(r=>r.msg_id==='help' && r.content.includes('/aimodel')), 'help lists commands');

@@ -94,6 +94,19 @@ class Pi:
                    LANG=os.environ.get('LANG', 'C.UTF-8'), PI_APPROVAL_HOST_READY='1')
         args = [config.node, str(ROOT / 'pi-launch.js'), 'telegram']
         self.process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=str(ROOT), env=env, text=True, encoding='utf-8', bufsize=1)
+    def discard(self):
+        """Forget the child so the next ask starts a fresh one.
+
+        A child reads its session once at start; anything repaired on disk since
+        then is invisible to it, and a turn that ended in an error will keep
+        ending in that error until it is replaced.
+        """
+        process, self.process = self.process, None
+        if process is not None and process.poll() is None:
+            try:
+                process.kill()
+            except Exception as exc:
+                logging.error('Could not stop the Pi child (%s)', type(exc).__name__)
     def ask(self, message, images=None):
         if self.process is None or self.process.poll() is not None:
             self.start()
@@ -145,6 +158,10 @@ class Pi:
                     self.process.stdin.flush()
             if event.get('type') == 'response' and event.get('id') == 'telegram':
                 if not event.get('success'):
+                    # A failed turn is not a transient message: this child loaded its
+                    # session at start, so reusing it keeps failing even after the file
+                    # on disk is repaired. Drop it so the next turn starts a fresh one.
+                    self.discard()
                     return 'Pi 请求失败：' + str(event.get('error', '未知错误'))
                 if event.get('data', {}).get('disposition') == 'handled':
                     return '\n'.join(texts)
@@ -156,7 +173,7 @@ class Pi:
                         errors.append(msg['errorMessage'])
             if event.get('type') == 'agent_settled':
                 return '\n'.join(texts) or ('模型请求失败：' + '; '.join(errors) if errors else '')
-        self.process = None
+        self.discard()
         return 'Pi 进程已退出，请稍后重试。'
 
 UPLOAD_DIR = config.uploads_for('telegram')
@@ -425,6 +442,21 @@ while True:
                 send('已连接独立 Pi 会话，具有主机 root 操作权限。')
             elif text == '/status':
                 send(system_status())
+            elif text == '/reload':
+                # Refresh only the Pi child: it reads its session once at start, so a
+                # repaired or rotated session is invisible until it is replaced. The
+                # service, its poll offset and the approval state all survive, which
+                # is the difference from /restart.
+                # Only when idle: replacing a child mid-turn would discard the answer
+                # the user is still waiting for.
+                if busy.locked():
+                    send(BUSY_TEXT)
+                else:
+                    pi.discard()
+                    # Start the replacement now rather than on the next message: the
+                    # reply then means the session was actually re-read, not queued to.
+                    pi.start()
+                    send('已重新加载会话，下一条消息会在新进程里运行。')
             elif text == '/restart':
                 send('正在重启 Telegram 服务，请稍候。')
                 # Acknowledge the restart update before restarting to prevent a loop.

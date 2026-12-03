@@ -118,6 +118,7 @@ systemd 单元示例见 [docs/deployment.md](docs/deployment.md)。
 | `/remember` `/memory` `/forget` | 长期记忆，跨会话和 `/new` 保留（`extensions/memory.ts`） |
 | `/schedule` | 定时提醒，由 `extensions/session-manager.ts` 执行 |
 | `/restart` | 重启当前平台服务 |
+| `/reload` | 重建 Pi 子进程并重新读取会话，不重启服务 |
 
 模型选择双向同步：桥接里切换和 Pi 内切换写同一份 `model-state.json`，启动时据此选模型。
 

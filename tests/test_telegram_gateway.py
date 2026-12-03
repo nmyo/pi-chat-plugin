@@ -68,8 +68,19 @@ class FakeProcess:
         self.stdout = self._lines()
         FakeProcess.instances.append(self)
 
+    # A child that keeps running after a failed request. The bug this guards:
+    # reporting the failure and keeping the process meant every later turn read
+    # the same bad in-memory session and reported the same error forever.
+    alive = True
+
     def poll(self):
-        return None
+        return None if self.alive else 1
+
+    def kill(self):
+        # Modelling the real child: a discarded process must actually be stopped,
+        # not merely forgotten while it holds 50 MB and its stale session.
+        self.killed = True
+        self.alive = False
 
     def write(self, data):
         try:
@@ -256,6 +267,61 @@ class TelegramGatewayTests(unittest.TestCase):
         return harness
 
     # -- typing indicator --------------------------------------------------
+    # -- failures must not poison the channel ------------------------------
+    def test_a_failed_request_discards_the_child_so_the_next_turn_restarts(self):
+        gateway = self.gateway()
+        # The session on disk was repaired or the model changed; this child will
+        # keep answering from what it loaded at start, so it must not be reused.
+        # Queued before the turn: the child reports the failure on its first answer.
+        FakeProcess.pending.append(
+            {'type': 'response', 'id': 'telegram', 'success': False, 'error': 'content is not iterable'})
+        gateway.message(1, 'first')
+        first = gateway.process()
+        gateway.wait_text('Pi 请求失败：content is not iterable')
+        gateway.message(2, 'second')
+        deadline = time.time() + 5
+        while time.time() < deadline and len(FakeProcess.instances) < 2:
+            time.sleep(0.02)
+        self.assertEqual(len(FakeProcess.instances), 2, 'a failed request must not leave the same child in place')
+        self.assertIsNot(FakeProcess.instances[-1], first)
+        self.assertTrue(getattr(first, 'killed', False), 'the failed child must be stopped, not just forgotten')
+        self.assertEqual(gateway.wait_prompt(), 'second', 'the new turn reaches the new child')
+
+    def test_reload_replaces_the_child_without_restarting_the_service(self):
+        gateway = self.gateway()
+        gateway.message(1, 'hello')
+        gateway.wait_prompt()
+        first = gateway.process()
+        gateway.message(2, '/reload')
+        gateway.wait_text('已重新加载会话')
+        deadline = time.time() + 5
+        while time.time() < deadline and len(FakeProcess.instances) < 2:
+            time.sleep(0.02)
+        self.assertEqual(len(FakeProcess.instances), 2, '/reload must start a new child')
+        self.assertIsNot(FakeProcess.instances[-1], first)
+        # The service itself is untouched: only a new child is started.
+        self.assertEqual([run for run in gateway.runs if 'restart' in run], [],
+                         '/reload must not restart the service')
+        gateway.message(3, 'again')
+        self.assertEqual(gateway.wait_prompt(), 'again')
+
+    def test_reload_while_a_task_is_running_is_refused(self):
+        gateway = self.gateway()
+        # A task blocked on an approval holds the busy lock, which is exactly when a
+        # replacement child would throw away the answer the user is waiting for.
+        gateway.emit_next({'type': 'extension_ui_request', 'method': 'confirm',
+                           'title': APPROVAL_TITLE, 'id': 'ui1', 'message': 'test operation'})
+        gateway.message(1, 'long task')
+        first = gateway.process()
+        deadline = time.time() + 5
+        while time.time() < deadline and not any(
+                body.get('reply_markup', {}).get('inline_keyboard') for body in gateway.body_of('sendMessage')):
+            time.sleep(0.02)
+        gateway.message(2, '/reload')
+        gateway.wait_text(BUSY_TEXT)
+        self.assertEqual(len(FakeProcess.instances), 1, '/reload must not replace a busy child')
+        self.assertFalse(getattr(first, 'killed', False), 'the working child was killed')
+
     def test_the_typing_indicator_is_sent_while_a_task_runs(self):
         with self.subTest('typing'):
             gateway = self.gateway()

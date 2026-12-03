@@ -210,7 +210,13 @@ class Pi {
         }
       }
       if(e.type==='response' && e.id==='qq') {
-        if (!e.success) return this.finish('Pi 请求失败：'+(e.error||'未知错误'));
+        if (!e.success) {
+          // A failed turn is not transient: this child read its session once at
+          // start, so it keeps failing after the file on disk is repaired. Drop it
+          // so the next message starts a fresh one.
+          this.discard();
+          return this.finish('Pi 请求失败：'+(e.error||'未知错误'));
+        }
         if(e.data?.disposition==='handled') return this.finish(p.text.join('\n'));
       }
       if(e.type==='message_end' && e.message?.role==='assistant') {
@@ -226,6 +232,14 @@ class Pi {
       }
       if(this.proc===proc){this.proc=null;this.finish('Pi 进程已退出。');}
     });
+  }
+  discard() {
+    // Forget the child so the next ask starts a fresh one. A child reads its
+    // session once at start; anything repaired on disk since then is invisible
+    // to it, and a turn that ended in an error keeps ending in that error.
+    const proc = this.proc;
+    this.proc = null;
+    if (proc && proc.exitCode === null) { try { proc.kill('SIGKILL'); } catch {} }
   }
   finish(text) { if(this.pending){const p=this.pending;this.pending=null;clearTimeout(p.timer);p.resolve(text);} }
   ask(text, images) {
@@ -366,6 +380,17 @@ async function handle(d) {
     await reply(d, '正在重启 QQ 服务，请稍候。');
     await execFileAsync('/usr/bin/systemctl', ['--no-block','restart','pi-qq.service']);
     return;
+  }
+  if (text === '/reload') {
+    // Refresh only the Pi child: it reads its session once at start, so a repaired
+    // or rotated session is invisible until it is replaced. The service, its
+    // socket and the running-task state all survive, unlike /restart.
+    // Known commands reach handle() without the busy check, so this guard lives
+    // here: replacing a child mid-turn would discard the answer being waited for.
+    if (taskBusy) return reply(d, BUSY_TEXT);
+    pi.discard();
+    pi.start();
+    return reply(d, '已重新加载会话，下一条消息会在新进程里运行。');
   }
   if (text === '/start') return reply(d, '已连接独立 QQ Pi 会话，具有主机 root 操作权限。');
   if (text === '/status') return reply(d, await systemStatus());
