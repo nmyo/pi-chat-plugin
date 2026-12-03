@@ -177,7 +177,12 @@ class Pi:
         return 'Pi 进程已退出，请稍后重试。'
 
 UPLOAD_DIR = config.uploads_for('telegram')
-MAX_MEDIA_BYTES = 5 * 1024 ** 3
+# Telegram serves files up to 20MB through getFile; a larger file can be described but
+# never fetched. Checking only our own 5GB cap meant every 20MB..5GB file was accepted,
+# a confirmation code was issued, and the download then failed -- so the authoritative
+# limit is the platform's, enforced from the reported size before getFile is called.
+BOT_API_MAX_BYTES = 20 * 1024 * 1024
+MAX_MEDIA_BYTES = BOT_API_MAX_BYTES
 MIN_FREE_BYTES = 2 * 1024 ** 3
 MEDIA_KINDS = {
     'video': ('.mp4', 'media'), 'video_note': ('.mp4', 'media'), 'animation': ('.mp4', 'animation'),
@@ -289,7 +294,7 @@ def receive_media(kind, value):
     info = api('getFile', {'file_id': file_id})
     size = info.get('file_size') or expected or 0
     if size > MAX_MEDIA_BYTES:
-        return None, '文件超过 5G 上限。'
+        return None, '文件超过 Telegram 的 20MB 下载上限，无法接收。'
     if shutil.disk_usage('/').free - size < MIN_FREE_BYTES:
         return None, '磁盘剩余空间不足，已拒绝接收。'
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
@@ -452,7 +457,8 @@ while True:
             if kind and (not text or promoted):
                 size = file_size_of(kind, value)
                 if size > MAX_MEDIA_BYTES:
-                    send('文件超过 5G 上限。')
+                    send('文件超过 Telegram 的 20MB 下载上限，无法接收。'
+                         '请压缩后重发，或改用更大的上传方式。')
                     continue
                 context = (text or '').strip() if promoted \
                     else with_quote(text or caption_of(msg) or '', msg).strip()

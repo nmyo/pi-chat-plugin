@@ -388,6 +388,25 @@ class TelegramGatewayTests(unittest.TestCase):
         self.assertEqual(gateway.wait_prompt(), 'plain question',
                          'a plain message must not be wrapped or decorated')
 
+    def test_an_oversized_file_is_refused_before_getFile(self):
+        """Telegram only serves 20MB through getFile; the bridge only checked 5GB.
+
+        Calling getFile first meant the bot learned the limit from an exception, and
+        the user got a generic download failure instead of being told the file is too
+        big. The platform limit has to be enforced from the reported size, before the
+        download is attempted.
+        """
+        gateway = self.gateway()
+        big = {'message_id': 21, 'date': 0, 'chat': {'type': 'private', 'id': 42},
+               'from': {'id': 42},
+               'document': {'file_id': 'big', 'file_size': 30 * 1024 * 1024,
+                            'file_name': 'photo.jpg'}}
+        gateway.message(1, reply_to_message=None, **big)
+        text = gateway.wait_text('20')
+        self.assertIn('20', text, 'the Telegram limit must be named')
+        self.assertNotIn('getFile', [c[0] for c in gateway.calls],
+                         'an oversized file must not even be requested')
+
     def test_replying_to_a_photo_offers_that_photo_for_download(self):
         """Replying to an image and asking about it: the image is the question.
 
@@ -548,9 +567,11 @@ class TelegramGatewayTests(unittest.TestCase):
         self.assertNotIn('getFile', gateway.methods())
 
     def test_an_oversized_attachment_is_refused_before_any_confirmation(self):
+        # The cap is Telegram's 20MB, not a 5GB number of our own: the platform limit
+        # is the one that decides whether the download can succeed at all.
         gateway = self.gateway()
         gateway.message(1, video={'file_id': 'f1', 'file_size': 6 * 1024 ** 3})
-        gateway.wait_text('文件超过 5G 上限。')
+        gateway.wait_text('20MB')
         gateway.absent_text('下载并分析')
         self.assertNotIn('getFile', gateway.methods())
 
