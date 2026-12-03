@@ -107,5 +107,88 @@ check('the summary shortens long fields instead of dropping them', () => {
   assert.equal(out.path, '/tmp');
 });
 
+
+// The deny-list only named the readers someone thought of, so `grep .` and
+// `awk 1` printed the api key while `cat` was refused. Anything that can print a
+// protected file must be refused; naming one of a handful of non-printing
+// operations is the only way through.
+check('no reader can print a protected file', () => {
+  const secret = '/root/.pi/agent/auth.json';
+  const readers = [
+    `cat ${secret}`,
+    `head -c 200 ${secret}`,
+    `grep . ${secret}`,
+    `grep -o . ${secret}`,
+    `egrep . ${secret}`,
+    `awk 1 ${secret}`,
+    `sed -n '1,5p' ${secret}`,
+    `dd if=${secret}`,
+    `sort ${secret}`,
+    `nl ${secret}`,
+    `od -c ${secret}`,
+    `xxd ${secret}`,
+    `strings ${secret}`,
+    `cut -c1- ${secret}`,
+    `tr -d x < ${secret}`,
+    `tee /tmp/out < ${secret}`,
+    `tar -xO -f ${secret}`,
+    `python3 -c "import sys;print(open(sys.argv[1]).read())" ${secret}`,
+    `node -e "console.log(require('fs').readFileSync('${secret}','utf8'))"`,
+    `perl -ne 'print' ${secret}`,
+    `zcat ${secret}`,
+    `diff ${secret} /dev/null`,
+    `cmp -l ${secret} /dev/null`,
+    // A wildcard reaches the files without naming any of them.
+    'sed -n p /root/.pi/agent/*.json',
+    'awk 1 /root/.pi/agent/*.json',
+  ];
+  for (const command of readers) {
+    assert.equal(action('bash', {command}), 'refuse', command);
+  }
+});
+
+// The other half of a default-deny: operations that cannot print contents keep
+// working, so a task is not blocked just for looking at the directory.
+check('non-printing operations on a protected file still work', () => {
+  const secret = '/root/.pi/agent/auth.json';
+  for (const command of [
+    'ls /root/.pi/agent',
+    `ls -l ${secret}`,
+    `stat ${secret}`,
+    `wc -c ${secret}`,
+    `grep -l apiKey ${secret}`,
+    `md5sum ${secret}`,
+    'ls /root/.pi/agent/*.json',
+  ]) {
+    assert.equal(action('bash', {command}), 'allow', command);
+  }
+});
+
+// Chaining is what turns two safe operations into a leak: the second command is
+// not covered by whatever made the first one safe.
+check('chaining a secret read after a safe command is still refused', () => {
+  const secret = '/root/.pi/agent/auth.json';
+  for (const command of [
+    `ls /root/.pi/agent && cat ${secret}`,
+    `stat ${secret}; head -c 10 ${secret}`,
+    `ls ${secret} | xargs cat`,
+    `echo x > /tmp/y; grep . ${secret}`,
+  ]) {
+    assert.equal(action('bash', {command}), 'refuse', command);
+  }
+});
+
+// Writing the file is not a read, but clobbering auth.json destroys the only
+// copy of the key. The path check was computed and then only applied to reads.
+check('write and edit cannot touch a protected file', () => {
+  for (const name of ['auth.json', 'models.json', 'models-store.json']) {
+    const path = `/root/.pi/agent/${name}`;
+    assert.equal(action('write', {path, content: '{}'}), 'refuse', `write ${name}`);
+    assert.equal(action('edit', {path, oldText: 'a', newText: 'b'}), 'refuse', `edit ${name}`);
+  }
+  assert.equal(action('write', {path: '/tmp/x', content: 'ok'}), 'allow');
+  assert.equal(action('edit', {path: '/tmp/x', oldText: 'a', newText: 'b'}), 'allow');
+});
+
 if (failures) { console.log(`\n${failures} approval gate check(s) failed`); process.exit(1); }
 console.log('\nall approval gate checks passed');

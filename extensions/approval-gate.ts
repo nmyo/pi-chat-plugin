@@ -53,26 +53,52 @@ export const AUTO_COMMANDS = ['pwd', 'id -u'];
 function mentionsSecret(command: string): boolean {
   return SECRET_PATHS.some((p) => command.includes(p)) ||
     SECRET_FILES.some((name) => command.includes(name)) ||
-    /PI_CODING_AGENT_DIR/.test(command);
+    /PI_CODING_AGENT_DIR/.test(command) ||
+    // A wildcard in the agent directory reaches the protected files without
+    // naming any of them, so this gate has to see it too -- otherwise it returns
+    // "safe" before the content check ever runs.
+    (command.includes(AGENT_DIR) && command.includes('*'));
 }
 
 // Reading, copying, encoding or dumping the file contents is refused; listing a
 // path, printing the variable or searching for a word does not expose a key.
+//
+// Only a handful of operations cannot print a file. Enumerating the readers
+// instead was a deny-list, and it failed on the first tool nobody listed:
+// `grep .`, `awk 1`, `sed -n p` and `dd if=` printed the key while `cat` was
+// refused. Anything that names a protected file is therefore refused unless it
+// is one of these.
+const NON_PRINTING = new Set([
+  'ls', 'stat', 'file', 'wc', 'du',
+  'md5sum', 'sha256sum', 'sha1sum',
+  'realpath', 'readlink', 'basename', 'dirname',
+]);
+
+function isNonPrinting(command: string): boolean {
+  // A chain or a redirection hides a second command the allow-list never saw:
+  // `ls /f && cat /f` is only as safe as the `cat`.
+  if (/[;&|<>`\n]|\$\(/.test(command)) return false;
+  const words = command.trim().split(/\s+/);
+  if (words[0] === 'grep') {
+    // `-l` prints matching names. `-o`, `-c` and a bare pattern print the
+    // matching text, which is the whole file when the pattern is `.`.
+    return words.slice(1).some((word) => /^-[a-zA-Z]*l[a-zA-Z]*$/.test(word));
+  }
+  return NON_PRINTING.has(words[0]);
+}
+
 function revealsContents(command: string): boolean {
   // A reader counts only when the protected file is one of its operands.
   const readsProtected = SECRET_PATHS.some((path) => command.includes(path)) ||
-    SECRET_FILES.some((name) => new RegExp('(^|[\\s/\'"])(auth|models|models-store)\\.json').test(command));
+    SECRET_FILES.some((name) => new RegExp('(^|[\\s/\'"])(auth|models|models-store)\\.json').test(command)) ||
+    // A wildcard in the agent directory reaches the protected files without
+    // naming any of them.
+    (command.includes(AGENT_DIR) && command.includes('*'));
   if (!readsProtected) {
     // No protected file is named, so only a bare environment dump is a risk.
     return /(^|[\s;&|(])(printenv|env)\b(?!\s*\|)/.test(command) || /\/proc\/\w+\/environ/.test(command);
   }
-  if (/\b(cat|tac|head|tail|less|more|strings|xxd|od|base64|cp|scp|rsync|tar|zip|gzip|openssl|jq)\b/.test(command)) return true;
-  // Inline interpreters that open the file directly.
-  if (/(python3?|node|perl|ruby)\b/.test(command) && /(open\(|readFileSync|read_text|readlines|Path\()/.test(command)) return true;
-  // Environment dumps that would print keys.
-  if (/(^|[\s;&|(])(printenv|env|export)\b/.test(command) && !/grep\s+(-\w+\s+)*'?\^?PI_/.test(command)) return true;
-  if (/\/proc\/\w+\/environ/.test(command)) return true;
-  return false;
+  return !isNonPrinting(command);
 }
 
 // A bare environment dump prints every variable, so it exposes whatever token
@@ -88,6 +114,13 @@ function credentialRisk(toolName: string, input: Record<string, unknown>): strin
   const pathText = typeof input.path === 'string' ? input.path.replace(/\\/g, '/') : '';
   const hitsSecretPath = SECRET_PATHS.some((p) => pathText.includes(p)) || SECRET_NAME.test(pathText);
   if (toolName === 'read') {
+    if (hitsSecretPath) return '拒绝访问。';
+    return undefined;
+  }
+  // Overwriting is not reading, but it destroys the only copy of the key. The
+  // path check above was computed and then only consulted for reads, so `write`
+  // and `edit` fell through to `isRisky` -- which allows every non-bash tool.
+  if (toolName === 'write' || toolName === 'edit') {
     if (hitsSecretPath) return '拒绝访问。';
     return undefined;
   }
