@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { readdir, lstat, readFile, access } from "node:fs/promises";
+import { readdir, lstat, readFile, access, writeFile, mkdir } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
@@ -123,7 +123,9 @@ async function createSchedule(kind: "once" | "daily", when: string, text: string
       }
     } catch { /* the timer exists; the time is only a hint */ }
     return {ok: true, message: `已创建定时任务 ${name}（平台 ${platform}）${fireAt ? "，触发时间 " + fireAt : ""}。`};
-  } catch {
+  } catch (e) {
+    // Same reasoning: the reply stays plain, the journal keeps the cause.
+    process.stderr.write(`[schedule] 创建失败：${e instanceof Error ? e.message : String(e)}\n`);
     return {ok: false, message: "创建定时任务失败。"};
   }
 }
@@ -141,7 +143,11 @@ async function recordModel(model: { provider: string; id: string } | undefined):
     try { current = await readFile(MODEL_STATE_FILE, "utf-8"); } catch { /* first write */ }
     if (current === body) return;
     await writeFile(MODEL_STATE_FILE, body, {mode: 0o600});
-  } catch { /* the record is a convenience; never fail a turn over it */ }
+  } catch (e) {
+    // The record is a convenience and must never fail a turn, but silence hid a
+    // missing import for a long time: the switch reported success and was lost.
+    process.stderr.write(`[model-state] 写入 ${MODEL_STATE_FILE} 失败：${e instanceof Error ? e.message : String(e)}\n`);
+  }
 }
 
 export default function (pi: ExtensionAPI) {

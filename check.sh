@@ -27,6 +27,7 @@ fi
 "$NODE" tests/test_model_capability.mjs
 "$NODE" tests/test_schedule_cleanup.mjs
 "$NODE" tests/test_extension_wiring.mjs
+"$NODE" tests/test_session_commands.mjs
 "$PYTHON" -m unittest -v \
   tests.test_approval tests.test_policy tests.test_executor \
   tests.test_telegram_gateway tests.test_telegram_logging tests.test_pi_launch \
@@ -35,5 +36,5 @@ fi
   tests.test_media tests.test_media_wiring tests.test_retention \
   tests.test_bridge_env tests.test_telegram_api tests.test_notify \
   tests.test_cli tests.test_supervisor tests.test_features_doc \
-  tests.test_reply_wording
+  tests.test_reply_wording tests.test_no_missing_imports
 printf '\nOffline checks passed. Pi RPC and real platform tests were not run.\n'

@@ -120,7 +120,9 @@
 - 定时消息不能用被动回复接口（`msg_id` 已过期），QQ 走主动发送 `notifyActive`，需要机器人有主动消息权限。
 - 发送失败要报错，不静默丢弃。
 
-**测试**：`tests/test_schedule_cleanup.mjs`、`tests/test_notify.py`、`tests/test_telegram_api.py`、`tests/test_qq_gateway.js`（提醒路由）。
+**测试**：`tests/test_session_commands.mjs`（`/schedule` 的 handler：参数校验、真的写出 unit 文件、日报用 `OnCalendar`、一次性用偏移）、`tests/test_schedule_cleanup.mjs`、`tests/test_notify.py`、`tests/test_telegram_api.py`、`tests/test_qq_gateway.js`（提醒路由）。
+
+这一项抓到过的真实问题：`extensions/session-manager.ts` 调用了 `writeFile` 和 `mkdir` 却没 import，异常被「创建定时任务失败。」的 catch 吞掉——**每一次 `/schedule` 都必然失败**，而单元测试只检查拼出来的 unit 文本，从不调用 handler，所以一直是绿的。
 
 ---
 
@@ -134,7 +136,9 @@
 - 状态文件是唯一真相源，桥接按它传 `--provider`/`--model`。
 - 切换后历史里旧的模型名会过时；`prototypes/purge_stale_model_claims.py` 负责清理这些声明（追加式修正，不改写旧行）。
 
-**测试**：`tests/test_model_switch.py`、`tests/test_model_capability.mjs`、`tests/test_purge_stale_model_claims.py`、`tests/test_purge_projection.mjs`。
+**测试**：`tests/test_session_commands.mjs`（`/aimodel` 的 handler：列表、非法参数、越界、不可达拒绝、成功后写入 `model-state.json`）、`tests/test_model_switch.py`、`tests/test_model_capability.mjs`、`tests/test_purge_stale_model_claims.py`、`tests/test_purge_projection.mjs`。
+
+同一处 import 缺失也让 `recordModel` 静默失败：在 Pi 内用 `/model` 或 Ctrl+P 切换后，选择没有写进 `model-state.json`，下次启动又回到旧模型。`recordModel` 的 catch 现在把原因写进 stderr，用户看到的仍是普通提示。
 
 ---
 
@@ -165,7 +169,7 @@
 
 **为什么需要 `/reload`**：子进程启动时只读一次会话，磁盘上修好的内容对它不可见。
 
-**测试**：`tests/test_telegram_gateway.py::test_reload_replaces_the_child_without_restarting_the_service`、`tests/test_qq_gateway.js`（reload、忙时拒绝）。
+**测试**：`tests/test_session_commands.mjs`（`/new` 必须经 `ctx.newSession` 且确认从新上下文发出；`/sessions` 列表与 help）、`tests/test_telegram_gateway.py::test_reload_replaces_the_child_without_restarting_the_service`、`tests/test_qq_gateway.js`（reload、忙时拒绝）。
 
 ---
 
@@ -216,6 +220,25 @@
 - QQ 的引用消息：平台无此概念。
 - 系统级隔离：审批是应用层控制，批准的命令不受进一步限制。
 - 远程推送：本机部署，未配置远端。
+
+---
+
+## 测试能覆盖到哪，覆盖不到哪
+
+不要看到「168 项通过」就以为线上路径被验过。真实的边界是：
+
+| 层次 | 怎么验 | 在 `check.sh` 里吗 |
+| --- | --- | --- |
+| 纯逻辑（解析、文案、状态文件） | 单元测试，无网络 | 是 |
+| 桥接与扩展的行为 | 用桩替代平台和子进程，调用真实代码 | 是 |
+| 真实 Pi RPC + 真实模型 + 真实审批 | `python3 -m unittest tests.test_rpc_gate`（4 项，实际起 `cli.js --mode rpc`） | **否**，需要模型与网络，手动跑 |
+| 真实 Telegram / QQ 收发 | 只能在真机上人工验证 | 否 |
+
+已知缺口，登记在此以免被当成「已覆盖」：
+
+- **QQ 的 `/restart` 没有自动化测试**：它会 `systemctl restart` 自己所在的线上服务，在测试里跑等于重启生产。只能在真机验证一次。
+- **线上收发没有自动化**：图片链路、引用、审批按钮的真实往返靠人工。已知的两个确定性 bug（引用图片未被提升、20MB 上限）就是人工发现的。
+- **`test_rpc_gate` 不在 CI**：它是唯一端到端抓住「扩展在真 Pi 里不工作」的测试，值得在改动 `approval-gate.ts` 或 `pi-launch.js` 后手动跑一次。
 
 ---
 
