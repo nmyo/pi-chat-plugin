@@ -4,8 +4,11 @@ The bridges already derive their command list from the file, but Pi registers it
 commands by hand in the extensions. Nothing compared the two, and they had
 already drifted (the catalogue promised session cleanup that does not exist).
 """
+import functools
 import json
 import re
+import shutil
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -18,18 +21,29 @@ def catalog():
     return json.loads(CATALOG.read_text(encoding='utf-8'))
 
 
+@functools.lru_cache(maxsize=1)
 def registered_in_pi():
-    names = set()
-    for path in EXTENSIONS.glob('*.ts'):
-        source = path.read_text(encoding='utf-8')
-        names.update(re.findall(r'registerCommand\(\s*["\']([a-z-]+)["\']', source))
-    return names
+    """Install the extensions for real and record what they register.
+
+    A regex over the source finds names inside conditions and dead branches that
+    never run, so it cannot tell a registered command from a mentioned one.
+    """
+    node = shutil.which('node') or 'node'
+    result = subprocess.run(
+        [node, str(ROOT / 'tests' / 'registered_commands.mjs')],
+        capture_output=True, text=True, timeout=120, check=True,
+    )
+    return set(json.loads(result.stdout))
 
 
 class CommandCatalogTests(unittest.TestCase):
     def setUp(self):
         self.data = catalog()
         self.names = [c['name'] for c in self.data['commands']]
+
+    def test_the_registration_capture_actually_found_commands(self):
+        # Every comparison below is vacuous if the helper returned nothing.
+        self.assertTrue(registered_in_pi(), 'no commands were captured from the extensions')
 
     def entries(self):
         return {c['name']: c for c in self.data['commands']}

@@ -1,7 +1,10 @@
-"""Guards the consolidation: both bridges must use one catalog, one status report
-and one Telegram send path, and the memory/session commands must stay registered.
+"""Guards the consolidations that have no behavioural test: one catalog, one
+status report, one schedule pattern.
 
-These are source-level contracts. They do not start either gateway.
+Only cross-file contracts live here. Assertions that a command is registered, or
+that a value reaches the model, are covered by running the extension and the
+gateway (tests/test_extension_wiring.mjs, tests/test_notify.py), because reading
+the source for a call cannot tell a live call from a dead one.
 """
 import json
 import subprocess
@@ -12,7 +15,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 BRIDGE_TELEGRAM = 'bridges/telegram.py'
 BRIDGE_QQ = 'bridges/qq.js'
-BRIDGE_NOTIFY = 'bridges/notify.py'
 
 
 def read(name):
@@ -43,36 +45,6 @@ class SharedSourcesTests(unittest.TestCase):
         qq = read(BRIDGE_QQ)
         self.assertIn("'status.py'", qq)
         self.assertNotIn('/proc/meminfo', qq)
-
-    def test_telegram_send_path_is_shared(self):
-        notify = read(BRIDGE_NOTIFY)
-        self.assertIn('from shared.telegram_api import send_message', notify)
-        self.assertNotIn('api.telegram.org', notify)
-        bridge = read(BRIDGE_TELEGRAM)
-        self.assertIn('telegram_api.send_message(text, USER_ID)', bridge)
-        self.assertNotIn('def api(method, data):', bridge)
-
-    def test_memory_and_session_commands_are_registered(self):
-        # Memory behaviour lives in its own module; the session manager only wires it
-        # in, so this asserts the split rather than one file having everything.
-        memory = read('extensions/memory.ts')
-        for command in ['remember', 'memory', 'forget']:
-            self.assertIn(f'pi.registerCommand("{command}"', memory)
-        source = read('extensions/session-manager.ts')
-        self.assertIn('pi.registerCommand("new"', source)
-        self.assertIn('registerMemoryCommands(pi)', source)
-        self.assertNotIn('pi.registerCommand("remember"', source)
-        # Memory is injected every turn, so deleting an entry takes effect at once.
-        self.assertIn('memoryBlock()', source)
-        self.assertIn('before_agent_start', source)
-        # Injection must go through the system prompt only. Returning a message
-        # stores a copy in the session, where it survives /forget and repeats
-        # once per turn.
-        handler = source[source.index('before_agent_start'):source.index('pi.on("model_select"')]
-        self.assertNotIn('customType', handler)
-        self.assertNotIn('message:', handler)
-        # The new-session confirmation must come from the replacement context.
-        self.assertIn('withSession: async (next)', source)
 
     def test_status_report_runs_and_has_expected_shape(self):
         result = subprocess.run(['python3', str(ROOT / 'shared' / 'status.py')], capture_output=True, text=True, check=True)

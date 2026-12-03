@@ -235,4 +235,6 @@ G2 过、G3 不过 = 桥接正常但模型或凭据有问题，去查 `pi-defaul
 
 布局：`bridges/` 平台入口，`shared/` 共用模块，`lib/` 路径与配置解析，`extensions/` Pi 扩展，`prototypes/` 未接入链路的原型，`tests/` 全部测试。新增文件按角色入目录。
 
+测试要跑真实代码路径。读源码再断言字符串只在**没有行为等价物**时才用：跨语言一致性（`BRIDGE_ENV`）、禁止第二份实现（`assertNotIn`）。这类测试必须先断言提取/捕获结果非空，否则改名或改结构后测试会空转通过。
+
 Issues 与 spec 以 Markdown 存放在 `.scratch/`（已被 git 忽略）。见 `docs/agents/issue-tracker.md`、`docs/agents/triage-labels.md`、`docs/agents/domain.md`。

@@ -1,0 +1,27 @@
+'use strict';
+// Prints the command names the extensions actually register, as JSON.
+//
+// Used by tests/test_command_catalog.py instead of a regex over the source: a
+// command wrapped in a condition, or a registration that never runs, still reads
+// as registered when you grep for the call.
+import {mkdtemp, copyFile, readdir} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+
+const ROOT = new URL('..', import.meta.url).pathname;
+const dir = await mkdtemp(join(tmpdir(), 'registered-'));
+for (const name of await readdir(join(ROOT, 'extensions'))) {
+  if (!name.endsWith('.ts')) continue;
+  // The entry point is loaded as .mts, matching the other extension tests.
+  const target = name === 'session-manager.ts' ? 'session-manager.mts' : name;
+  await copyFile(join(ROOT, 'extensions', name), join(dir, target));
+}
+
+const {default: install} = await import(join(dir, 'session-manager.mts'));
+const names = new Set();
+install({
+  on() {},
+  registerCommand: (name) => { names.add(name); },
+  setModel: async () => {},
+});
+process.stdout.write(JSON.stringify([...names].sort()));
