@@ -39,7 +39,11 @@ CLAIM = re.compile(
 # id counts: these entries also carry file contents and docs that mention OpenAI.
 STALE_MODEL_LIST = re.compile(r'\bgpt-[0-9][\w.-]*', re.IGNORECASE)
 # Keeps the tool call/result pair intact and says why the output is gone.
-REPLACED_RESULT = {'type': 'text', 'text': '[此处原本是已删除模型的清单或输出，已清理。]'}
+# Pi's projection reads `replacement.content`, so a replacement has to be shaped
+# like a message body. A bare content part (`{'type': 'text', ...}`) projects to
+# `content: undefined`, and every model call in that session then dies with
+# "content is not iterable" -- which is what happened to the first version.
+REPLACED_RESULT = {'content': [{'type': 'text', 'text': '[此处原本是已删除模型的清单或输出，已清理。]'}]}
 
 
 def text_of(entry):
@@ -129,7 +133,7 @@ def plan(entries):
             else:
                 keep = [b for b in body if b.get('type') != 'thinking']
                 if keep:
-                    targets.append((entry, match.group(0), keep))
+                    targets.append((entry, match.group(0), {'content': keep}))
         elif role == 'toolResult':
             match = STALE_MODEL_LIST.search(text_of(entry))
             if match:

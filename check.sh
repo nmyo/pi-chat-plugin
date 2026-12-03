@@ -23,6 +23,7 @@ fi
 "$NODE" tests/test_memory_commands.mjs
 "$NODE" tests/test_probe_endpoint.mjs
 "$NODE" tests/test_approval_gate.mjs
+"$NODE" tests/test_purge_projection.mjs
 "$NODE" tests/test_model_capability.mjs
 "$NODE" tests/test_schedule_cleanup.mjs
 "$NODE" tests/test_extension_wiring.mjs

@@ -104,7 +104,9 @@ class Section(unittest.TestCase):
         targets = purge.plan(rows)
         self.assertEqual(len(targets), 1)
         replacement = targets[0][2]
-        self.assertEqual(replacement, [{'type': 'text', 'text': 'ccproxy/deepseek/deepseek-v4.1-flash'}])
+        # Pi reads `replacement.content`; the part list alone would project to
+        # `content: undefined`. The Node test pins the same shape against Pi itself.
+        self.assertEqual(replacement, {'content': [{'type': 'text', 'text': 'ccproxy/deepseek/deepseek-v4.1-flash'}]})
 
     def test_tool_result_is_replaced_never_hidden(self):
         """Hiding one half of a toolCall/toolResult pair breaks replay."""
