@@ -10,11 +10,44 @@ const path = require('path');
 // The bridge lives in bridges/; shared modules and data files sit at the repo root.
 const ROOT = path.join(__dirname, '..');
 const {config: paths, readSettings} = require(path.join(ROOT, 'lib', 'config.js'));
-const settings = readSettings();
-const config = settings.qq;
-const appId = fs.readFileSync(config.appid_file,'utf8').trim();
-const secret = fs.readFileSync(config.secret_file,'utf8').trim();
-const owner = fs.readFileSync(config.user_openid_file,'utf8').trim();
+// Everything below assumes the host is configured. When it is not, say which
+// file is wrong and how to fix it, then stop: a stack trace on stderr reads as a
+// crash to a person and gives an agent nothing to act on.
+function loadStartupConfig() {
+  const settings = readSettings();
+  const platform = settings.qq;
+  if (!platform || typeof platform !== 'object') {
+    throw new Error('平台配置里没有 qq 这一段。加上 {"qq": {"appid_file": ..., "secret_file": ..., "user_openid_file": ..., "session_dir": ...}}，字段说明见 docs/deployment.md 第 3 节。');
+  }
+  const readCredential = (file, what) => {
+    if (!file) throw new Error(`qq 配置缺 ${what} 文件路径。`);
+    try {
+      const value = fs.readFileSync(file, 'utf8').trim();
+      if (!value) throw new Error(`文件是空的`);
+      return value;
+    } catch (error) {
+      throw new Error(`读不了 qq 的 ${what}（${file}）：${error.message}。请把真实值写进这个文件，权限设成 600。`);
+    }
+  };
+  return {
+    config: platform,
+    appId: readCredential(platform.appid_file, 'AppID'),
+    secret: readCredential(platform.secret_file, 'AppSecret'),
+    owner: readCredential(platform.user_openid_file, 'owner openid'),
+  };
+}
+
+let startup;
+try {
+  startup = loadStartupConfig();
+} catch (error) {
+  console.error(`[qq] ${error.message}`);
+  process.exit(1);
+}
+const config = startup.config;
+const appId = startup.appId;
+const secret = startup.secret;
+const owner = startup.owner;
 let token, expires = 0, session, seq = null, ws, heartbeat, ack = true;
 let taskBusy = false;
 const seen = new Map();

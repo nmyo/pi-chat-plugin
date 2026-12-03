@@ -212,6 +212,28 @@
 
 ---
 
+## 13. 给 agent 的配置接口
+
+面向「由 agent 部署这台机器」的场景。三条命令都不提问、可重复执行、带 `--json`，退出码只有 0（没问题）和 1（有问题）。
+
+| 命令 | 作用 | 边界 |
+|---|---|---|
+| `doctor --json` | 逐项报告就绪状态 | `ok` 表示没有任何失败；`blocking_ok` 表示能启动；`needs_human` 点名必须由人处理的项。不打印凭据内容 |
+| `init --json` | 探测本机路径写配置骨架 | 不覆盖已有文件（除非 `--force`）；不生成任何凭据值，`user_id` 写 0 当占位 |
+| `selftest --json` | 真启动一次桥接并观察几秒 | 只证明「进程能起来」，不证明端到端收发；跑完不留进程 |
+
+`--platform telegram|qq` 可限定范围。**必须找人的三件事**：申请凭据（BotFather / QQ 开放平台）、填写凭据值、决定授权白名单——`needs_human` 会精确点名。
+
+对应测试：`tests/test_cli_agent.py`（19 项，驱动真实 CLI 子进程）、`tests/test_agent_setup_doc.py`（13 项，把 `docs/agent-setup.md` 的承诺与真实输出比对，含 `package.json` 的 `pi.extensions` 清单）、`tests/test_startup_config.py`（7 项，未配置主机给一行提示而不是栈追踪）。
+
+抓到过的真实问题：
+
+- `check` 在安装包里执行 `check.sh`，而该文件不在发布白名单，安装后直接 `cannot open`。改成：检出跑测试套件，安装包跑真实安装自检。
+- `doctor` 的 `ok` 只统计阻断项，凭据缺失时报 `ok: true`，agent 会告诉用户「配好了」而首条消息必失败。改为 `ok` 要求全部通过，另给 `blocking_ok`。
+- `options.platforms || Object.keys(...)`：空数组是真值，导致凭据检查整个被跳过。已修。
+- `pi.extensions` 曾漏声明 `memory.ts`；但补进去反而让 Pi 报「does not export a valid factory function」，因为它是被 `session-manager.ts` 导入注册的模块，不是独立扩展。真正的规则是「声明了的必须有默认导出」，测试据此锁定。
+- 未配置主机上两个桥接原本抛 Node/Python 原始异常或栈追踪。改为一行提示 + 退出码 1。
+
 ## 尚未实现（明确不在清单内）
 
 写在这里是为了不再被反复问起，也避免有人以为坏了：

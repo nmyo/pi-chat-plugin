@@ -53,10 +53,34 @@ def read_settings():
     """Return the platform records.
 
     PI_BRIDGE_CONFIG carries the JSON itself so a container can inject the
-    configuration without writing a file.
+    configuration without writing a file. A missing or malformed file raises one
+    sentence naming the next step, because both bridges call this before they can
+    do anything and a traceback tells neither a person nor an agent what to fix.
     """
     inline = os.environ.get("PI_BRIDGE_CONFIG")
+    source = "PI_BRIDGE_CONFIG" if inline else str(config.platform_config)
     if inline:
-        return json.loads(inline)
-    with open(config.platform_config, encoding="utf-8") as handle:
-        return json.load(handle)
+        text = inline
+    else:
+        try:
+            text = config.platform_config.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            raise ValueError(
+                f"找不到平台配置文件 {config.platform_config}。"
+                "请创建它并填入账号与会话目录，或用 PI_BRIDGE_CONFIG 直接传 JSON。"
+                "字段说明见 docs/deployment.md 第 3 节。"
+            ) from None
+        except OSError as error:
+            raise ValueError(
+                f"读不了平台配置文件 {config.platform_config}：{error}。"
+            ) from None
+    try:
+        settings = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise ValueError(f"平台配置 {source} 不是合法 JSON：{error}。") from None
+    if not isinstance(settings, dict):
+        raise ValueError(
+            f"平台配置 {source} 必须是一个 JSON 对象，"
+            '例如 {"telegram": {...}, "qq": {...}}。'
+        )
+    return settings

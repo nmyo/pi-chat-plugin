@@ -231,6 +231,16 @@ G2 过、G3 不过 = 桥接正常但模型或凭据有问题，去查 `pi-defaul
 - 不要在未通过第 4 步时 enable 服务。
 - 不要为了"让检查通过"而放宽判据。
 
+## 给 agent 的接口
+
+配置与自检由 `bridges/cli.js` 暴露，契约写在 `docs/agent-setup.md`：
+
+- `pi-chat-bridge doctor --json`：逐项就绪状态。`ok` 表示没有任何失败，`blocking_ok` 表示能启动，`needs_human` 表示必须找人。
+- `pi-chat-bridge init --json`：探测本机路径写配置骨架，不覆盖已有文件，不生成凭据。
+- `pi-chat-bridge selftest --json`：真启动一次桥接，几秒内退出即失败。
+
+这三条不提问、可重复执行、退出码只有 0/1。改动它们要同步 `docs/agent-setup.md` 与 `tests/test_cli_agent.py` / `tests/test_agent_setup_doc.py`。
+
 ## 开发约定（不用于安装）
 
 布局：`bridges/` 平台入口，`shared/` 共用模块，`lib/` 路径与配置解析，`extensions/` Pi 扩展，`prototypes/` 未接入链路的原型，`tests/` 全部测试。新增文件按角色入目录。

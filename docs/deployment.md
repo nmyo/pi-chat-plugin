@@ -12,6 +12,40 @@
 
 Pi 的模型凭据由 Pi 自己管理，桥接不读取也不保存，只传递路径。
 
+## 能否交给 agent 自主配置
+
+可以交给 agent，条件是它用下面这套命令，而不是自己读文档猜。这四条命令不提问、可重复执行、带 `--json`，退出码只有 0（没问题）和 1（有问题）。
+
+```bash
+pi-chat-bridge doctor   # 逐项报告就绪状态；加 --json 给机器读
+pi-chat-bridge init     # 探测本机路径，写出两份配置骨架；不覆盖已有文件
+pi-chat-bridge selftest # 真的启动每个已配置的桥接，几秒内退出即算失败
+```
+
+**agent 的工作流**（每一步都能自己判断成败）：
+
+1. `pi-chat-bridge init --json` —— 自动探测 `node`、Pi CLI、`work_dir`、`agent_dir`，写出 `pi-defaults.json` 与 `platforms.json`（后者权限 0600，因为里面有用户 ID 和路径）。已存在的文件不覆盖，要覆盖得显式 `--force`。
+2. `pi-chat-bridge doctor --json` —— 读 `failed` 数组逐条修。每条失败都带 `fix` 字段说明下一步。
+3. 改 `platforms.json`、装 systemd unit、`systemctl enable --now`。
+4. `pi-chat-bridge selftest --json` —— 这一步才真的验证「能跑」：它会启动桥接等几秒，如果几秒内就退出，说明配置或凭据有问题，`stderr` 字段里带着桥接自己说的原因。
+5. 跑通后 `doctor` 返回 `ok: true`，`failed` 为空。
+
+**必须停下来找人的三件事**，`doctor --json` 的 `needs_human` 字段会精确点名：
+
+- **拿凭据**：Telegram 要找 @BotFather 建 bot 拿 token；QQ 要去官方开放平台建应用拿 AppID/Secret，还要拿到自己的 openid。涉及账号登录、平台审核、有时要实名，agent 无法代劳。
+- **填凭据本身**：应该由人直接写进文件（`sudo sh -c 'printf %s "…" > /etc/pi-chat-bridge/telegram-token'`），权限 600。不要让 token 经过对话——聊天记录会留存。
+- **定授权白名单**：`user_id` / owner openid 决定谁能用这个机器人。填错等于开放给陌生人，这是安全决定，要人确认。
+
+**`sudo`**：如果 agent 不是 root 且没有免密 sudo，写 `/etc` 和装 unit 会失败。这不是它能绕过的，需要人给权限或代跑。
+
+**结论**：agent 能自己完成「除凭据外全部就绪」，并且能自己证明做到了——`doctor` 全绿、`selftest` 通过。到了凭据这一步它会停，把 `needs_human` 里的项交给用户。想让它一路跑完，需要事先把凭据写进约定路径并明确授权；即便如此，也应该让人来填值，而不是让 agent 生成或转述。
+
+### 为什么 `ok` 不等于「能启动」
+
+`doctor --json` 返回两个字段：`ok` 表示**没有任何一项失败**，`blocking_ok` 表示**没有阻断启动的问题**。凭据缺失属于阻断项，所以两者都是 false。分开是因为凭据可以由人后补，而「文件缺了」只能重装——agent 需要区分「等人」和「自己修」。
+
+`selftest` 补的是另一类缺口：文件检查全过、但 token 被平台拒绝。那种情况只有真启动才能发现。
+
 ## 1. 安装包
 
 ```bash
@@ -217,8 +251,8 @@ RestartSec=5
 `cli.js` 只是 `spawn` 对应桥接并转发退出码，所以下面这种 `ExecStart` 与经 `cli.js` 等价：
 
 ```ini
-ExecStart=/usr/bin/python3 -u /opt/pi-telegram/plugin/bridges/telegram.py
-ExecStart=/usr/bin/node /opt/pi-telegram/plugin/bridges/qq.js
+ExecStart=/usr/bin/python3 -u /opt/pi-chat-bridge/bridges/telegram.py
+ExecStart=/usr/bin/node /opt/pi-chat-bridge/bridges/qq.js
 ```
 
 `-u` 让 Python 不缓冲，`journalctl` 才能及时看到输出。这种做法少一层进程，
@@ -282,7 +316,7 @@ Description=Remove expired Pi attachments and trashed sessions
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 /opt/pi-telegram/plugin/shared/retention.py
+ExecStart=/usr/bin/python3 /opt/pi-chat-bridge/shared/retention.py
 ```
 
 ```ini

@@ -27,7 +27,8 @@
     "LICENSE",
     "docs/usage.md",
     "docs/deployment.md",
-    "docs/features.md"
+    "docs/features.md",
+    "docs/agent-setup.md"
   ],
   "keywords": [
     "pi-package",
@@ -35,7 +36,8 @@
     "telegram",
     "qq",
     "bridge",
-    "bot"
+    "bot",
+    "pi-extension"
   ],
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": ">=1.7.0"
@@ -55,7 +57,8 @@
   "homepage": "https://github.com/nmyo/pi-chat-plugin#readme",
   "pi": {
     "extensions": [
-      "./extensions/session-manager.ts"
+      "./extensions/session-manager.ts",
+      "./extensions/approval-gate.ts"
     ]
   },
   "scripts": {

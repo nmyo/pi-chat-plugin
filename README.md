@@ -12,7 +12,7 @@ QQ ───────┴─> bridges/qq.js ───────┘
 
 ## 安装
 
-交给 agent 自动完成，见 [HANDOFF.md](HANDOFF.md)（给人看）和 [AGENTS.md](AGENTS.md)（给 agent 执行）。手动安装见 [docs/deployment.md](docs/deployment.md)。
+交给 agent 自动完成，见 [docs/agent-setup.md](docs/agent-setup.md)（命令契约）和 [HANDOFF.md](HANDOFF.md)（给人看怎么交）。手动安装见 [docs/deployment.md](docs/deployment.md)。
 
 ```bash
 npm install -g pi-chat-bridge
@@ -156,12 +156,13 @@ systemd 单元示例见 [docs/deployment.md](docs/deployment.md)。
 | [AGENTS.md](AGENTS.md) | agent | 安装的执行步骤与完成判据 |
 | [docs/features.md](docs/features.md) | 人 / agent | **功能清单**：每项怎么触发、边界、对应测试。增删功能必须同步更新 |
 | [docs/usage.md](docs/usage.md) | 人 | 日常用法的完整说明 |
+| [docs/agent-setup.md](docs/agent-setup.md) | agent | 给 agent 的命令契约、JSON 字段、必须找人的边界 |
 | [docs/deployment.md](docs/deployment.md) | 人 | 手动部署、systemd、排障 |
 
 ## 开发
 
 ```bash
-./check.sh                                   # 离线语法与单元测试，158 个用例
+./check.sh                                   # 离线语法与单元测试，218 个用例
 python3 -m unittest tests.test_rpc_gate      # 真实 RPC 审批冒烟测试，需要网络
 ./status-check.sh                            # 只读查看服务状态
 ```

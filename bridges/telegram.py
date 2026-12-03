@@ -22,11 +22,41 @@ from shared import media, telegram_api
 from shared.approval import Approvals
 from shared.status import status_text as system_status
 
-CONFIG = read_settings()['telegram']
-USER_ID = CONFIG['user_id']
+# Configuration is read once at import time, so a host that is not set up yet must
+# get one actionable line instead of a traceback: a person reads a traceback as a
+# crash, and an agent has nothing to act on.
+def _startup_config():
+    try:
+        settings = read_settings()
+    except Exception as error:  # noqa: BLE001 - re-raised as one readable line
+        sys.exit(f"[telegram] {error}")
+    platform = settings.get("telegram")
+    if not isinstance(platform, dict):
+        sys.exit('[telegram] 平台配置里没有 telegram 这一段。加上 '
+                 '{"telegram": {"user_id": ..., "token_file": ..., "session_dir": ...}}，'
+                 '字段说明见 docs/deployment.md 第 3 节。')
+    return platform
+
+
+CONFIG = _startup_config()
+
+
+def _credential(read, what, hint):
+    try:
+        value = read()
+    except Exception as error:  # noqa: BLE001 - re-raised as one readable line
+        sys.exit(f"[telegram] 读不了 {what}：{error}。{hint}")
+    if not value:
+        sys.exit(f"[telegram] {what}是空的。{hint}")
+    return value
+
+
+USER_ID = _credential(lambda: CONFIG['user_id'], 'user_id',
+                      '填你的数字用户 ID，不是用户名。')
 # Credential lookup, request shape and chunking live in one module shared with the
 # scheduled sender; TOKEN is only needed to build file download URLs.
-TOKEN = telegram_api.token()
+TOKEN = _credential(telegram_api.token, 'bot token',
+                    '把真实 token 写进 token_file，权限设成 600。')
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s')
 # The approval protocol is shared with the gate and the QQ bridge so the title
 # they match and the lifetime they honour cannot drift apart.
