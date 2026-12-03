@@ -138,7 +138,7 @@ systemd 单元示例见 [docs/deployment.md](docs/deployment.md)。
 ## 安全边界
 
 - **凭据**：`agent_dir` 下的 `auth.json`、`models.json`、`models-store.json` 读取请求直接拒绝，不进入审批流程（`extensions/approval-gate.ts`）。
-- **审批**：`approval-gate.ts` 是应用层控制，防止误操作，**不是系统级隔离**。批准的命令及其子进程不受进一步限制。当前只审查删除类操作。
+- **审批**：`approval-gate.ts` 是应用层控制，防止误操作，**不是系统级隔离**。批准的命令及其子进程不受进一步限制。只审查会造成不可逆损失的操作：`rm`/`rmdir`/`shred`/`unlink`/`find -delete`/`truncate`/`git clean`/`DROP`，以及**覆盖一个已存在文件**的 `>` 重定向（新建文件不审）。
 - **子进程环境**：桥接只向 Pi 转发白名单环境变量，避免把无关凭据带进子进程。
 - **权限**：状态与凭据文件建议 0600。两个桥接通常需要 root（Pi agent 目录在 `/root` 下）。
 

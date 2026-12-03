@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 
@@ -151,10 +151,37 @@ export const DELETE_PATTERNS: RegExp[] = [
   /(^|[\s;&|(])truncate\b/,
   /(^|[\s;&|(])git\s+clean\b/,
   /\bDROP\s+(TABLE|DATABASE)\b/i,
-  // Overwriting a file outside the workspace risks replacing system files.
-  // Discarding output (2>/dev/null, &>, >/dev/null) is not a deletion.
-  /(^|[^2&])>\s*\/(?!dev\/)/,
 ];
+
+// `>` into a path that already exists destroys its contents, which is the same
+// loss as `rm`. Creating a file is the ordinary way to write scratch output, so
+// the target's existence — not the presence of `>` — is what decides. Appending
+// (`>>`) and discarding (`2>`, `&>`, `/dev/*`) keep whatever was there.
+//
+// A redirect target is resolved against the Pi child's cwd, which is the
+// configured work_dir: that is where the shell will write it. `2>`/`1>` keep a
+// digit before the operator and are not modelled, because those are diagnostics
+// fingers into a log file rather than an intent to destroy it.
+const REDIRECT = /(?:^|[^0-9>])(>>?)\s*(?:"([^"]*)"|'([^']*)'|([^\s;&|<>]+))/g;
+
+export function overwritesExisting(command: string): boolean {
+  for (const match of command.matchAll(REDIRECT)) {
+    const [, operator, quoted, single, bare] = match;
+    if (operator !== '>') continue;
+    const raw = (quoted ?? single ?? bare ?? '').trim();
+    // Devices are not storage: writing to them destroys nothing.
+    if (!raw || raw.startsWith('/dev/')) continue;
+    // A variable or substitution hides the real target, which may be any file
+    // on the machine. Refusing to guess is the only safe answer.
+    if (/[$`]/.test(raw)) return true;
+    const path = raw.startsWith('~/') ? raw.replace('~', process.env.HOME || '~') : raw;
+    const resolved = path.startsWith('/') ? path : `${process.cwd()}/${path}`;
+    try {
+      if (existsSync(resolved)) return true;
+    } catch { /* unreadable path: treat as absent */ }
+  }
+  return false;
+}
 
 // Bound each string field so a long file body or script still yields a readable
 // summary; the operation itself is unchanged.
@@ -171,7 +198,7 @@ export function shorten(input: Record<string, unknown>): Record<string, unknown>
 function isRisky(toolName: string, input: Record<string, unknown>): boolean {
   if (toolName !== 'bash') return false;
   const command = typeof input.command === 'string' ? input.command : '';
-  return DELETE_PATTERNS.some((pattern) => pattern.test(command));
+  return DELETE_PATTERNS.some((pattern) => pattern.test(command)) || overwritesExisting(command);
 }
 
 export type Decision =
@@ -200,7 +227,10 @@ export function decide(toolName: string, input: unknown, opts?: { hostReady?: bo
     if (AUTO_COMMANDS.includes(command.trim()) && onlyPlainKeys) return { action: 'allow' };
   }
   if (!isRisky(toolName, fields)) return { action: 'allow' };
-  return { action: 'ask', reason: '删除操作需要确认。' };
+  // The reason shows up in the approval prompt, so it names the loss rather than
+  // the mechanism: a redirect into an existing file is not an `rm`, but the file
+  // is gone either way.
+  return { action: 'ask', reason: '删除或覆盖操作需要确认。' };
 }
 
 export default function (pi: ExtensionAPI) {
