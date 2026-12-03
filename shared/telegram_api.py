@@ -31,7 +31,8 @@ def load_config():
 def token():
     global _token
     if _token is None:
-        _token = open(load_config()['token_file'], encoding='utf-8').read().strip()
+        with open(load_config()['token_file'], encoding='utf-8') as handle:
+            _token = handle.read().strip()
     return _token
 
 

@@ -1,214 +1,452 @@
-import builtins
-import io
+"""Runs the real gateway against a stubbed Telegram API and a stubbed Pi.
+
+Every assertion here comes from what the bridge did with a message: what it sent
+back, what it handed to Pi, what it refused to download. Reading the source for
+`send('无此命令。')` cannot tell a live branch from a dead one, and it silently
+survives reordering the branches.
+
+Nothing touches the network or the host state: the config, the token file, the
+session directory and the memory file all live in a temporary directory, and both
+`urllib.request.urlopen` and `subprocess` are replaced.
+"""
 import json
+import os
 import queue
 import runpy
+import shutil
+import tempfile
 import threading
 import time
-import os
 import unittest
-from unittest.mock import patch
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 TELEGRAM = ROOT / 'bridges' / 'telegram.py'
 CATALOG_FILE = ROOT / 'commands.json'
 
+STARTUP_TEXT = '机器人服务已启动。'
+BUSY_TEXT = '已有任务正在运行或等待审批，请处理后重试。'
+APPROVAL_TITLE = '操作审批（具有进程当前权限）'
+
+
 class StopGateway(BaseException):
     pass
 
-class TelegramGatewayTests(unittest.TestCase):
-    def test_typing_indicator_is_wired_and_uses_send_chat_action(self):
-        source = TELEGRAM.read_text(encoding='utf-8')
-        self.assertIn("sendChatAction", source)
-        self.assertIn("'action': 'typing'", source)
-        self.assertIn('send(ask_with_typing(text, images))', source)
 
-    def test_unknown_command_is_answered_locally(self):
-        source = TELEGRAM.read_text(encoding='utf-8')
-        self.assertIn("send('无此命令。')", source)
-        index = source.index("send('无此命令。')")
-        self.assertLess(source.index('KNOWN_COMMANDS = '), index)
-        self.assertIn("text.split()[0] not in KNOWN_COMMANDS", source)
+class Response:
+    def __init__(self, data):
+        self.data = data
 
-    def test_builtins_are_answered_before_the_unknown_command_check(self):
-        """Both bridges answer /help, /start, /status the same way, in one order."""
-        source = TELEGRAM.read_text(encoding='utf-8')
-        unknown = source.index("send('无此命令。')")
-        for builtin in ('/help', '/start', '/status', '/restart'):
-            branch = f"text.split()[0] == '{builtin}'" if builtin == '/help' else f"text == '{builtin}'"
-            self.assertIn(branch, source)
-            self.assertLess(source.index(branch), unknown, f'{builtin} is answered after the unknown-command check')
+    def __enter__(self):
+        return self
 
-    def test_reminder_phrase_is_parsed_once(self):
-        source = TELEGRAM.read_text(encoding='utf-8')
-        # The definition line is not a call.
-        calls = [line for line in source.splitlines() if 'schedule_from_text(text)' in line and not line.strip().startswith('def ')]
-        self.assertEqual(len(calls), 1, calls)
+    def __exit__(self, *args):
+        return False
 
-    def test_paths_are_not_commands(self):
-        source = TELEGRAM.read_text(encoding='utf-8')
-        self.assertIn('def is_command(text):', source)
-        self.assertIn("re.fullmatch(r'/[A-Za-z][A-Za-z0-9_-]*', first)", source)
-        self.assertIn('is_command(text) and text.split()[0] not in KNOWN_COMMANDS', source)
+    def read(self):
+        return json.dumps(self.data).encode()
 
-    def test_media_limits_and_kinds(self):
-        source = TELEGRAM.read_text(encoding='utf-8')
-        self.assertIn('MAX_MEDIA_BYTES = 5 * 1024 ** 3', source)
-        self.assertIn('MIN_FREE_BYTES = 2 * 1024 ** 3', source)
-        for kind in ["'video'", "'photo'", "'document'", "'audio'", "'voice'"]:
-            self.assertIn(kind, source)
-        self.assertIn('文件超过 5G 上限。', source)
-        self.assertIn('磁盘剩余空间不足，已拒绝接收。', source)
 
-    def test_media_requires_confirmation_before_download(self):
-        source = TELEGRAM.read_text(encoding='utf-8')
-        self.assertIn('def remember_media', source)
-        # The ask-and-confirm wording lives in shared/media-prompts.json so both
-        # bridges say the same thing; the bridge asks, it does not spell it out.
-        self.assertIn('media.confirm_prompt(kind, size, code)', source)
-        self.assertIn("elif text == '忽略':", source)
-        self.assertIn('re.fullmatch(r\'处理\\s+[0-9a-f]{8}\', text)', source)
-        # the media branch must not call the downloader directly
-        branch = source[source.index('if not text:'):source.index("elif re.fullmatch(r'处理")]
-        self.assertNotIn('receive_media(', branch)
+class FakeProcess:
+    """A Pi child that reports prompts and settles, with no model behind it."""
 
-    def test_approval_title_matches_prefix_only(self):
-        source = TELEGRAM.read_text(encoding='utf-8')
-        self.assertIn("startswith(APPROVAL_TITLE)", source)
-        self.assertNotIn("event.get('title') == '操作审批", source)
+    instances = []
+    # Events queued before the child exists belong to its first turn; the bridge
+    # writes the prompt and reads stdout in the same call, so queueing after the
+    # prompt has been read would arrive one turn late.
+    pending = []
 
-    def test_reminder_phrase_maps_to_schedule(self):
-        source = TELEGRAM.read_text(encoding='utf-8')
-        self.assertIn('def schedule_from_text', source)
-        self.assertIn('SCHEDULE_HINT', source)
-        self.assertIn("return '/schedule once ' + delay", source)
+    def __init__(self, *args, **kwargs):
+        self.prompts = []
+        self.responses = []
+        self._ui = queue.Queue()
+        while FakeProcess.pending:
+            self._ui.put(FakeProcess.pending.pop(0))
+        self._prompt = threading.Event()
+        self.stdin = self
+        self.stdout = self._lines()
+        FakeProcess.instances.append(self)
 
-    def test_schedule_is_a_known_command(self):
-        # The catalog is the single source for both bridges.
-        catalog = json.loads(CATALOG_FILE.read_text(encoding='utf-8'))
-        names = [c['name'] for c in catalog['commands']]
-        self.assertIn('/schedule', names)
-        self.assertIn('创建定时消息', ''.join(c.get('help', '') for c in catalog['commands']))
+    def poll(self):
+        return None
 
-    def test_help_lists_bridge_commands(self):
-        source = TELEGRAM.read_text(encoding='utf-8')
-        self.assertIn('HELP_TEXT', source)
-        self.assertIn('send(HELP_TEXT)', source)
-        self.assertIn('commands.json', source)
-        catalog = json.loads(CATALOG_FILE.read_text(encoding='utf-8'))
-        names = [c['name'] for c in catalog['commands']]
-        for command in ['/start', '/aimodel', '/sessions', '/status', '/restart', '/new', '/remember', '/memory', '/forget']:
-            self.assertIn(command, names)
+    def write(self, data):
+        try:
+            payload = json.loads(data)
+        except ValueError:
+            return
+        if payload.get('type') == 'extension_ui_response':
+            self.responses.append(payload)
+            return
+        self.prompts.append(payload.get('message', ''))
+        self._prompt.set()
 
-    def test_busy_task_and_denial(self):
-        updates = queue.Queue()
-        sent = queue.Queue()
-        pid_ready = threading.Event()
-        approval_sent = threading.Event()
-        responded = threading.Event()
-        held = threading.Event()
-        first_task_delivered = threading.Event()
-        delivered = threading.Event()
-        trace = []
-        prompts = []
-        class FakeProcess:
-            def __init__(self, *args, **kwargs):
-                self.stdin = self
-                self.stdout = self.lines()
-                pid_ready.set()
-            def poll(self): return None
-            def write(self, data):
-                trace.append('write:' + data[:20])
+    def flush(self):
+        pass
+
+    def emit(self, event):
+        """Queue an event for the next turn's stdout stream."""
+        self._ui.put(event)
+
+    def _lines(self):
+        while True:
+            if not self._prompt.wait(5):
+                continue
+            self._prompt.clear()
+            while True:
                 try:
-                    prompts.append(json.loads(data).get('message'))
-                except ValueError:
-                    pass
-                if 'extension_ui_response' in data:
-                    responded.set()
-            def flush(self): pass
-            def lines(self):
-                delivered.wait(5)
-                trace.append('lines')
-                yield json.dumps({'type':'extension_ui_request','method':'confirm','title':'操作审批（具有进程当前权限）\n破坏性、提权、服务或外发操作需要确认。','id':'ui1','message':'test operation'})
-                approval_sent.wait(10)
-                responded.wait(10)
-                held.set()
-                yield json.dumps({'type':'agent_settled'})
-        class Response:
-            def __init__(self, data): self.data = data
-            def __enter__(self): return self
-            def __exit__(self, *args): pass
-            def read(self): return json.dumps(self.data).encode()
-        last_keyboard = {}
-        approval_pending = []
-        seen_updates = []
-        texts_seen = []
-        def urlopen(req, timeout=None):
-            method = req.full_url.rsplit('/', 1)[-1]
-            body = json.loads(req.data)
-            if method == 'getUpdates':
-                item = updates.get(timeout=3)
-                if item is None: raise StopGateway()
-                seen_updates.append(item.get('update_id'))
-                return Response({'ok':True,'result':[item]})
-            if method in ('sendMessage', 'editMessageText'):
-                if body.get('reply_markup') == {'inline_keyboard': []}: approval_pending.clear()
-            if method == 'sendMessage':
-                texts_seen.append(body['text'][:20])
-                if 'reply_markup' in body:
-                    last_keyboard.clear(); last_keyboard.update(body)
-                    approval_pending.append(body['reply_markup'])
-                    approval_sent.set()
-                sent.put(body['text'])
-                # The real sendMessage returns a Message object, not a bare true.
-                return Response({'ok':True,'result':{'message_id':len(texts_seen)}})
-            return Response({'ok':True,'result':True})
-        real_open = builtins.open
-        def open_file(path, *args, **kwargs):
-            if path == '/etc/pi-telegram/platforms.json': return io.StringIO(json.dumps({'telegram':{'user_id':42,'token_file':'/fake/token','session_dir':'/tmp'}}))
-            if path == '/fake/token': return io.StringIO('fake')
-            return real_open(path,*args,**kwargs)
-        def update(i, text): return {'update_id':i,'message':{'chat':{'type':'private','id':42},'from':{'id':42},'text':text}}
-        def gateway():
-            try: runpy.run_path(str(TELEGRAM),run_name='__test_gateway__')
-            except StopGateway: pass
-        # The bridge resolves its config through lib/config.py, which honours
-        # PI_BRIDGE_CONFIG before ever touching the host's platforms.json.
-        inline = json.dumps({'telegram':{'user_id':42,'token_file':'/fake/token','session_dir':'/tmp'}})
-        env = patch.dict(os.environ, {'PI_BRIDGE_CONFIG': inline})
-        env.start()
-        with patch('builtins.open',side_effect=open_file), patch('urllib.request.urlopen',side_effect=urlopen), patch('subprocess.Popen',FakeProcess):
-            thread = threading.Thread(target=gateway,daemon=True); thread.start()
+                    event = self._ui.get_nowait()
+                except queue.Empty:
+                    break
+                yield json.dumps(event)
+            yield json.dumps({'type': 'agent_settled'})
+
+
+class Gateway:
+    """One gateway process worth of state, started and stopped per test."""
+
+    def __init__(self, case):
+        self.case = case
+        self.dir = tempfile.mkdtemp(prefix='tg-gateway-')
+        token_file = os.path.join(self.dir, 'token')
+        with open(token_file, 'w', encoding='utf-8') as handle:
+            handle.write('fake-token')
+        self.config = {'telegram': {
+            'user_id': 42,
+            'token_file': token_file,
+            'session_dir': os.path.join(self.dir, 'sessions'),
+        }}
+        self.updates = queue.Queue()
+        self.sent = []
+        self.calls = []
+        self.runs = []
+        self._thread = None
+        self._patches = []
+
+    # -- Telegram and subprocess stubs -------------------------------------
+    def urlopen(self, request, timeout=None):
+        method = request.full_url.rsplit('/', 1)[-1]
+        body = json.loads(request.data) if request.data else {}
+        self.calls.append((method, body))
+        if method == 'getUpdates':
+            if body.get('timeout') == 0:
+                return Response({'ok': True, 'result': []})
+            item = self.updates.get()
+            if item is None:
+                raise StopGateway()
+            return Response({'ok': True, 'result': [item]})
+        if method == 'sendMessage':
+            self.sent.append(body['text'])
+            return Response({'ok': True, 'result': {'message_id': len(self.sent)}})
+        return Response({'ok': True, 'result': True})
+
+    def subprocess_run(self, args, **kwargs):
+        self.runs.append(args)
+        return type('Result', (), {'returncode': 0})()
+
+    # -- lifecycle ---------------------------------------------------------
+    def start(self):
+        FakeProcess.instances = []
+        env = patch.dict(os.environ, {
+            'PI_BRIDGE_CONFIG': json.dumps(self.config),
+            'PI_BRIDGE_STATE_DIR': self.dir,
+            'PI_MEMORY_FILE': os.path.join(self.dir, 'memory.json'),
+        })
+        self._patches = [
+            env,
+            patch('urllib.request.urlopen', side_effect=self.urlopen),
+            patch('subprocess.run', side_effect=self.subprocess_run),
+            patch('subprocess.Popen', FakeProcess),
+        ]
+        for item in self._patches:
+            item.start()
+
+        def run():
             try:
-                self.assertEqual(sent.get(timeout=2),'机器人服务已启动。')
-                delivered.set()
-                updates.put(update(1,'first task'))
-                self.assertTrue(pid_ready.wait(2))
-                self.assertTrue(approval_sent.wait(3), 'approval message with buttons is sent')
-                keyboard = last_keyboard.get('reply_markup',{}).get('inline_keyboard',[])
-                self.assertEqual([b['text'] for b in keyboard[0]],['同意','拒绝'])
-                code = keyboard[0][1]['callback_data'].split(':',1)[1]
-                updates.put(update(2,'second task'))
-                busy = False
-                deadline = time.time() + 3
-                while time.time() < deadline and not busy:
-                    try:
-                        busy = sent.get(timeout=0.5) == '已有任务正在运行或等待审批，请处理后重试。'
-                    except queue.Empty:
-                        continue
-                self.assertTrue(busy or approval_pending, 'second task is either told busy or awaited by its approval')
-                updates.put({'update_id':3,'callback_query':{'id':'cb1','data':'deny:'+code,'from':{'id':42},'message':{'message_id':501,'chat':{'id':42},'text':'操作审批'}}})
-                self.assertTrue(responded.wait(3), 'deny button reaches Pi')
-            finally:
-                env.stop()
-                updates.put(None)
-                try:
-                    deadline = time.time() + 5
-                    while thread.is_alive() and time.time() < deadline:
-                        updates.put(None); time.sleep(0.05)
-                    self.assertFalse(thread.is_alive(), 'gateway stops after shutdown')
-                finally:
-                    held.set()
+                runpy.run_path(str(TELEGRAM), run_name='__test_gateway__')
+            except StopGateway:
+                pass
 
-if __name__ == '__main__': unittest.main()
+        self._thread = threading.Thread(target=run, daemon=True)
+        self._thread.start()
+        self.wait_text(STARTUP_TEXT, 10)
+
+    def stop(self):
+        self.updates.put(None)
+        if self._thread is not None:
+            self._thread.join(5)
+        for item in reversed(self._patches):
+            item.stop()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def __enter__(self):
+        self.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.stop()
+        return False
+
+    # -- driving -----------------------------------------------------------
+    def emit_next(self, event):
+        """Queue an extension_ui_request for the next turn, before Pi is started."""
+        if FakeProcess.instances:
+            FakeProcess.instances[-1].emit(event)
+        else:
+            FakeProcess.pending.append(event)
+
+    def message(self, update_id, text=None, **fields):
+        message = {'chat': {'type': 'private', 'id': 42}, 'from': {'id': 42}}
+        if text is not None:
+            message['text'] = text
+        message.update(fields)
+        self.updates.put({'update_id': update_id, 'message': message})
+
+    def callback(self, update_id, data):
+        self.updates.put({'update_id': update_id, 'callback_query': {
+            'id': 'cb%d' % update_id, 'data': data, 'from': {'id': 42},
+            'message': {'message_id': 501, 'chat': {'id': 42}, 'text': APPROVAL_TITLE},
+        }})
+
+    # -- reading -----------------------------------------------------------
+    def wait_text(self, needle, timeout=10):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            for text in list(self.sent):
+                if needle in text:
+                    return text
+            time.sleep(0.02)
+        self.case.fail('%r was never sent; got %r' % (needle, self.sent))
+
+    def absent_text(self, needle, settle=0.4):
+        time.sleep(settle)
+        for text in list(self.sent):
+            self.case.assertNotIn(needle, text)
+
+    def process(self, timeout=5):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if FakeProcess.instances:
+                return FakeProcess.instances[-1]
+            time.sleep(0.02)
+        self.case.fail('Pi was never started')
+
+    def wait_prompt(self, timeout=5):
+        process = self.process(timeout)
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if process.prompts:
+                return process.prompts[-1]
+            time.sleep(0.02)
+        self.case.fail('nothing was handed to Pi')
+
+    def methods(self):
+        return [method for method, _ in self.calls]
+
+    def body_of(self, method):
+        return [body for name, body in self.calls if name == method]
+
+
+class TelegramGatewayTests(unittest.TestCase):
+    def gateway(self):
+        harness = Gateway(self)
+        self.addCleanup(harness.stop)
+        harness.start()
+        return harness
+
+    # -- typing indicator --------------------------------------------------
+    def test_the_typing_indicator_is_sent_while_a_task_runs(self):
+        with self.subTest('typing'):
+            gateway = self.gateway()
+            gateway.message(1, 'hello')
+            gateway.wait_prompt()
+            gateway.wait_text('没有收到模型回复')
+            actions = [body.get('action') for body in gateway.body_of('sendChatAction')]
+            self.assertIn('typing', actions)
+            self.assertIn(42, [body.get('chat_id') for body in gateway.body_of('sendChatAction')])
+
+    # -- local answers -----------------------------------------------------
+    def test_an_unknown_command_is_answered_without_starting_pi(self):
+        gateway = self.gateway()
+        gateway.message(1, '/nope')
+        gateway.wait_text('无此命令。')
+        self.assertEqual(FakeProcess.instances, [], 'an unknown command must not reach the model')
+
+    def test_the_builtins_are_answered_without_starting_pi(self):
+        gateway = self.gateway()
+        gateway.message(1, '/help')
+        help_text = gateway.wait_text('/schedule')
+        for entry in json.loads(CATALOG_FILE.read_text(encoding='utf-8'))['commands']:
+            if entry.get('help'):
+                self.assertIn(entry['name'], help_text, '%s is missing from /help' % entry['name'])
+        gateway.message(2, '/start')
+        gateway.wait_text('已连接独立 Pi 会话')
+        gateway.message(3, '/status')
+        gateway.wait_text('系统负载')
+        self.assertEqual(FakeProcess.instances, [], 'a builtin must not reach the model')
+
+    def test_restart_acknowledges_then_asks_systemd_to_restart(self):
+        gateway = self.gateway()
+        gateway.message(1, '/restart')
+        gateway.wait_text('正在重启 Telegram 服务')
+        deadline = time.time() + 5
+        while time.time() < deadline and not gateway.runs:
+            time.sleep(0.02)
+        self.assertTrue(gateway.runs, 'systemctl was never asked to restart')
+        self.assertEqual(gateway.runs[0][-1], 'pi-telegram.service')
+        self.assertIn('restart', gateway.runs[0])
+
+    def test_a_path_is_a_message_not_a_command(self):
+        gateway = self.gateway()
+        gateway.message(1, '/var/log 是什么')
+        self.assertEqual(gateway.wait_prompt(), '/var/log 是什么')
+        gateway.absent_text('无此命令。')
+
+    def test_a_command_with_arguments_still_reaches_the_model(self):
+        # `/schedule` is a known pi command; the bridge must not answer it itself.
+        gateway = self.gateway()
+        gateway.message(1, '/schedule once 5m 喝水')
+        self.assertEqual(gateway.wait_prompt(), '/schedule once 5m 喝水')
+        gateway.absent_text('无此命令。')
+
+    # -- reminder phrases --------------------------------------------------
+    def test_a_reminder_phrase_becomes_a_schedule_command(self):
+        gateway = self.gateway()
+        gateway.message(1, '5分钟后提醒我喝水')
+        self.assertEqual(gateway.wait_prompt(), '/schedule once 5m 喝水')
+
+    def test_the_reminder_units_are_converted(self):
+        cases = [
+            ('10秒后提醒我收衣服', '/schedule once 10s 收衣服'),
+            ('2小时后提醒我开会', '/schedule once 2h 开会'),
+            ('3分钟后提醒我', '/schedule once 3m 时间到了'),
+        ]
+        gateway = self.gateway()
+        for index, (text, expected) in enumerate(cases):
+            gateway.message(index + 1, text)
+            deadline = time.time() + 5
+            while time.time() < deadline and len(gateway.process().prompts) <= index:
+                time.sleep(0.02)
+            self.assertEqual(gateway.process().prompts[index], expected)
+
+    def test_a_phrase_without_the_reminder_verb_is_an_ordinary_message(self):
+        # "5分钟后 喝水" is a statement, not an instruction to schedule anything.
+        gateway = self.gateway()
+        gateway.message(1, '5分钟后 喝水')
+        self.assertEqual(gateway.wait_prompt(), '5分钟后 喝水')
+
+    # -- attachments -------------------------------------------------------
+    def test_a_photo_asks_through_the_shared_wording_before_downloading(self):
+        gateway = self.gateway()
+        gateway.message(1, photo=[{'file_id': 'f1', 'file_size': 2 * 1024 * 1024, 'width': 1, 'height': 1}])
+        gateway.wait_text('下载并分析')
+        self.assertNotIn('getFile', gateway.methods(), 'the file must not be fetched before confirmation')
+        self.assertEqual(FakeProcess.instances, [], 'confirmation comes before anything reaches the model')
+
+    def test_ignoring_an_attachment_downloads_nothing(self):
+        gateway = self.gateway()
+        gateway.message(1, photo=[{'file_id': 'f1', 'file_size': 1024, 'width': 1, 'height': 1}])
+        gateway.wait_text('下载并分析')
+        gateway.message(2, '忽略')
+        gateway.wait_text('已忽略，未保存。')
+        self.assertNotIn('getFile', gateway.methods())
+
+    def test_an_oversized_attachment_is_refused_before_any_confirmation(self):
+        gateway = self.gateway()
+        gateway.message(1, video={'file_id': 'f1', 'file_size': 6 * 1024 ** 3})
+        gateway.wait_text('文件超过 5G 上限。')
+        gateway.absent_text('下载并分析')
+        self.assertNotIn('getFile', gateway.methods())
+
+    def test_every_supported_attachment_kind_is_recognised(self):
+        gateway = self.gateway()
+        samples = {
+            'photo': [{'file_id': 'p', 'file_size': 1000, 'width': 1, 'height': 1}],
+            'video': {'file_id': 'v', 'file_size': 1000},
+            'document': {'file_id': 'd', 'file_size': 1000, 'file_name': 'a.pdf'},
+            'audio': {'file_id': 'a', 'file_size': 1000},
+            'voice': {'file_id': 'o', 'file_size': 1000},
+        }
+        before = len(gateway.sent)
+        for index, (kind, value) in enumerate(samples.items()):
+            gateway.message(index + 1, **{kind: value})
+            deadline = time.time() + 5
+            while time.time() < deadline and len(gateway.sent) <= before + index:
+                time.sleep(0.02)
+            self.assertGreater(len(gateway.sent), before + index, '%s was not recognised' % kind)
+        for text in gateway.sent[before:]:
+            self.assertIn('下载并分析', text)
+
+    def test_text_without_an_attachment_is_not_treated_as_media(self):
+        gateway = self.gateway()
+        gateway.message(1, '这张图好看吗')
+        self.assertEqual(gateway.wait_prompt(), '这张图好看吗')
+
+    # -- approvals ---------------------------------------------------------
+    def test_only_the_approval_title_becomes_buttons(self):
+        gateway = self.gateway()
+        gateway.message(1, 'hello')
+        process = gateway.process()
+        gateway.wait_prompt()
+        # A confirmation with an unrelated title is not an approval: the bridge must
+        # decline it instead of showing the destructive-operation buttons.
+        process.emit({'type': 'extension_ui_request', 'method': 'confirm',
+                      'title': '保存到记忆？', 'id': 'ui-other', 'message': '要保存吗'})
+        gateway.message(2, 'world')
+        deadline = time.time() + 5
+        while time.time() < deadline and not any(r.get('id') == 'ui-other' for r in process.responses):
+            time.sleep(0.02)
+        other = [r for r in process.responses if r.get('id') == 'ui-other']
+        self.assertTrue(other, 'the unrelated confirmation was never answered')
+        self.assertTrue(other[0].get('cancelled'))
+        self.assertFalse(
+            [body for body in gateway.body_of('sendMessage') if body.get('reply_markup', {}).get('inline_keyboard')],
+            'an unrelated confirmation must not produce approval buttons')
+        # The approval title itself, with extra text appended, is an approval.
+        process.emit({'type': 'extension_ui_request', 'method': 'confirm',
+                      'title': APPROVAL_TITLE + '\n破坏性操作需要确认。',
+                      'id': 'ui-approval', 'message': 'rm -rf /tmp/x'})
+        gateway.message(3, 'again')
+        deadline = time.time() + 5
+        while time.time() < deadline and not any(
+                body.get('reply_markup', {}).get('inline_keyboard') for body in gateway.body_of('sendMessage')):
+            time.sleep(0.02)
+        buttons = [body['reply_markup']['inline_keyboard'][0]
+                   for body in gateway.body_of('sendMessage')
+                   if body.get('reply_markup', {}).get('inline_keyboard')]
+        self.assertTrue(buttons, 'the approval message with buttons was never sent')
+        self.assertEqual([b['text'] for b in buttons[0]], ['同意', '拒绝'])
+
+    # -- busy lock ---------------------------------------------------------
+    def test_busy_task_and_denial(self):
+        """A task that is waiting for approval makes the next message report busy."""
+        gateway = self.gateway()
+        gateway.emit_next({'type': 'extension_ui_request', 'method': 'confirm',
+                           'title': APPROVAL_TITLE, 'id': 'ui1', 'message': 'test operation'})
+        gateway.message(1, 'first task')
+        process = gateway.process()
+        deadline = time.time() + 5
+        while time.time() < deadline and not any(
+                body.get('reply_markup', {}).get('inline_keyboard') for body in gateway.body_of('sendMessage')):
+            time.sleep(0.02)
+        buttons = [body['reply_markup']['inline_keyboard'][0]
+                   for body in gateway.body_of('sendMessage')
+                   if body.get('reply_markup', {}).get('inline_keyboard')]
+        self.assertTrue(buttons, 'the approval message with buttons was never sent')
+        code = buttons[0][1]['callback_data'].split(':', 1)[1]
+        # While the first task waits for approval, a second message is told busy
+        # instead of starting a second task against the same session.
+        gateway.message(2, 'second task')
+        gateway.wait_text(BUSY_TEXT)
+        gateway.callback(3, 'deny:' + code)
+        deadline = time.time() + 5
+        while time.time() < deadline and not process.responses:
+            time.sleep(0.02)
+        self.assertTrue(process.responses, 'the deny button never reached Pi')
+        self.assertFalse(process.responses[0].get('confirmed'))
+        self.assertIn(BUSY_TEXT, gateway.sent)
+
+
+if __name__ == '__main__':
+    unittest.main()
