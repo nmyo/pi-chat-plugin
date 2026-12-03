@@ -26,7 +26,8 @@
     "AGENTS.md",
     "LICENSE",
     "docs/usage.md",
-    "docs/deployment.md"
+    "docs/deployment.md",
+    "docs/features.md"
   ],
   "keywords": [
     "pi-package",
@@ -46,12 +47,12 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/OWNER/pi-chat-bridge.git"
+    "url": "git+https://github.com/nmyo/pi-chat-plugin.git"
   },
   "bugs": {
-    "url": "https://github.com/OWNER/pi-chat-bridge/issues"
+    "url": "https://github.com/nmyo/pi-chat-plugin/issues"
   },
-  "homepage": "https://github.com/OWNER/pi-chat-bridge#readme",
+  "homepage": "https://github.com/nmyo/pi-chat-plugin#readme",
   "pi": {
     "extensions": [
       "./extensions/session-manager.ts"

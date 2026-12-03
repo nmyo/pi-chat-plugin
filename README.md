@@ -21,7 +21,7 @@ npm install -g pi-chat-bridge
 或从源码：
 
 ```bash
-git clone https://github.com/OWNER/pi-chat-bridge.git
+git clone https://github.com/nmyo/pi-chat-plugin.git
 cd pi-chat-bridge
 npm install
 ```
