@@ -12,6 +12,7 @@ session directory and the memory file all live in a temporary directory, and bot
 import json
 import os
 import queue
+import re
 import runpy
 import shutil
 import tempfile
@@ -34,6 +35,12 @@ class StopGateway(BaseException):
     pass
 
 
+# A one-pixel PNG: the download path sniffs the bytes, so the stub needs real ones.
+PNG_BYTES = bytes.fromhex(
+    '89504e470d0a1a0a0000000d49484452000000010000000108020000009077'
+    '3df70000000c4944415408d763f8cfc0000003010100' '18dd8db0' '0000000049454e44ae426082')
+
+
 class Response:
     def __init__(self, data):
         self.data = data
@@ -48,6 +55,26 @@ class Response:
         return json.dumps(self.data).encode()
 
 
+class FileResponse(Response):
+    """The document download: a byte stream, not JSON.
+
+    `shutil.copyfileobj` calls `read(size)` in a loop, so a read that never advances
+    would spin forever; the offset makes the stub behave like a real file object.
+    """
+
+    def __init__(self, payload):
+        self.payload = payload
+        self._offset = 0
+
+    def read(self, size=-1):
+        if size in (-1, None):
+            chunk = self.payload[self._offset:]
+        else:
+            chunk = self.payload[self._offset:self._offset + size]
+        self._offset += len(chunk)
+        return chunk
+
+
 class FakeProcess:
     """A Pi child that reports prompts and settles, with no model behind it."""
 
@@ -59,6 +86,9 @@ class FakeProcess:
 
     def __init__(self, *args, **kwargs):
         self.prompts = []
+        # Images are the whole point of the media path; a test that cannot see them
+        # cannot tell "downloaded and sent" from "downloaded and dropped".
+        self.images = []
         self.responses = []
         self._ui = queue.Queue()
         while FakeProcess.pending:
@@ -91,6 +121,7 @@ class FakeProcess:
             self.responses.append(payload)
             return
         self.prompts.append(payload.get('message', ''))
+        self.images.append(payload.get('images') or [])
         self._prompt.set()
 
     def flush(self):
@@ -132,12 +163,21 @@ class Gateway:
         self.sent = []
         self.calls = []
         self.runs = []
+        self.downloads = []
         self._thread = None
         self._patches = []
 
     # -- Telegram and subprocess stubs -------------------------------------
     def urlopen(self, request, timeout=None):
-        method = request.full_url.rsplit('/', 1)[-1]
+        # The document download is a plain GET with no JSON body, so it must be
+        # recognised before `request.data` is parsed.
+        # `receive_media` downloads with a bare URL string, while every API call goes
+        # through a Request object; the stub has to read both.
+        url = request if isinstance(request, str) else request.full_url
+        if 'api.telegram.org/file/bot' in url:
+            self.downloads.append(url)
+            return FileResponse(PNG_BYTES)
+        method = url.rsplit('/', 1)[-1]
         body = json.loads(request.data) if request.data else {}
         self.calls.append((method, body))
         if method == 'getUpdates':
@@ -150,6 +190,12 @@ class Gateway:
         if method == 'sendMessage':
             self.sent.append(body['text'])
             return Response({'ok': True, 'result': {'message_id': len(self.sent)}})
+        if method == 'getFile':
+            # The download path only ever sees what getFile reports, so the stub has to
+            # answer it the way Telegram does or the media path is untestable.
+            return Response({'ok': True, 'result': {
+                'file_size': 100, 'file_unique_id': 'uid%d' % len(self.calls),
+                'file_path': 'photos/x.jpg'}})
         return Response({'ok': True, 'result': True})
 
     def subprocess_run(self, args, **kwargs):
@@ -320,20 +366,58 @@ class TelegramGatewayTests(unittest.TestCase):
         self.assertIn('服务器上那个备份脚本在哪', prompt, 'the quoted message is missing from the prompt')
         self.assertIn('这条呢', prompt, 'the user\'s own text is missing from the prompt')
 
-    def test_a_quoted_photo_is_described_rather_than_dropped(self):
+    def test_a_quoted_photo_is_offered_for_download_not_just_named(self):
+        """A quoted photo used to become the words 「一张图片」 and nothing else.
+
+        That is worse than dropping it: the model is told a picture exists, given no
+        picture, and can only ask the user to send it again. The quoted file goes
+        through the same confirm-then-download step as a direct attachment, so
+        nothing is fetched without consent and the model gets the actual image.
+        """
         gateway = self.gateway()
         quoted = {'message_id': 8, 'date': 0, 'chat': {'type': 'private', 'id': 42},
-                  'from': {'id': 42}, 'photo': [{'file_id': 'small'}, {'file_id': 'big'}]}
+                  'from': {'id': 42}, 'photo': [{'file_id': 'big', 'file_size': 2000}]}
         gateway.message(1, '这张是什么', reply_to_message=quoted)
-        prompt = gateway.wait_prompt()
-        self.assertIn('这张是什么', prompt)
-        self.assertRegex(prompt, '图片|照片', 'a quoted photo is not identified at all')
+        confirm = gateway.wait_text('收到图片')
+        self.assertIn('这张是什么', confirm)
+        self.assertNotIn('一张图片', confirm, 'the photo must not be reduced to a label')
 
     def test_a_message_without_a_quote_is_unchanged(self):
         gateway = self.gateway()
         gateway.message(1, 'plain question')
         self.assertEqual(gateway.wait_prompt(), 'plain question',
                          'a plain message must not be wrapped or decorated')
+
+    def test_replying_to_a_photo_offers_that_photo_for_download(self):
+        """Replying to an image and asking about it: the image is the question.
+
+        `with_quote` alone only put the words 「一张图片」 in the prompt, so the model
+        was told an image existed and then given no image -- it could only ask the
+        user to resend. The quoted photo has to go through the same confirm-then-
+        download path as any other attachment; nothing is downloaded without consent.
+        """
+        gateway = self.gateway()
+        quoted = {'message_id': 11, 'date': 0, 'chat': {'type': 'private', 'id': 42},
+                  'from': {'id': 42},
+                  'photo': [{'file_id': 'small', 'file_size': 100},
+                            {'file_id': 'big', 'file_size': 2000}]}
+        gateway.message(1, '这张是什么', reply_to_message=quoted)
+        confirm = gateway.wait_text('收到图片')
+        self.assertIn('这张是什么', confirm, 'the user\'s question is missing')
+        self.assertRegex(confirm, '处理 [0-9a-f]{8}', 'no confirmation code was offered')
+        # Confirming must hand the *quoted* photo to the model, not just its name.
+        code = re.search(r'处理 ([0-9a-f]{8})', confirm).group(1)
+        gateway.message(2, '处理 ' + code)
+        deadline = time.time() + 5
+        while time.time() < deadline and not gateway.downloads:
+            time.sleep(0.02)
+        self.assertTrue(gateway.downloads, 'confirming must download the quoted photo')
+        # And the file must reach the model as an image, not as a filename.
+        prompt = gateway.wait_prompt()
+        self.assertIn('.jpg', prompt)
+        sent = gateway.process().images[-1]
+        self.assertEqual(len(sent), 1, 'the downloaded photo must be sent as an image')
+        self.assertEqual(sent[0]['mimeType'], 'image/png', 'the MIME type must come from the bytes')
 
     def test_a_caption_on_a_replied_photo_keeps_the_quote(self):
         """Reply to a message and attach a photo with a caption: both are context.

@@ -430,20 +430,40 @@ while True:
             if msg.get('chat', {}).get('type') != 'private' or msg.get('from', {}).get('id') != USER_ID or msg.get('chat', {}).get('id') != USER_ID:
                 continue
             text = msg.get('text')
-            if not text:
-                kind, value = media_ref(msg)
-                if not kind:
-                    send(media.unsupported_prompt())
-                    continue
+            # A reply to an attachment carries an attachment too: the quoted photo is
+            # what the question is about. Reading only the current message's `photo`
+            # meant that asking about a quoted image produced a text-only request, so
+            # the model was told an image existed and given none.
+            #
+            # Promoted here rather than handled in a new branch: then the confirm,
+            # download, ignore and timeout rules are the ones that already exist, and
+            # a quoted file cannot drift into a second, subtly different path.
+            promoted = False
+            if text and not media_ref(msg)[0]:
+                quoted_kind, quoted_value = media_ref(msg.get('reply_to_message') or {})
+                if quoted_kind:
+                    msg = dict(msg, **{quoted_kind: quoted_value})
+                    promoted = True
+            kind, value = media_ref(msg)
+            # `promoted` is the reply case: the attachment belongs to the quoted
+            # message and the user's text is the question about it. Without this
+            # condition the branch required an empty `text`, so a quoted photo asked
+            # about in words was never offered for download at all.
+            if kind and (not text or promoted):
                 size = file_size_of(kind, value)
                 if size > MAX_MEDIA_BYTES:
                     send('文件超过 5G 上限。')
                     continue
-                context = with_quote(caption_of(msg) or '', msg).strip()
+                context = (text or '').strip() if promoted \
+                    else with_quote(text or caption_of(msg) or '', msg).strip()
                 code = remember_media(kind, value, context or None)
                 send(media.confirm_prompt(kind, size, code, context=context))
                 continue
-            elif text == '忽略':
+            if not text:
+                # Neither a caption nor a quoted attachment: nothing to work on.
+                send(media.unsupported_prompt())
+                continue
+            if text == '忽略':
                 send('已忽略，未保存。')
             elif re.fullmatch(r'处理\s+[0-9a-f]{8}', text):
                 fetched = take_media(text.split()[1])

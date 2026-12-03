@@ -20,17 +20,27 @@ class PromptWording(unittest.TestCase):
         text = media.media_prompt('image', '/tmp/a.jpg', caption='这是什么品种？')
         self.assertIn('这是什么品种？', text)
 
-    def test_image_prompt_admits_it_may_be_unreadable(self):
-        """The bridge cannot know whether the model accepts images.
+    def test_image_prompt_never_tells_the_model_it_cannot_see(self):
+        """The image prompt must not contradict the capability line.
 
-        Only the extension has `ctx.model.input`, and the capability is injected
-        there. What the bridge must never do is assert "图片已提供" without saying
-        what to do when the model cannot see it -- that is how the reply turns into
-        a confident guess.
+        It used to say「当前模型不一定能读取图片内容… 若你看不到图，请直接说明」. The
+        image *is* attached, and the extension already states the model's real
+        capability in [能力]. Two contradictory instructions arrive in one request,
+        and the model obeys the one closest to the message: it looked at a photo it
+        could see and reported that it could not, so every image looked unrecognised.
+        Whether the model sees images is decided by `input` in models.json, never by
+        guessing in this wording.
         """
         text = media.media_prompt('image', '/tmp/a.jpg')
-        self.assertIn('不一定能读取', text)
-        self.assertIn('不要猜测', text)
+        self.assertNotIn('不一定能读取', text, 'the prompt denies a capability the model may have')
+        self.assertNotIn('若你看不到图', text, 'the prompt invites the model to claim blindness')
+        self.assertIn('已经随本条消息提供', text, 'the prompt must say the image was delivered')
+        self.assertIn('[能力]', text, 'the prompt must defer to the capability line')
+
+    def test_image_prompt_still_forbids_inventing_content(self):
+        """Deferring on capability must not license guessing."""
+        text = media.media_prompt('image', '/tmp/a.jpg')
+        self.assertIn('不要猜测或编造', text)
 
     def test_image_prompt_keeps_the_caption_as_a_text_request(self):
         """A caption is the user's actual question; losing it answers nothing."""
@@ -70,8 +80,10 @@ class PromptWording(unittest.TestCase):
         self.assertEqual(media.kind_of('document'), 'file')
         self.assertEqual(media.kind_of('nonsense'), 'file')
 
-    def test_photo_is_warned_about_vision_not_treated_as_a_document(self):
-        self.assertIn('不一定能读取图片', media.media_prompt('photo', '/tmp/a.jpg'))
+    def test_photo_defers_vision_to_the_capability_line(self):
+        # Was: assert「不一定能读取图片」, which made the model deny a picture it had
+        # been given. The kind still has to be recognised as an image.
+        self.assertIn('[收到图片]', media.media_prompt('photo', '/tmp/a.jpg'))
 
 
 class ImageMime(unittest.TestCase):
