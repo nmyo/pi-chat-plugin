@@ -124,6 +124,67 @@ class Sweep(unittest.TestCase):
         self.assertTrue(inner.exists(), 'only files are swept')
 
 
+class Exclusions(unittest.TestCase):
+    """`SWEPT_DIRS` is the single declaration of what is disposable.
+
+    The backup used to keep `.trash/` -- the same directory retention deletes --
+    because its target list named whole session directories. Two lists, opposite
+    directions, no way to notice they disagreed. Now the backup asks retention
+    rather than keeping its own opinion.
+    """
+
+    def test_every_swept_name_has_an_exclusion(self):
+        patterns = retention.exclusion_patterns()
+        for name in retention.SWEPT_DIRS:
+            self.assertTrue(any(name in p for p in patterns),
+                            f'no exclusion for {name}: {patterns}')
+
+    def test_patterns_are_derived_not_restated(self):
+        """A second hardcoded list would drift back to disagreeing."""
+        self.assertEqual(
+            retention.exclusion_patterns(),
+            [f'*/{name}' for name in retention.SWEPT_DIRS])
+
+    def test_the_cli_prints_the_patterns(self):
+        import subprocess
+        import sys
+        root = Path(__file__).resolve().parent.parent
+        result = subprocess.run(
+            [sys.executable, str(root / 'shared' / 'retention.py'), '--exclude-patterns'],
+            capture_output=True, text=True, timeout=60, cwd='/',
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.split(), retention.exclusion_patterns())
+
+    def test_tar_really_drops_the_excluded_content(self):
+        """The glob semantics are the fragile part, so run tar for real.
+
+        `*/uploads` is a pattern GNU tar drops the directory *and* its contents
+        for; `*/uploads/*` would leave an empty directory behind. Only a real run
+        shows the difference.
+        """
+        import subprocess
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / 'var/lib/pi-telegram/qq-sessions/.trash').mkdir(parents=True)
+            (base / 'var/lib/pi-telegram/uploads/qq').mkdir(parents=True)
+            (base / 'var/lib/pi-telegram/qq-sessions/live.jsonl').write_text('keep')
+            (base / 'var/lib/pi-telegram/qq-sessions/.trash/dead.jsonl').write_text('drop')
+            (base / 'var/lib/pi-telegram/uploads/qq/a.jpg').write_text('drop')
+            archive = base / 'out.tar.gz'
+            args = ['tar', '-czf', str(archive), '-C', str(base)]
+            for pattern in retention.exclusion_patterns():
+                args.append('--exclude=' + pattern)
+            args.append('var')
+            subprocess.run(args, check=True, capture_output=True, timeout=60)
+            members = subprocess.run(['tar', 'tzf', str(archive)],
+                                     check=True, capture_output=True, text=True,
+                                     timeout=60).stdout
+        self.assertIn('qq-sessions/live.jsonl', members)
+        self.assertNotIn('dead.jsonl', members, 'trashed sessions are not backed up')
+        self.assertNotIn('uploads', members, 'attachments are not backed up')
+
+
 class RunsAsAScript(unittest.TestCase):
     """The unit execs this file directly, so it must run outside the package.
 

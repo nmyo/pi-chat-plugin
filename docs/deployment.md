@@ -272,6 +272,22 @@ sudo systemctl enable --now pi-cleanup.timer
 
 计时器不跑也不影响正确性：附件和回收站只是占磁盘，不会被读回。
 
+### 单一真相源
+
+哪些内容可丢弃只由 `shared/retention.py` 的 `SWEPT_DIRS` 说了算。**备份脚本不得自己再列一份排除名单**，而应向它索取：
+
+```bash
+EXCLUDES=""
+for pattern in $(python3 "$BRIDGE/shared/retention.py" --exclude-patterns); do
+  EXCLUDES="$EXCLUDES --exclude=$pattern"
+done
+tar -czf "$OUT" $EXCLUDES -C / $TARGETS
+```
+
+这曾是一处真缺陷：备份按目录名打包（`qq-sessions` 整个收下），把 `.trash/` 一起带进了每个快照，而同一批文件正是保留期会删的。两份名单方向相反，彼此不知道，也没人会去对。从声明派生就不会再打架。
+
+索取失败时必须**拒绝备份**，不能回退成「不排除」：那会静默把回收站和附件塞进快照。同理，`--exclude-patterns` 返回空也要拒绝。
+
 ## 7. 升级
 
 ```bash

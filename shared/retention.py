@@ -28,6 +28,20 @@ DEFAULT_DAYS = 30
 SWEPT_DIRS = ('uploads', 'trash', '.trash')
 
 
+def exclusion_patterns():
+    """Globs that keep disposable content out of a backup.
+
+    Derived from `SWEPT_DIRS` rather than restated: the backup used to name whole
+    session directories, which swept `.trash/` into every snapshot -- the same
+    directory retention deletes -- and nothing could notice the two lists
+    disagreed. One declaration, two consumers.
+
+    A single `*/<name>` is enough. GNU tar drops the directory and everything under
+    it; `*/<name>/*` would leave an empty directory in the archive instead.
+    """
+    return [f'*/{name}' for name in SWEPT_DIRS]
+
+
 def retention_days(environ=None):
     """The retention window, from `PI_RETENTION_DAYS` when it is usable.
 
@@ -136,6 +150,12 @@ def main(argv=None):
     stopped filling up" is not something anyone can check later.
     """
     import sys
+
+    argv = sys.argv[1:] if argv is None else argv
+    # The backup script asks for this instead of keeping its own exclude list.
+    if '--exclude-patterns' in argv:
+        print('\n'.join(exclusion_patterns()))
+        return 0
 
     # Run directly (a systemd unit, not a module import), so the repo root -- not
     # shared/ -- has to be on the path for `lib.config` to resolve. Without this the
