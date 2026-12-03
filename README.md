@@ -128,13 +128,18 @@ systemd 单元示例见 [docs/deployment.md](docs/deployment.md)。
 
 图片、视频、语音和文件**先询问再下载**：回复「处理 <确认码>」才下载并交给模型，回复「忽略」则不保存。确认码 5 分钟内有效。
 
-单文件上限 5G；磁盘剩余低于 2G 时拒绝接收。
+单文件上限：Telegram 20MB（Bot API 限制），QQ 5GB；磁盘剩余低于 2G 时拒绝接收。
+超限在下载前就拒绝，不会先发确认码再失败。
 
 **带文字说明的附件**：附言会和文件一起交给模型，不会因为同时有文字就丢掉附件（旧版本只读 `text`，Telegram 的 `caption` 和 QQ 的图文同条消息都会被丢掉）。
 
 **图片能否进入模型取决于当前模型**：`models.json` 里该模型声明了 `"input": ["text", "image"]` 才送图，否则 Pi 会静默丢弃。桥接不读凭据文件，所以能力判断在扩展里做——每轮把「该模型支持/不支持图片输入」写进系统提示词，模型看不到图时会明说，而不是猜内容。
 
 视频、音频没有抽帧和转写能力：文件会保存，提示词明确禁止描述其内容。
+
+**回复某条消息**时，被引用的内容会以 `[回复的消息]` / `[我的消息]` 两行送给模型；引用的是图片时，那张图会被提升为本次附件，走同一套确认下载流程。仅 Telegram 支持。
+
+完整的功能清单、每项的边界和对应测试见 [docs/features.md](docs/features.md)。
 
 ## 安全边界
 
@@ -149,13 +154,14 @@ systemd 单元示例见 [docs/deployment.md](docs/deployment.md)。
 | --- | --- | --- |
 | [HANDOFF.md](HANDOFF.md) | 人 | 如何把安装交给 agent，以及怎么验收 |
 | [AGENTS.md](AGENTS.md) | agent | 安装的执行步骤与完成判据 |
+| [docs/features.md](docs/features.md) | 人 / agent | **功能清单**：每项怎么触发、边界、对应测试。增删功能必须同步更新 |
 | [docs/usage.md](docs/usage.md) | 人 | 日常用法的完整说明 |
 | [docs/deployment.md](docs/deployment.md) | 人 | 手动部署、systemd、排障 |
 
 ## 开发
 
 ```bash
-./check.sh                                   # 离线语法与单元测试，40 个用例
+./check.sh                                   # 离线语法与单元测试，158 个用例
 python3 -m unittest tests.test_rpc_gate      # 真实 RPC 审批冒烟测试，需要网络
 ./status-check.sh                            # 只读查看服务状态
 ```

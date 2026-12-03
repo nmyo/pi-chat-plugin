@@ -1,0 +1,227 @@
+# 功能清单
+
+本文件是「系统能做什么」的唯一真相源。新增或删减功能时**必须同时更新本文件**，
+并让对应测试跟随（见每节的「测试」）。
+
+每条功能都在这里回答四个问题：用户怎么触发、系统做什么、边界在哪、靠什么测试锁住。
+只写已经实现并验证过的；计划中的功能不写入，避免清单变成愿望列表。
+
+平台差异只在真正不同的地方标注，其余默认两平台一致。
+
+---
+
+## 1. 文字对话
+
+**触发**：直接发文字。
+
+**行为**：桥接把文字作为一轮 prompt 交给 Pi 子进程，取回助手回复发回。
+
+**边界**：
+- 同一时刻只跑一个任务。任务未结束时新消息收到 `BUSY_TEXT`，不排队。
+- 请求失败时丢弃子进程并 `SIGKILL`，下一轮启动新进程。失败不是瞬态：子进程启动时只读一次会话，磁盘修好后它仍会继续失败。
+- 回复失败不静默：`reply()` 重试一次，仍失败记固定分类日志（不记内容）。
+- QQ 单条回复上限 1500 字，超过拆条，最多 4 条，第 4 条尾部标注已截断。
+
+**测试**：`tests/test_telegram_gateway.py`（失败丢弃子进程、忙时拒绝）、`tests/test_qq_gateway.js`（busy、分块、日志脱敏）。
+
+---
+
+## 2. 引用消息
+
+**触发**：Telegram 里回复某条消息再发问题。
+
+**行为**：被引用内容以两行标记带给模型：
+
+```
+[回复的消息] 被引用的内容
+[我的消息] 你的问题
+```
+
+**边界**：
+- 只 Telegram 生效。QQ 的 C2C 消息没有引用概念。
+- 无引用时**原文原样送出**，不加任何装饰。
+- 被引用的是媒体时，附上类型（「一张图片」），**不下载、不猜内容**——下载需用户确认，猜测就是编造。
+- 引用媒体 + 提问：媒体被**提升为当前消息的附件**，走第 3 节的确认下载流程。旧版本把它降级成「一张图片」四个字，模型被告知有图却拿不到图。
+
+**测试**：`tests/test_telegram_gateway.py::test_replying_to_a_photo_offers_that_photo_for_download`、`test_a_quoted_photo_is_offered_for_download_not_just_named`、`test_the_quoted_message_reaches_the_model`、`test_a_message_without_a_quote_is_unchanged`。
+
+---
+
+## 3. 附件（图片 / 视频 / 语音 / 文件）
+
+**触发**：发附件，可带附言。
+
+**行为**：**先询问再下载**。桥接回报大小和确认码，用户回复才下载：
+
+```
+收到图片（约 1.2 MB）。你的附言：……
+回复“处理 abcd1234”下载并分析，或回复“忽略”不保存。
+```
+
+**边界**：
+- 确认码 5 分钟有效，单次使用。
+- 单文件上限：Telegram **20MB**（Bot API `getFile` 的硬限制），QQ 5GB（走自己的 HTTP 直链）。
+- 超限在**下载前**拒绝，并用上报的大小判断。旧版本先调 `getFile`，靠异常发现超限，于是 20MB～5GB 的文件被正常受理、发确认码、用户回复后才失败。
+- 磁盘剩余低于 2GB 拒绝接收。
+- 附言与文件一起交给模型，不会被丢弃。
+- 确认提示里显示**附言和引用**，这是下载前最后一次能看到模型将收到什么的机会。
+
+**图文并存**：Telegram 的 `caption`、QQ 的图文同条消息都保留，不作为互斥分支。
+
+**测试**：`tests/test_media.py`（文案与 MIME 嗅探）、`tests/test_media_wiring.py`（两桥接共用文案）、`tests/test_telegram_gateway.py::test_an_oversized_file_is_refused_before_getFile`。
+
+---
+
+## 4. 图片能否进入模型
+
+**触发**：完成第 3 节的下载后。
+
+**行为**：图片以 `{type:'image', data:<base64>, mimeType}` 放进 RPC 的 `images` 字段。
+
+**边界**：
+- **取决于模型能力**：`models.json` 里该模型声明 `"input": ["text", "image"]` 才送图。桥接不读凭据文件，判断在 `extensions/session-manager.ts` 里做，每轮把 `[能力]` 写进系统提示词。
+- MIME 靠**魔数嗅探**，不信上报类型。QQ 只报 `image` 没有子类型，PNG 被标成 `image/jpeg` 会被拒或读错。
+- Pi 自身对超过 2000×2000 或 4.5MB 的图会缩放；**无法缩放时静默丢弃**并留下 `[Image omitted: ...]`。
+- 媒体提示词只说「不要编造内容」，能力判断**交给 `[能力]`**。旧版本另写一句「当前模型不一定能读取图片」，与 `[能力]` 直接矛盾，模型据近的那条否认自己能看图。
+
+**测试**：`tests/test_model_capability.mjs`、`tests/test_media.py::test_photo_defers_vision_to_the_capability_line`、`test_image_prompt_never_tells_the_model_it_cannot_see`。
+
+---
+
+## 5. 操作审批
+
+**触发**：模型要执行有破坏性的操作时自动弹出。
+
+**行为**：桥接显示操作内容，用户回「同意/是/y」或「拒绝/否/n」；Telegram 另给按钮。
+
+**边界**：
+- 只审查**会造成不可逆损失**的操作：`rm`/`rmdir`/`shred`/`unlink`/`find -delete`/`truncate`/`git clean`/`DROP`，以及**覆盖已存在文件**的 `>`。写入不存在的文件不审。
+- 带自己输出 flag 的工具（`sort -o`、`cp`、`gcc -o`、`curl -o`）**明确不建模**：纳入就等于什么都问，用户会养成无脑点同意。
+- `2>/dev/null` 等 fd 重定向放行。
+- **凭据默认拒绝**：`agent_dir` 下的 `auth.json`/`models.json`/`models-store.json` 一律拒绝，不进审批流程。通配符（`AGENT_DIR + *`）视为提及受保护文件。链式命令一律不安全。
+- 超长操作内容 QQ 端**自动拒绝**而不是截断显示——不能让用户批准看不全的东西。
+- 5 分钟有效。
+- 这是应用层控制，**不是系统级隔离**。
+
+**数据源**：`shared/approval-protocol.json`（标题、有效期、同意/拒绝词、各平台字数上限）。兜底文案在 `extensions/approval-gate.ts`，必须与文件一致。
+
+**测试**：`tests/test_approval_gate.mjs`（调函数，不匹配源码）、`tests/test_approval_protocol.py`（三方读同一文件）、`tests/test_approval.py`。
+
+---
+
+## 6. 定时消息
+
+**触发**：`/schedule once 10m 内容`，或直接说「10 分钟后提醒我 内容」。
+
+**行为**：写入 systemd timer，到点由桥接自身以 `--notify` 模式发出。
+
+**边界**：
+- 自然语言转 `/schedule` **必须含「提醒我」**（或「提醒一下」「通知我」「告诉我」），否则当作普通任务，避免把「10 分钟后开会」误当提醒。
+- 定时消息不能用被动回复接口（`msg_id` 已过期），QQ 走主动发送 `notifyActive`，需要机器人有主动消息权限。
+- 发送失败要报错，不静默丢弃。
+
+**测试**：`tests/test_schedule_cleanup.mjs`、`tests/test_notify.py`、`tests/test_telegram_api.py`、`tests/test_qq_gateway.js`（提醒路由）。
+
+---
+
+## 7. 模型切换
+
+**触发**：`/aimodel`。
+
+**行为**：列出可用模型，切换后写入 `model-state.json`，下一轮生效。
+
+**边界**：
+- 状态文件是唯一真相源，桥接按它传 `--provider`/`--model`。
+- 切换后历史里旧的模型名会过时；`prototypes/purge_stale_model_claims.py` 负责清理这些声明（追加式修正，不改写旧行）。
+
+**测试**：`tests/test_model_switch.py`、`tests/test_model_capability.mjs`、`tests/test_purge_stale_model_claims.py`、`tests/test_purge_projection.mjs`。
+
+---
+
+## 8. 记忆
+
+**触发**：`/remember 内容`、`/memory`、`/forget 编号`。
+
+**行为**：写入 `memory.json`，跨会话和 `/new` 保留。
+
+**边界**：
+- **不存凭据**，文件权限 0600。
+- 记忆注入走 `before_agent_start`，是本轮上下文的一部分。
+
+**测试**：`tests/test_memory_commands.mjs`、`tests/test_extension_wiring.mjs`。
+
+---
+
+## 9. 会话管理
+
+| 命令 | 行为 | 边界 |
+| --- | --- | --- |
+| `/new` | 开新会话 | 记忆保留 |
+| `/sessions` | 列出会话目录 | 只读 |
+| `/reload` | 只重建 Pi 子进程 | 任务运行中拒绝（`BUSY_TEXT`）；服务、socket、任务状态都保留 |
+| `/restart` | 重启服务 | 两平台都实现；`/reload` 解决不了才用 |
+
+**为什么 `/reload` 需要内部忙检查**：QQ 的已知命令分支绕过 `taskBusy`，守护写在 `/reload` 分支自身内部，否则会在任务中途替换子进程、丢掉正在等的答案。
+
+**为什么需要 `/reload`**：子进程启动时只读一次会话，磁盘上修好的内容对它不可见。
+
+**测试**：`tests/test_telegram_gateway.py::test_reload_replaces_the_child_without_restarting_the_service`、`tests/test_qq_gateway.js`（reload、忙时拒绝）。
+
+---
+
+## 10. 连接状态与状态查看
+
+**触发**：`/start`、`/status`。
+
+**行为**：`/start` 返回连接状态并说明后续命令都以主机 root 权限执行；`/status` 返回系统负载、内存、硬盘。
+
+**行为**：返回系统负载、内存、硬盘。
+
+**边界**：两平台共用 `shared/status.py`，数字和措辞一致。
+
+**测试**：`tests/test_shared_modules.py`、`tests/test_cli.py`、`tests/test_telegram_gateway.py`（`/start` 与 `/help` 不启动 Pi）。
+
+---
+
+## 11. 命令目录
+
+**数据源**：`commands.json`。
+
+**约束**：
+- 两个桥接的 `KNOWN_COMMANDS` 和 `/help` 文本都从这一个文件派生，不各自重抄。
+- 某个桥接实际实现的命令，必须在该文件里声明支持该平台，否则它不会出现在 `/help` 里，用户以为没有这个功能。
+- 帮助与菜单文本不得硬编码在桥接源码里。
+
+**测试**：`tests/test_command_catalog.py`（含「实现了却没声明」的检查）、`tests/test_extension_wiring.mjs`。
+
+---
+
+## 12. 回复词
+
+**约束**：用户看到的文字说清「发生了什么」+「下一步做什么」，不出现内部概念（`Pi 进程`、`getFile` 等）。
+
+**数据源**：`shared/media-prompts.json`（媒体）、`shared/approval-protocol.json`（审批）、`commands.json`（帮助）。
+
+**测试**：`tests/test_reply_wording.py`——用户可见文字里不得出现内部术语（`Pi 进程`、`getFile`、`RPC`），每个失败消息必须带下一步动作（「再发一次试试」「压缩后重发」「先清理一下」）。断言从数据文件读取，不重抄字面量——重抄的字面量是第二处定义，改了会静默过期。
+
+这一项抓到过的真实问题：QQ 的「这次没答上来」不带下一步，而 Telegram 带；两个下载失败消息只说失败、不说重发。
+
+---
+
+## 尚未实现（明确不在清单内）
+
+写在这里是为了不再被反复问起，也避免有人以为坏了：
+
+- 视频抽帧、音频转写：没有该能力，提示词明确禁止描述其内容。
+- QQ 的引用消息：平台无此概念。
+- 系统级隔离：审批是应用层控制，批准的命令不受进一步限制。
+- 远程推送：本机部署，未配置远端。
+
+---
+
+## 维护规则
+
+1. **增删功能必须改本文件**，与代码同一个提交。
+2. 每节的「测试」列出的文件必须真实存在且包含该行为的用例；`check.sh` 通过是本文件可信的前提。
+3. 行为变化（不只是措辞）要同时更新边界描述；只改措辞时更新对应数据文件即可。
+4. 本文件不写实现细节（哪个函数、哪一行），那是 `AGENTS.md` 和源码注释的职责。

@@ -109,6 +109,27 @@ class CommandCatalogTests(unittest.TestCase):
                     self.assertNotIn(literal, telegram,
                                      f"{entry['name']} {field} is hardcoded in telegram.py")
 
+    def test_a_bridge_cannot_implement_a_command_the_catalog_hides(self):
+        """The catalog decides what /help lists and what survives the unknown check.
+
+        QQ implements /restart, but the catalog marked it Telegram-only, so QQ's
+        /help omitted a command that works. A command a bridge actually handles must
+        be declared for that bridge; otherwise the two disagree and the user never
+        learns the feature exists.
+        """
+        qq = (ROOT / 'bridges' / 'qq.js').read_text(encoding='utf-8')
+        telegram = (ROOT / 'bridges' / 'telegram.py').read_text(encoding='utf-8')
+        by_name = {c['name']: c for c in self.data['commands']}
+        for name in by_name:
+            platforms = by_name[name].get('platforms', ['telegram', 'qq'])
+            # A bridge-level command is dispatched by comparing the text, so the
+            # literal is the evidence that the bridge handles it.
+            for bridge, source in (('qq', qq), ('telegram', telegram)):
+                handles = f"'{name}'" in source
+                if handles:
+                    self.assertIn(bridge, platforms,
+                                  f"{name} is handled by {bridge} but not declared for it")
+
     def test_platform_only_commands_are_declared(self):
         for entry in self.data['commands']:
             if 'platforms' in entry:

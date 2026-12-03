@@ -72,7 +72,8 @@
       "help": "重启服务",
       "menu": "重启服务",
       "platforms": [
-        "telegram"
+        "telegram",
+        "qq"
       ]
     }
   ],

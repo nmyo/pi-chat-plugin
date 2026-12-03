@@ -218,7 +218,7 @@ class Pi {
           // start, so it keeps failing after the file on disk is repaired. Drop it
           // so the next message starts a fresh one.
           this.discard();
-          return this.finish('这次没答上来：'+(e.error||'未知错误'));
+          return this.finish('这次没答上来：'+(e.error||'未知错误')+'\n再发一次试试。');
         }
         if(e.data?.disposition==='handled') return this.finish(p.text.join('\n'));
       }
@@ -344,7 +344,7 @@ async function receiveAttachment(att) {
   } catch (err) {
     try { fs.rmSync(target, {force: true}); } catch {}
     console.error('Attachment download failed: ' + (err && err.message ? err.message.slice(0, 30) : 'error'));
-    return {reason: '下载失败，可能是链接过期或文件太大。'};
+    return {reason: '下载失败，可能是链接过期或文件太大，请重发一次。'};
   }
   return {path: target};
 }

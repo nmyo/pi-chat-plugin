@@ -237,4 +237,13 @@ G2 过、G3 不过 = 桥接正常但模型或凭据有问题，去查 `pi-defaul
 
 测试要跑真实代码路径。读源码再断言字符串只在**没有行为等价物**时才用：跨语言一致性（`BRIDGE_ENV`）、禁止第二份实现（`assertNotIn`）。这类测试必须先断言提取/捕获结果非空，否则改名或改结构后测试会空转通过。
 
+**功能变更必须同步 `docs/features.md`**，与代码同一个提交。那份文件是「系统能做什么」的唯一真相源，`tests/test_features_doc.py` 会检查：
+
+- 它点名的测试文件与用例真实存在（改测试名而不同步文档 → 红）
+- 附件上限与 `bridges/telegram.py` 的常量一致（改上限而不同步 → 红）
+- `commands.json` 里每个命令都在文档里有位置（加命令而不同步 → 红）
+- 没有文档再把 20MB 写成 5G
+
+所以「更新文档」不是收尾工作，是让测试变绿的一部分。只改措辞时更新对应数据文件（`shared/media-prompts.json`、`shared/approval-protocol.json`、`commands.json`），并确认文档里的措辞没有抄第二份。
+
 Issues 与 spec 以 Markdown 存放在 `.scratch/`（已被 git 忽略）。见 `docs/agents/issue-tracker.md`、`docs/agents/triage-labels.md`、`docs/agents/domain.md`。

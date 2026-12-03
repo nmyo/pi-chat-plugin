@@ -294,7 +294,7 @@ def receive_media(kind, value):
     info = api('getFile', {'file_id': file_id})
     size = info.get('file_size') or expected or 0
     if size > MAX_MEDIA_BYTES:
-        return None, '这个文件超过了 20MB，Telegram 不允许机器人下载。'
+        return None, '这个文件超过了 20MB，Telegram 不允许机器人下载。请压缩后重发。'
     if shutil.disk_usage('/').free - size < MIN_FREE_BYTES:
         return None, '磁盘空间不够了，先清理一下再发。'
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
@@ -306,7 +306,7 @@ def receive_media(kind, value):
     except Exception as exc:
         target.unlink(missing_ok=True)
         logging.error('Media download failed (%s)', type(exc).__name__)
-        return None, '下载失败，可能是文件太大或链接已过期。'
+        return None, '下载失败，可能是文件太大或链接已过期，请重发一次。'
     return str(target), None
 
 

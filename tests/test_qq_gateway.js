@@ -98,7 +98,7 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   const failedChild = child;
   failedChild.stdout.write(JSON.stringify({type:'response',id:'qq',success:false,error:'content is not iterable'})+String.fromCharCode(10));
   await tick();
-  assert.ok(replies.some(r=>r.msg_id==='failme' && r.content==='这次没答上来：content is not iterable'), 'the failure reaches the user: ' + JSON.stringify(replies.filter(r=>r.msg_id==='failme')));
+  assert.ok(replies.some(r=>r.msg_id==='failme' && r.content.startsWith('这次没答上来：content is not iterable')), 'the failure reaches the user: ' + JSON.stringify(replies.filter(r=>r.msg_id==='failme')));
   send('afterfailure','after failure'); await tick();
   assert.notStrictEqual(child, failedChild, 'a failed turn discards the child so the next turn restarts');
   assert.ok(failedChild.exitCode !== null, 'the failed child is stopped, not just forgotten');

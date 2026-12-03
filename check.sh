@@ -34,5 +34,6 @@ fi
   tests.test_command_catalog tests.test_purge_stale_model_claims \
   tests.test_media tests.test_media_wiring tests.test_retention \
   tests.test_bridge_env tests.test_telegram_api tests.test_notify \
-  tests.test_cli tests.test_supervisor
+  tests.test_cli tests.test_supervisor tests.test_features_doc \
+  tests.test_reply_wording
 printf '\nOffline checks passed. Pi RPC and real platform tests were not run.\n'
