@@ -94,11 +94,20 @@ class CommandCatalogTests(unittest.TestCase):
         self.assertIn('commands.json', telegram)
         # The help/menu text is derived from the file, never retyped per bridge:
         # a retyped list is what drifted before.
+        # Matched as a complete quoted literal, not a substring: `重启服务` occurs
+        # inside the unrelated sentence `正在重启服务，稍等十几秒。`, and a substring
+        # check reads that as a retyped help line.
         for entry in self.data['commands']:
             for field in ('help', 'menu'):
-                if entry.get(field):
-                    self.assertNotIn(entry[field], qq, f"{entry['name']} {field} is hardcoded in qq.js")
-                    self.assertNotIn(entry[field], telegram, f"{entry['name']} {field} is hardcoded in telegram.py")
+                text = entry.get(field)
+                if not text:
+                    continue
+                for quote in ("'", '"', '`'):
+                    literal = f'{quote}{text}{quote}'
+                    self.assertNotIn(literal, qq,
+                                     f"{entry['name']} {field} is hardcoded in qq.js")
+                    self.assertNotIn(literal, telegram,
+                                     f"{entry['name']} {field} is hardcoded in telegram.py")
 
     def test_platform_only_commands_are_declared(self):
         for entry in self.data['commands']:

@@ -46,7 +46,7 @@ api = telegram_api.api
 BRIDGE_ENV = ('PI_MODEL_ENDPOINTS', 'PI_DEFAULT_PROVIDER',
               'PI_DEFAULT_MODEL', 'PI_MODEL_STATE_FILE', 'PI_MEMORY_FILE', 'PI_BRIDGE_CONFIG')
 
-BUSY_TEXT = '已有任务正在运行或等待审批，请处理后重试。'
+BUSY_TEXT = '上一个任务还没结束，等它跑完或者先处理审批。'
 # The command catalog lives in commands.json so both bridges and the Telegram menu
 # list the same commands with the same wording.
 with open(ROOT / 'commands.json', encoding='utf-8') as f:
@@ -162,7 +162,7 @@ class Pi:
                     # session at start, so reusing it keeps failing even after the file
                     # on disk is repaired. Drop it so the next turn starts a fresh one.
                     self.discard()
-                    return 'Pi 请求失败：' + str(event.get('error', '未知错误'))
+                    return '这次没答上来：' + str(event.get('error', '未知错误')) + '\n再发一次试试。'
                 if event.get('data', {}).get('disposition') == 'handled':
                     return '\n'.join(texts)
             if event.get('type') == 'message_end':
@@ -172,9 +172,9 @@ class Pi:
                     if msg.get('errorMessage'):
                         errors.append(msg['errorMessage'])
             if event.get('type') == 'agent_settled':
-                return '\n'.join(texts) or ('模型请求失败：' + '; '.join(errors) if errors else '')
+                return '\n'.join(texts) or ('模型没有返回内容：' + '; '.join(errors) if errors else '')
         self.discard()
-        return 'Pi 进程已退出，请稍后重试。'
+        return '后端连接断开了，再发一次试试。'
 
 UPLOAD_DIR = config.uploads_for('telegram')
 # Telegram serves files up to 20MB through getFile; a larger file can be described but
@@ -294,9 +294,9 @@ def receive_media(kind, value):
     info = api('getFile', {'file_id': file_id})
     size = info.get('file_size') or expected or 0
     if size > MAX_MEDIA_BYTES:
-        return None, '文件超过 Telegram 的 20MB 下载上限，无法接收。'
+        return None, '这个文件超过了 20MB，Telegram 不允许机器人下载。'
     if shutil.disk_usage('/').free - size < MIN_FREE_BYTES:
-        return None, '磁盘剩余空间不足，已拒绝接收。'
+        return None, '磁盘空间不够了，先清理一下再发。'
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     target = UPLOAD_DIR / (info.get('file_unique_id', 'file') + suffix)
     url = 'https://api.telegram.org/file/bot' + TOKEN + '/' + info['file_path']
@@ -306,7 +306,7 @@ def receive_media(kind, value):
     except Exception as exc:
         target.unlink(missing_ok=True)
         logging.error('Media download failed (%s)', type(exc).__name__)
-        return None, '下载失败（可能超过平台文件上限）。'
+        return None, '下载失败，可能是文件太大或链接已过期。'
     return str(target), None
 
 
@@ -335,7 +335,7 @@ def handle_callback(callback):
     data = callback.get('data') or ''
     action, _, code = data.partition(':')
     if action not in ('approve', 'deny') or not code:
-        api('answerCallbackQuery', {'callback_query_id': callback_id, 'text': '审批按钮无效。'})
+        api('answerCallbackQuery', {'callback_query_id': callback_id, 'text': '这个审批已经失效了。'})
         return
     allow = action == 'approve'
     with pending_lock:
@@ -347,7 +347,7 @@ def handle_callback(callback):
             pending[1]['message_id'] = message.get('message_id')
             pending[0].set()
     if not accepted:
-        api('answerCallbackQuery', {'callback_query_id': callback_id, 'text': '审批不存在、已过期或已处理。'})
+        api('answerCallbackQuery', {'callback_query_id': callback_id, 'text': '这个审批已经处理过或已失效。'})
         return
     api('answerCallbackQuery', {'callback_query_id': callback_id, 'text': '已同意。' if operation is not None else '已拒绝。'})
     try:
@@ -457,8 +457,7 @@ while True:
             if kind and (not text or promoted):
                 size = file_size_of(kind, value)
                 if size > MAX_MEDIA_BYTES:
-                    send('文件超过 Telegram 的 20MB 下载上限，无法接收。'
-                         '请压缩后重发，或改用更大的上传方式。')
+                    send('这个文件超过了 20MB，Telegram 不允许机器人下载。\n压缩后再发，或者只发关键部分。')
                     continue
                 context = (text or '').strip() if promoted \
                     else with_quote(text or caption_of(msg) or '', msg).strip()
@@ -470,11 +469,11 @@ while True:
                 send(media.unsupported_prompt())
                 continue
             if text == '忽略':
-                send('已忽略，未保存。')
+                send('已忽略。')
             elif re.fullmatch(r'处理\s+[0-9a-f]{8}', text):
                 fetched = take_media(text.split()[1])
                 if not fetched:
-                    send('该文件请求不存在或已过期。')
+                    send('这个确认码已经失效了，请重新发送文件。')
                 elif busy.locked():
                     send(BUSY_TEXT)
                 else:
@@ -499,7 +498,7 @@ while True:
             elif text.split()[0] == '/help':
                 send(HELP_TEXT)
             elif text == '/start':
-                send('已连接独立 Pi 会话，具有主机 root 操作权限。')
+                send('已连接。所有命令都以主机 root 权限执行。')
             elif text == '/status':
                 send(system_status())
             elif text == '/reload':
@@ -516,9 +515,9 @@ while True:
                     # Start the replacement now rather than on the next message: the
                     # reply then means the session was actually re-read, not queued to.
                     pi.start()
-                    send('已重新加载会话，下一条消息会在新进程里运行。')
+                    send('会话已重新加载，下一条消息开始生效。')
             elif text == '/restart':
-                send('正在重启 Telegram 服务，请稍候。')
+                send('正在重启服务，稍等十几秒。')
                 # Acknowledge the restart update before restarting to prevent a loop.
                 api('getUpdates', {'offset': offset, 'timeout': 0, 'limit': 1, 'allowed_updates': ['message', 'callback_query']})
                 subprocess.run(['/usr/bin/systemctl', '--no-block', 'restart', 'pi-telegram.service'], check=True)
@@ -526,7 +525,7 @@ while True:
             elif is_command(text) and text.split()[0] not in KNOWN_COMMANDS:
                 # Only a bare command word is treated as a command; paths such as
                 # /var/log are ordinary messages and reach the model.
-                send('无此命令。')
+                send('没有这个命令，发 /help 看看有哪些。')
             else:
                 busy_notice = False
                 with busy_lock:

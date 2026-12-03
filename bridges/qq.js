@@ -78,7 +78,7 @@ const confirmPrompt = (kind, size, token, context) => MEDIA_PROMPTS.confirm
 const KNOWN_COMMANDS = COMMANDS.map(c => c.name);
 const HELP_TEXT = COMMANDS.filter(c => c.help).map(c => `${c.name} ${c.help}`).join('\n');
 // Answered by the bridge, so the wording stays identical on both platforms.
-const BUSY_TEXT = '已有任务正在运行或等待审批，请处理后重试。';
+const BUSY_TEXT = '上一个任务还没结束，等它跑完或者先处理审批。';
 // Environment overrides the launcher understands; anything else is not forwarded.
 const BRIDGE_ENV = ['PI_MODEL_ENDPOINTS', 'PI_DEFAULT_PROVIDER', 'PI_DEFAULT_MODEL', 'PI_MODEL_STATE_FILE', 'PI_MEMORY_FILE', 'PI_BRIDGE_CONFIG'];
 const APPROVAL_HINT = APPROVAL.label + '\n';
@@ -218,7 +218,7 @@ class Pi {
           // start, so it keeps failing after the file on disk is repaired. Drop it
           // so the next message starts a fresh one.
           this.discard();
-          return this.finish('Pi 请求失败：'+(e.error||'未知错误'));
+          return this.finish('这次没答上来：'+(e.error||'未知错误'));
         }
         if(e.data?.disposition==='handled') return this.finish(p.text.join('\n'));
       }
@@ -226,14 +226,14 @@ class Pi {
         for(const c of e.message.content||[]) if(c.type==='text') p.text.push(c.text);
         if(e.message.errorMessage) p.errors.push(e.message.errorMessage);
       }
-      if(e.type==='agent_settled') this.finish(p.text.join('\n') || (p.errors.length ? '模型请求失败：'+p.errors.join('; ') : '任务已完成，没有输出。'));
+      if(e.type==='agent_settled') this.finish(p.text.join('\n') || (p.errors.length ? '模型没有返回内容：'+p.errors.join('; ') : '任务跑完了，但没有输出。'));
     });
-    proc.on('error',()=>{if(this.proc===proc){this.proc=null;this.finish('Pi 启动失败。');}});
+    proc.on('error',()=>{if(this.proc===proc){this.proc=null;this.finish('后端没能启动，再发一次试试。');}});
     proc.on('exit',()=>{
       for (const [code, entry] of pendingApprovals) {
         if (entry.proc === proc) { clearTimeout(entry.timer); pendingApprovals.delete(code); }
       }
-      if(this.proc===proc){this.proc=null;this.finish('Pi 进程已退出。');}
+      if(this.proc===proc){this.proc=null;this.finish('后端连接断开了，再发一次试试。');}
     });
   }
   discard() {
@@ -248,13 +248,13 @@ class Pi {
   ask(text, images) {
     if (!this.proc || this.proc.exitCode!==null) this.start();
     return new Promise(resolve=>{
-      const timer=setTimeout(()=>{ const proc=this.proc; this.proc=null; if(proc) proc.kill('SIGKILL'); this.finish('任务超时，Pi 进程已终止。'); }, 30*60*1000);
+      const timer=setTimeout(()=>{ const proc=this.proc; this.proc=null; if(proc) proc.kill('SIGKILL'); this.finish('任务超时了，已经停下。'); }, 30*60*1000);
       this.pending={resolve,timer,text:[],errors:[]};
       const payload={id:'qq',type:'prompt',message:text};
       // Same shape as the Telegram bridge: an image reaches the model only when it
       // is sent as an `images` block, and only if the model declares image input.
       if (images && images.length) payload.images=images;
-      this.proc.stdin.write(JSON.stringify(payload)+'\n', err=>{if(err)this.finish('无法向 Pi 发送请求。');});
+      this.proc.stdin.write(JSON.stringify(payload)+'\n', err=>{if(err)this.finish('消息没能送出去，再发一次试试。');});
     });
   }
 }
@@ -330,10 +330,10 @@ function downloadTo(url, target, limitBytes) {
 
 async function receiveAttachment(att) {
   const declared = Number(att.size || 0);
-  if (declared > MAX_MEDIA_BYTES) return {reason: '文件超过 5G 上限。'};
+  if (declared > MAX_MEDIA_BYTES) return {reason: '文件太大，无法接收。'};
   const free = fs.statfsSync('/').bavail * fs.statfsSync('/').bsize;
-  if (free - declared < MIN_FREE_BYTES) return {reason: '磁盘剩余空间不足，已拒绝接收。'};
-  if (!att.url) return {reason: '无法获取文件地址。'};
+  if (free - declared < MIN_FREE_BYTES) return {reason: '磁盘空间不够了，先清理一下再发。'};
+  if (!att.url) return {reason: '拿不到这个文件，请重发一次。'};
   fs.mkdirSync(uploadsDir, {recursive: true});
   const kind = mediaKind(att.content_type);
   const ext = (att.filename && path.extname(att.filename)) || MEDIA_EXT[kind];
@@ -344,7 +344,7 @@ async function receiveAttachment(att) {
   } catch (err) {
     try { fs.rmSync(target, {force: true}); } catch {}
     console.error('Attachment download failed: ' + (err && err.message ? err.message.slice(0, 30) : 'error'));
-    return {reason: '下载失败（可能是链接过期或文件过大）。'};
+    return {reason: '下载失败，可能是链接过期或文件太大。'};
   }
   return {path: target};
 }
@@ -374,13 +374,13 @@ async function handle(d) {
   // the "处理 <token>" round trip.
   if (att) {
     const size = Number(att.size || 0);
-    if (size > MAX_MEDIA_BYTES) return reply(d, '文件超过 5G 上限。');
-    if (!att.url) return reply(d, '无法获取文件地址。');
+    if (size > MAX_MEDIA_BYTES) return reply(d, '文件太大，无法接收。');
+    if (!att.url) return reply(d, '拿不到这个文件，请重发一次。');
     const token = rememberMedia(att, d, text);
     return reply(d, confirmPrompt(att.content_type, size, token, text));
   }
   if (text === '/restart') {
-    await reply(d, '正在重启 QQ 服务，请稍候。');
+    await reply(d, '正在重启服务，稍等十几秒。');
     await execFileAsync('/usr/bin/systemctl', ['--no-block','restart','pi-qq.service']);
     return;
   }
@@ -393,9 +393,9 @@ async function handle(d) {
     if (taskBusy) return reply(d, BUSY_TEXT);
     pi.discard();
     pi.start();
-    return reply(d, '已重新加载会话，下一条消息会在新进程里运行。');
+    return reply(d, '会话已重新加载，下一条消息开始生效。');
   }
-  if (text === '/start') return reply(d, '已连接独立 QQ Pi 会话，具有主机 root 操作权限。');
+  if (text === '/start') return reply(d, '已连接。所有命令都以主机 root 权限执行。');
   if (text === '/status') return reply(d, await systemStatus());
   activeMessage = d;
   try {
@@ -403,7 +403,7 @@ async function handle(d) {
     await reply(d, answer);
   } catch {
     // The task outcome must always be visible; details stay out of the chat.
-    await reply(d, '任务失败，请稍后重试。').catch(()=>{});
+    await reply(d, '这次没跑成，再发一次试试。').catch(()=>{});
   } finally { activeMessage = null; }
 }
 async function connect() {
@@ -431,7 +431,7 @@ async function connect() {
       if(APPROVE_WORDS.includes(word) || DENY_WORDS.includes(word)) {
         const allow=APPROVE_WORDS.includes(word);
         const entry=[...pendingApprovals].find(([,v])=>v.proc===pi.proc);
-        if(!entry) { reply(d,'没有等待处理的审批。').catch(()=>console.error('Approval reply failed')); return; }
+        if(!entry) { reply(d,'现在没有待处理的审批。').catch(()=>console.error('Approval reply failed')); return; }
         pendingApprovals.delete(entry[0]); clearTimeout(entry[1].timer);
         if(entry[1].proc.stdin.writable) entry[1].proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:entry[1].id,confirmed:allow})+'\n');
         if (!allow) {
@@ -441,16 +441,16 @@ async function connect() {
         }
         // An approval lets the task continue; its result is delivered below, so
         // only a short decision notice is sent now and never a fake "no reply".
-        reply(d, '已同意，继续执行。').catch(()=>console.error('Approval reply failed'));
+        reply(d, '已同意，继续。').catch(()=>console.error('Approval reply failed'));
         return;
       } else if (/^处理\s+[0-9a-f]{8}$/.test(text) || text === '忽略') {
         const entry = text === '忽略' ? null : takeMedia(text.split(/\s+/)[1]);
         if (text === '忽略') {
-          reply(d, '已忽略，未保存。').catch(()=>console.error('Media reply failed'));
+          reply(d, '已忽略。').catch(()=>console.error('Media reply failed'));
           return;
         }
         if (!entry) {
-          reply(d, '该文件请求不存在或已过期。').catch(()=>console.error('Media reply failed'));
+          reply(d, '这个确认码已经失效了，请重新发送文件。').catch(()=>console.error('Media reply failed'));
           return;
         }
         if (taskBusy) {
@@ -461,7 +461,7 @@ async function connect() {
         (async () => {
           const received = await receiveAttachment(entry.att);
           if (!received.path) return reply(d, received.reason);
-          await reply(d, '已收到文件，正在处理。');
+          await reply(d, '文件收到了，正在处理。');
           const images = [];
           if (mediaKindOf(entry.att.content_type) === 'image') {
             try {
@@ -478,7 +478,7 @@ async function connect() {
             // dropping it answers something they never asked.
             await reply(d, await pi.ask(mediaPrompt(entry.att.content_type, received.path, entry.caption), images));
           } catch {
-            await reply(d, '任务失败，请稍后重试。');
+            await reply(d, '这次没跑成，再发一次试试。');
           }
         })().catch(()=>console.error('Media processing failed')).finally(()=>{ taskBusy = false; });
       } else if (scheduleCommand) {
@@ -494,7 +494,7 @@ async function connect() {
         reply(d, HELP_TEXT).catch(()=>console.error('Command reply failed'));
       } else if (isCommand(text) && !KNOWN_COMMANDS.includes(text.split(/\s+/)[0])) {
         // Unknown slash commands are answered locally; they never reach Pi.
-        reply(d,'无此命令。').catch(()=>console.error('Command reply failed'));
+        reply(d,'没有这个命令，发 /help 看看有哪些。').catch(()=>console.error('Command reply failed'));
       } else if (KNOWN_COMMANDS.includes(text.split(/\s+/)[0])) {
         // Command words are handled by Pi (or by handle() above), never treated as a
         // task, so they are also not blocked by a running task.

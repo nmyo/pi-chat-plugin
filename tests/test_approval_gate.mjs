@@ -5,6 +5,7 @@ import {copyFile, mkdtemp, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 
 const ROOT = new URL('..', import.meta.url).pathname;
 const dir = await mkdtemp(join(tmpdir(), 'gate-'));
@@ -144,7 +145,10 @@ await check('search tools naming a protected file are refused', () => {
 await check('the file policy data is exported once', () => {
   assert.deepEqual(gate.AUTO_COMMANDS, ['pwd', 'id -u']);
   assert.ok(gate.DELETE_PATTERNS.length > 0);
-  assert.equal(gate.APPROVAL.title, '操作审批（具有进程当前权限）');
+  // Compared against the data file itself: this check exists to prove the data is
+  // exported once, and a retyped title would be a second copy that goes stale.
+  const policy = JSON.parse(readFileSync(new URL('../shared/approval-protocol.json', import.meta.url), 'utf8'));
+  assert.equal(gate.APPROVAL.title, policy.title);
 });
 
 await check('the summary shortens long fields instead of dropping them', () => {

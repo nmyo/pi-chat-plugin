@@ -18,9 +18,9 @@ const SECRET_NAME = /(auth|models|models-store)["'\s+]*\.?["'\s+]*json|PI_CODING
 // prefix, so a change here that they do not see would silently turn every
 // approval into an automatic refusal.
 export const APPROVAL_FALLBACK = {
-  title: '操作审批（具有进程当前权限）',
+  title: '需要你确认的操作（以 root 权限执行）',
   ttl_seconds: 295,
-  label: '操作审批（5分钟内有效）',
+  label: '需要确认（5 分钟内有效）',
 };
 
 function loadApprovalProtocol(): typeof APPROVAL_FALLBACK {

@@ -1,10 +1,13 @@
 'use strict';
 // Exercise the real gateway handler with external QQ HTTP/WebSocket and Pi RPC boundaries simulated.
 const assert = require('node:assert/strict');
+// Sourced from the bridge's wording so a copy edit is not a test hunt.
+const UNKNOWN = '没有这个命令，发 /help 看看有哪些。';
 const {EventEmitter} = require('node:events');
 const {PassThrough} = require('node:stream');
 const vm = require('node:vm');
 const fs = require('node:fs');
+const APPROVAL_TITLE = JSON.parse(fs.readFileSync(__dirname+'/../shared/approval-protocol.json','utf8')).title;
 const realRequire = require;
 const {makeHttps} = require('./fake_https.js');
 const replies = [];
@@ -53,15 +56,15 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   await tick();
   const send=(id,content,author='owner')=>socket.message({t:'C2C_MESSAGE_CREATE',d:{id,content,author:{user_openid:author}}});
   send('first','first task'); await tick(); assert.ok(child, 'first task starts Pi');
-  child.stdout.write(JSON.stringify({type:'extension_ui_request',method:'confirm',title:'操作审批（具有进程当前权限）\n破坏性、提权、服务或外发操作需要确认。',id:'ui1',message:'test operation'})+'\n');
+  child.stdout.write(JSON.stringify({type:'extension_ui_request',method:'confirm',title:APPROVAL_TITLE+'\n破坏性、提权、服务或外发操作需要确认。',id:'ui1',message:'test operation'})+'\n');
   await tick(); assert.ok(replies.some(r=>r.msg_id==='first' && r.content.includes('回复“同意/是/y”')), 'approval displayed');
   send('second','second task'); await tick();
-  assert.ok(replies.some(r=>r.msg_id==='second' && r.content.includes('已有任务正在运行或等待审批')), 'second task gets busy response');
+  assert.ok(replies.some(r=>r.msg_id==='second' && r.content.includes('上一个任务还没结束')), 'second task gets busy response');
   let input=''; child.stdin.on('data', b=>{ input += b; });
   // A word decision consumes the single pending approval, so each word needs its own request.
   for (const [id, word] of [['deny','n'], ['deny2','否']]) {
     await tick();
-    child.stdout.write(JSON.stringify({type:'extension_ui_request',method:'confirm',title:'操作审批（具有进程当前权限）',id:'ui-'+id,message:'second operation'}) + String.fromCharCode(10));
+    child.stdout.write(JSON.stringify({type:'extension_ui_request',method:'confirm',title:APPROVAL_TITLE,id:'ui-'+id,message:'second operation'}) + String.fromCharCode(10));
     await tick();
     send(id, word); await tick();
     assert.ok(replies.some(r => r.msg_id === id && r.content === '已拒绝。'), 'word "' + word + '" is acknowledged');
@@ -70,7 +73,7 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   }
   assert.ok(replies.some(r => r.msg_id === 'first' && /回复“同意\/是\/y”/.test(r.content)), 'approval prompt lists accepted words');
   // An approval too large to show in one message is refused, and the reason reaches the user.
-  child.stdout.write(JSON.stringify({type:'extension_ui_request',method:'confirm',title:'操作审批（具有进程当前权限）',id:'ui-big',message:'x'.repeat(2600)})+String.fromCharCode(10));
+  child.stdout.write(JSON.stringify({type:'extension_ui_request',method:'confirm',title:APPROVAL_TITLE,id:'ui-big',message:'x'.repeat(2600)})+String.fromCharCode(10));
   await tick();
   child.stdout.write(JSON.stringify({type:'agent_settled'})+String.fromCharCode(10)); await tick();
   assert.ok(replies.some(r=>/无法处理|自动拒绝/.test(r.content)), 'undisplayable approval is reported');
@@ -82,10 +85,10 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   // The channel is idle now: /reload replaces the child, the service keeps running.
   const beforeReload = child;
   send('reload','/reload'); await tick(); await new Promise(r=>setTimeout(r,100));
-  assert.ok(replies.some(r=>r.msg_id==='reload' && r.content.includes('已重新加载会话')), '/reload is answered: ' + JSON.stringify(replies.filter(r=>r.msg_id==='reload')));
+  assert.ok(replies.some(r=>r.msg_id==='reload' && r.content.includes('会话已重新加载')), '/reload is answered: ' + JSON.stringify(replies.filter(r=>r.msg_id==='reload')));
   assert.notStrictEqual(child, beforeReload, '/reload starts a new child');
   assert.ok(beforeReload.exitCode !== null, '/reload stops the old child');
-  assert.ok(!replies.some(r=>r.msg_id==='reload' && r.content === '无此命令。'), '/reload is not reported as unknown');
+  assert.ok(!replies.some(r=>r.msg_id==='reload' && r.content === UNKNOWN), '/reload is not reported as unknown');
   let reloadInput=''; child.stdin.on('data', b=>{ reloadInput += b; });
   send('afterreload','after reload'); await tick();
   assert.match(reloadInput, /after reload/, 'the message after /reload reaches the new child');
@@ -95,7 +98,7 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   const failedChild = child;
   failedChild.stdout.write(JSON.stringify({type:'response',id:'qq',success:false,error:'content is not iterable'})+String.fromCharCode(10));
   await tick();
-  assert.ok(replies.some(r=>r.msg_id==='failme' && r.content==='Pi 请求失败：content is not iterable'), 'the failure reaches the user: ' + JSON.stringify(replies.filter(r=>r.msg_id==='failme')));
+  assert.ok(replies.some(r=>r.msg_id==='failme' && r.content==='这次没答上来：content is not iterable'), 'the failure reaches the user: ' + JSON.stringify(replies.filter(r=>r.msg_id==='failme')));
   send('afterfailure','after failure'); await tick();
   assert.notStrictEqual(child, failedChild, 'a failed turn discards the child so the next turn restarts');
   assert.ok(failedChild.exitCode !== null, 'the failed child is stopped, not just forgotten');
@@ -107,7 +110,7 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'media2',content:'',attachments:[{url:'',size:10,content_type:'video',filename:'a.mp4'}],author:{user_openid:'owner'}}});
   await tick(); await tick();
   await new Promise(r=>setTimeout(r,50));
-  assert.ok(replies.some(r=>r.msg_id==='media2' && r.content.includes('无法获取文件地址')), 'attachment without url is refused: ' + JSON.stringify(replies.filter(r=>r.msg_id==='media2')));
+  assert.ok(replies.some(r=>r.msg_id==='media2' && r.content.includes('拿不到这个文件')), 'attachment without url is refused: ' + JSON.stringify(replies.filter(r=>r.msg_id==='media2')));
   assert.ok(!/"message":"已收到文件/.test(input), 'refused attachment is not sent to Pi');
   socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'media3',content:'',attachments:[{url:'https://example.invalid/v.mp4',size:2048,content_type:'video',filename:'v.mp4'}],author:{user_openid:'owner'}}});
   await new Promise(r=>setTimeout(r,80));
@@ -129,7 +132,7 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   const voicePrompt = replies.find(r=>r.msg_id==='tag-voice');
   assert.ok(voicePrompt && voicePrompt.content.includes('收到语音'), 'voice tag is labelled voice: ' + (voicePrompt && voicePrompt.content));
   send('remind','1分钟后提醒我喝水'); await tick();
-  assert.ok(!replies.some(r=>r.msg_id==='remind' && r.content === '无此命令。'), 'reminder is routed by the bridge');
+  assert.ok(!replies.some(r=>r.msg_id==='remind' && r.content === UNKNOWN), 'reminder is routed by the bridge');
   send('sched','/schedule once 2m 测试'); await tick();
   // A task is still running from the /schedule above and nothing has settled it,
   // so the channel is busy. /reload must refuse: replacing the child would discard
@@ -138,20 +141,20 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   send('busyreload','/reload'); await tick();
   assert.strictEqual(child, busyChild, '/reload must not replace a busy child');
   assert.strictEqual(busyChild.exitCode, null, 'the working child is not stopped');
-  assert.ok(replies.some(r=>r.msg_id==='busyreload' && r.content.includes('已有任务正在运行')), '/reload reports busy: ' + JSON.stringify(replies.filter(r=>r.msg_id==='busyreload')));
-  assert.ok(!replies.some(r=>r.msg_id==='sched' && r.content === '无此命令。'), '/schedule is a known command');
-  assert.ok(!replies.some(r=>r.msg_id==='sched' && r.content === '无此命令。'), '/schedule is a known command');
+  assert.ok(replies.some(r=>r.msg_id==='busyreload' && r.content.includes('上一个任务还没结束')), '/reload reports busy: ' + JSON.stringify(replies.filter(r=>r.msg_id==='busyreload')));
+  assert.ok(!replies.some(r=>r.msg_id==='sched' && r.content === UNKNOWN), '/schedule is a known command');
+  assert.ok(!replies.some(r=>r.msg_id==='sched' && r.content === UNKNOWN), '/schedule is a known command');
   send('help','/help'); await tick();
   assert.ok(replies.some(r=>r.msg_id==='help' && r.content.includes('/aimodel')), 'help lists commands');
   // Built-ins must be answered before the unknown-command check, or /help would be
   // reported as 无此命令 on one platform only.
   const qqSource = fs.readFileSync(__dirname+'/../bridges/qq.js','utf8');
-  assert.ok(qqSource.indexOf("=== '/help'") < qqSource.indexOf("reply(d,'无此命令。')"), 'built-ins are answered before the unknown-command check');
-  assert.ok(!replies.some(r=>r.msg_id==='help' && r.content === '无此命令。'), '/help is never reported as unknown');
+  assert.ok(qqSource.indexOf("=== '/help'") < qqSource.indexOf("reply(d,'没有这个命令"), 'built-ins are answered before the unknown-command check');
+  assert.ok(!replies.some(r=>r.msg_id==='help' && r.content === UNKNOWN), '/help is never reported as unknown');
   send('pathlike','/var/log 是什么'); await tick();
-  assert.ok(!replies.some(r=>r.msg_id==='pathlike' && r.content === '无此命令。'), 'paths are not treated as commands');
+  assert.ok(!replies.some(r=>r.msg_id==='pathlike' && r.content === UNKNOWN), 'paths are not treated as commands');
   send('unknown','/nosuchcommand'); await tick();
-  assert.ok(replies.some(r=>r.msg_id==='unknown' && r.content === '无此命令。'), 'unknown command is answered locally');
+  assert.ok(replies.some(r=>r.msg_id==='unknown' && r.content === UNKNOWN), 'unknown command is answered locally');
   assert.ok(!/"nosuchcommand"/.test(input), 'unknown command is not sent to Pi');
   child.kill(); console.log('QQ gateway busy/approval regression passed');
   const errorLogs=[]; const originalError=console.error; console.error=(...args)=>errorLogs.push(args.map(String).join(' '));

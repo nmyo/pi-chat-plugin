@@ -10,9 +10,16 @@ attachment marked with a MIME type the model does not accept, Pi drops it, and t
 model answers the question by guessing. Nothing errors, so the reply looks like a
 considered answer.
 """
+import json
 import unittest
+from pathlib import Path
 
 from shared import media
+
+# The data file both bridges read: assertions follow its wording instead of pinning
+# a copy, so editing the wording is a one-line change and not a test rewrite.
+PROMPTS = json.loads((Path(__file__).resolve().parent.parent / 'shared' / 'media-prompts.json')
+                     .read_text(encoding='utf-8'))
 
 
 class PromptWording(unittest.TestCase):
@@ -64,8 +71,11 @@ class PromptWording(unittest.TestCase):
         self.assertIn('不要猜测内容', text)
 
     def test_caption_is_trimmed_and_optional(self):
-        self.assertNotIn('用户附言', media.media_prompt('file', '/tmp/a.pdf'))
-        self.assertIn('用户附言：x', media.media_prompt('file', '/tmp/a.pdf', caption='  x  '))
+        # The label comes from the data file; a retyped copy here would go stale
+        # whenever the wording is edited, which is what the file exists to prevent.
+        label = PROMPTS['caption_label']
+        self.assertNotIn(label, media.media_prompt('file', '/tmp/a.pdf'))
+        self.assertIn(label + 'x', media.media_prompt('file', '/tmp/a.pdf', caption='  x  '))
 
     def test_every_kind_mentions_the_path(self):
         for kind in ('image', 'video', 'audio', 'file'):
@@ -120,7 +130,12 @@ class ConfirmationWording(unittest.TestCase):
         self.assertIn('0.0 MB', media.confirm_prompt('file', None, 'x'))
 
     def test_unsupported_message_is_shared(self):
-        self.assertIn('目前只支持文字', media.unsupported_prompt())
+        # Both meanings the message must carry: the type is not supported, and what
+        # is. Read from the file so the assertion follows the wording, not pins it.
+        text = media.unsupported_prompt()
+        self.assertEqual(text, PROMPTS['unsupported'])
+        self.assertIn('不支持', text)
+        self.assertIn('图片', text)
 
 
 if __name__ == '__main__':

@@ -61,8 +61,10 @@ class ApprovalProtocolTests(unittest.TestCase):
             self.assertIn("'approval-protocol.json'", f.read())
         self.assertIn("'approval-protocol.json'", telegram)
         # Both take the title from the file rather than repeating the literal.
-        self.assertNotIn("const APPROVAL_TITLE = '操作审批", qq)
-        self.assertNotIn("APPROVAL_TITLE = '操作审批", telegram)
+        # The title's only home is the JSON file: a literal in either bridge is a
+        # second copy that can drift. Anchored on the variable, not on today's wording.
+        self.assertNotIn("const APPROVAL_TITLE = '", qq)
+        self.assertNotIn("APPROVAL_TITLE = '", telegram)
         self.assertIn('APPROVAL.max_details.qq', qq)
         self.assertIn("APPROVAL['max_details']['telegram']", telegram)
         self.assertIn('APPROVAL.ttl_seconds * 1000', qq)
@@ -89,8 +91,10 @@ class ApprovalProtocolTests(unittest.TestCase):
             self.assertEqual(loaded['title'], '操作审批（测试标题）')
             self.assertEqual(loaded['ttl_seconds'], 120)
             # The literal is not baked into the bridges' source any more.
+            original_title = self.data['title']
             for source in (QQ.read_text(encoding='utf-8'), TELEGRAM.read_text(encoding='utf-8')):
-                self.assertNotIn("操作审批（具有进程当前权限）'", source)
+                self.assertNotIn(original_title, source,
+                                 'the title must come from the file, not the source')
 
 
 if __name__ == '__main__':

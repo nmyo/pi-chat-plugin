@@ -2,7 +2,7 @@
 
 Every assertion here comes from what the bridge did with a message: what it sent
 back, what it handed to Pi, what it refused to download. Reading the source for
-`send('无此命令。')` cannot tell a live branch from a dead one, and it silently
+`send(UNKNOWN_COMMAND_TEXT)` cannot tell a live branch from a dead one, and it silently
 survives reordering the branches.
 
 Nothing touches the network or the host state: the config, the token file, the
@@ -27,8 +27,13 @@ TELEGRAM = ROOT / 'bridges' / 'telegram.py'
 CATALOG_FILE = ROOT / 'commands.json'
 
 STARTUP_TEXT = '机器人服务已启动。'
-BUSY_TEXT = '已有任务正在运行或等待审批，请处理后重试。'
-APPROVAL_TITLE = '操作审批（具有进程当前权限）'
+BUSY_TEXT = '上一个任务还没结束，等它跑完或者先处理审批。'
+# Read from the shared file, not retyped: the point of that file is that the wording
+# has exactly one home, and a test constant is a second home that silently goes stale.
+with open(ROOT / 'shared' / 'approval-protocol.json', encoding='utf-8') as _f:
+    APPROVAL_TITLE = json.load(_f)['title']
+# Taken from the bridge so a wording change is a one-line edit, not a test hunt.
+UNKNOWN_COMMAND_TEXT = '没有这个命令，发 /help 看看有哪些。'
 
 
 class StopGateway(BaseException):
@@ -323,7 +328,7 @@ class TelegramGatewayTests(unittest.TestCase):
             {'type': 'response', 'id': 'telegram', 'success': False, 'error': 'content is not iterable'})
         gateway.message(1, 'first')
         first = gateway.process()
-        gateway.wait_text('Pi 请求失败：content is not iterable')
+        gateway.wait_text('这次没答上来：content is not iterable')
         gateway.message(2, 'second')
         deadline = time.time() + 5
         while time.time() < deadline and len(FakeProcess.instances) < 2:
@@ -339,7 +344,7 @@ class TelegramGatewayTests(unittest.TestCase):
         gateway.wait_prompt()
         first = gateway.process()
         gateway.message(2, '/reload')
-        gateway.wait_text('已重新加载会话')
+        gateway.wait_text('会话已重新加载')
         deadline = time.time() + 5
         while time.time() < deadline and len(FakeProcess.instances) < 2:
             time.sleep(0.02)
@@ -484,7 +489,7 @@ class TelegramGatewayTests(unittest.TestCase):
     def test_an_unknown_command_is_answered_without_starting_pi(self):
         gateway = self.gateway()
         gateway.message(1, '/nope')
-        gateway.wait_text('无此命令。')
+        gateway.wait_text(UNKNOWN_COMMAND_TEXT)
         self.assertEqual(FakeProcess.instances, [], 'an unknown command must not reach the model')
 
     def test_the_builtins_are_answered_without_starting_pi(self):
@@ -495,7 +500,7 @@ class TelegramGatewayTests(unittest.TestCase):
             if entry.get('help'):
                 self.assertIn(entry['name'], help_text, '%s is missing from /help' % entry['name'])
         gateway.message(2, '/start')
-        gateway.wait_text('已连接独立 Pi 会话')
+        gateway.wait_text('已连接。')
         gateway.message(3, '/status')
         gateway.wait_text('系统负载')
         self.assertEqual(FakeProcess.instances, [], 'a builtin must not reach the model')
@@ -503,7 +508,7 @@ class TelegramGatewayTests(unittest.TestCase):
     def test_restart_acknowledges_then_asks_systemd_to_restart(self):
         gateway = self.gateway()
         gateway.message(1, '/restart')
-        gateway.wait_text('正在重启 Telegram 服务')
+        gateway.wait_text('正在重启服务')
         deadline = time.time() + 5
         while time.time() < deadline and not gateway.runs:
             time.sleep(0.02)
@@ -515,14 +520,14 @@ class TelegramGatewayTests(unittest.TestCase):
         gateway = self.gateway()
         gateway.message(1, '/var/log 是什么')
         self.assertEqual(gateway.wait_prompt(), '/var/log 是什么')
-        gateway.absent_text('无此命令。')
+        gateway.absent_text(UNKNOWN_COMMAND_TEXT)
 
     def test_a_command_with_arguments_still_reaches_the_model(self):
         # `/schedule` is a known pi command; the bridge must not answer it itself.
         gateway = self.gateway()
         gateway.message(1, '/schedule once 5m 喝水')
         self.assertEqual(gateway.wait_prompt(), '/schedule once 5m 喝水')
-        gateway.absent_text('无此命令。')
+        gateway.absent_text(UNKNOWN_COMMAND_TEXT)
 
     # -- reminder phrases --------------------------------------------------
     def test_a_reminder_phrase_becomes_a_schedule_command(self):
@@ -563,7 +568,7 @@ class TelegramGatewayTests(unittest.TestCase):
         gateway.message(1, photo=[{'file_id': 'f1', 'file_size': 1024, 'width': 1, 'height': 1}])
         gateway.wait_text('下载并分析')
         gateway.message(2, '忽略')
-        gateway.wait_text('已忽略，未保存。')
+        gateway.wait_text('已忽略。')
         self.assertNotIn('getFile', gateway.methods())
 
     def test_an_oversized_attachment_is_refused_before_any_confirmation(self):
