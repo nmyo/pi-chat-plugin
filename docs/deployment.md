@@ -191,6 +191,39 @@ WantedBy=multi-user.target
 
 `ExecStart` 用 `command -v pi-chat-bridge` 的实际路径替换。源码安装时改成 `ExecStart=/usr/bin/node /path/to/pi-chat-bridge/bridges/cli.js telegram`。
 
+### 建议再加的加固项
+
+上面的模板能跑起来，但下面三项让它在无人值守时更安全。都在 `[Service]` 或 `[Unit]` 里加：
+
+```ini
+[Unit]
+# 凭据缺失时直接不启动，而不是每 5 秒崩一次、日志刷满
+ConditionPathExists=/etc/pi-chat-bridge/token      # QQ 换成 qq-user-openid
+
+[Service]
+# 子进程默认 022，会把会话文件写成组/其他可读；0077 保证只本人可读
+UMask=0077
+# 只有异常退出才重启；配置错误时反复重启没有意义，交给 ConditionPathExists 挡
+Restart=on-failure
+RestartSec=5
+```
+
+`Restart=always` 与 `Restart=on-failure` 的取舍：桥接正常收到 `SIGTERM` 退出时（`systemctl stop`）
+两者都不重启；区别在 `SIGKILL` 或崩溃——QQ 侧用了 `always`，因为它有过被平台踢下线后
+自愈的诉求。两条路都可行，选一个并在自己的部署里保持一致即可。
+
+### 直接跑脚本（不经 `cli.js`）
+
+`cli.js` 只是 `spawn` 对应桥接并转发退出码，所以下面这种 `ExecStart` 与经 `cli.js` 等价：
+
+```ini
+ExecStart=/usr/bin/python3 -u /opt/pi-telegram/plugin/bridges/telegram.py
+ExecStart=/usr/bin/node /opt/pi-telegram/plugin/bridges/qq.js
+```
+
+`-u` 让 Python 不缓冲，`journalctl` 才能及时看到输出。这种做法少一层进程，
+代价是 `WorkingDirectory` 与 `pi-defaults.json` 的位置要自己摆对（`cli.js` 会 `cd` 到包根目录）。
+
 启用：
 
 ```bash
