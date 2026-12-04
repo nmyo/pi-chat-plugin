@@ -176,3 +176,17 @@ class PackageManifest(unittest.TestCase):
 
     def test_it_is_discoverable_as_a_pi_package(self):
         self.assertIn('pi-package', self.package['keywords'])
+
+    def test_npm_test_runs_from_an_installed_copy(self):
+        """`npm test` must not point at a file the package does not ship.
+
+        `scripts.test` used to be `./check.sh`, which is in `.npmignore`; installing
+        the tarball and running `npm test` failed with 127 and "check.sh: not found".
+        The command has to resolve inside the published file list, and the CLI
+        `check` already means the right thing in both places.
+        """
+        script = self.package['scripts']['test']
+        self.assertIn('cli.js', script, 'npm test must go through the packaged CLI')
+        self.assertNotIn('check.sh', script,
+                         'check.sh is not published, so npm test cannot call it')
+        self.assertTrue((ROOT / 'bridges' / 'cli.js').exists())

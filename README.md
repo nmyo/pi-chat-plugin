@@ -162,7 +162,7 @@ systemd 单元示例见 [docs/deployment.md](docs/deployment.md)。
 ## 开发
 
 ```bash
-./check.sh                                   # 离线语法与单元测试，280 个用例
+./check.sh                                   # 离线语法与单元测试，281 个用例
 python3 -m unittest tests.test_rpc_gate      # 真实 RPC 审批冒烟测试，需要网络
 ./status-check.sh                            # 只读查看服务状态
 ```
