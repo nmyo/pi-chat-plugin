@@ -431,9 +431,9 @@ class TelegramGatewayTests(unittest.TestCase):
         gateway.message(1, '这张是什么', reply_to_message=quoted)
         confirm = gateway.wait_text('收到图片')
         self.assertIn('这张是什么', confirm, 'the user\'s question is missing')
-        self.assertRegex(confirm, '处理 [0-9a-f]{8}', 'no confirmation code was offered')
+        self.assertRegex(confirm, '码 [0-9a-f]{8}', 'no confirmation code was offered')
         # Confirming must hand the *quoted* photo to the model, not just its name.
-        code = re.search(r'处理 ([0-9a-f]{8})', confirm).group(1)
+        code = re.search(r'码 ([0-9a-f]{8})', confirm).group(1)
         gateway.message(2, '处理 ' + code)
         deadline = time.time() + 5
         while time.time() < deadline and not gateway.downloads:
@@ -596,7 +596,7 @@ class TelegramGatewayTests(unittest.TestCase):
         # The reported size passes Telegram's getFile limit (so a download really
         # happens) while the bytes that arrive exceed the shared solver limit.
         gateway.message(1, photo=[{'file_id': 'big', 'file_size': 1024, 'width': 1, 'height': 1}])
-        code = re.search(r'处理 ([0-9a-f]{8})', gateway.wait_text('下载并分析')).group(1)
+        code = re.search(r'码 ([0-9a-f]{8})', gateway.wait_text('下载并分析')).group(1)
         # Serve more bytes than the cap allows, without allocating them twice.
         oversize = bytes.fromhex('89504e470d0a1a0a') + b'\0' * (20 * 1024 * 1024)
         gateway.oversize_download = oversize
@@ -616,12 +616,49 @@ class TelegramGatewayTests(unittest.TestCase):
         """
         gateway = self.gateway()
         gateway.message(1, photo=[{'file_id': 'p', 'file_size': 100, 'width': 1, 'height': 1}])
-        code = re.search(r'处理 ([0-9a-f]{8})', gateway.wait_text('下载并分析')).group(1)
+        code = re.search(r'码 ([0-9a-f]{8})', gateway.wait_text('下载并分析')).group(1)
         gateway.message(2, '处理 %s，提取出兑换码' % code)
         prompt = gateway.wait_prompt()
         self.assertIn('提取出兑换码', prompt, 'the instruction after the code was dropped')
         self.assertIn('我的要求：', prompt, 'the instruction must be labelled apart from a caption')
         self.assertEqual(len(gateway.process().images[-1]), 1, 'the image must still be sent')
+
+    def test_a_bare_processing_word_downloads_the_only_waiting_file(self):
+        """The code identifies a file; it is not a confirmation gesture.
+
+        Copying eight hex digits to accept a download the user just started is pure
+        friction, so "处理" alone has to work.
+        """
+        gateway = self.gateway()
+        gateway.message(1, photo=[{'file_id': 'p', 'file_size': 100, 'width': 1, 'height': 1}])
+        gateway.wait_text('回复“处理”')
+        gateway.message(2, '处理')
+        gateway.wait_prompt()
+        self.assertEqual(len(gateway.process().images[-1]), 1, 'the image must be sent')
+
+    def test_the_decline_word_discards_the_download_offer(self):
+        """ "否" is also an approval denial word.
+
+        The media branch has to claim it first, or a declined photo is answered with
+        a sentence about approvals the user never made.
+        """
+        gateway = self.gateway()
+        gateway.message(1, photo=[{'file_id': 'p', 'file_size': 100, 'width': 1, 'height': 1}])
+        gateway.wait_text('回复“处理”')
+        gateway.message(2, '否')
+        gateway.wait_text('已忽略。')
+        self.assertNotIn('审批', ''.join(gateway.sent))
+        self.assertNotIn('getFile', gateway.methods(), 'declining downloads nothing')
+        # Declining must take effect: a later bare "处理" may not download it.
+        gateway.message(3, '处理')
+        gateway.wait_text('没有等着处理的文件')
+        self.assertNotIn('getFile', gateway.methods())
+
+    def test_an_approval_word_still_reaches_the_approval_path(self):
+        """Declining first must not swallow the word when no file is waiting."""
+        gateway = self.gateway()
+        gateway.message(1, '否')
+        self.assertIn('没有等着处理的文件', gateway.wait_text('没有等着处理的文件'))
 
     def test_a_caption_and_an_instruction_are_labelled_apart(self):
         """A caption came with the file; the instruction came after confirming.
@@ -633,7 +670,7 @@ class TelegramGatewayTests(unittest.TestCase):
         gateway = self.gateway()
         gateway.message(1, photo=[{'file_id': 'p', 'file_size': 100, 'width': 1, 'height': 1}],
                         caption='这是什么')
-        code = re.search(r'处理 ([0-9a-f]{8})', gateway.wait_text('下载并分析')).group(1)
+        code = re.search(r'码 ([0-9a-f]{8})', gateway.wait_text('下载并分析')).group(1)
         gateway.message(2, '处理 %s 提取兑换码' % code)
         prompt = gateway.wait_prompt()
         self.assertIn('你的附言：这是什么', prompt)

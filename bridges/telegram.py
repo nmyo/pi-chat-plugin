@@ -113,6 +113,17 @@ def take_media(code):
 _AMBIGUOUS = object()
 
 
+def live_media_codes():
+    """The confirmation codes whose download offer has not yet expired."""
+    now = time.time()
+    return [key for key, entry in pending_media.items()
+            if entry[0] >= now - PENDING_TTL_SECONDS]
+
+
+def has_live_media():
+    return bool(live_media_codes())
+
+
 def live_media_code(code):
     """The confirmation code a "处理 [<code>] <instruction>" message refers to.
 
@@ -121,9 +132,7 @@ def live_media_code(code):
     answer is the only live attachment, `_AMBIGUOUS` when several are waiting, and
     None when none is: choosing between two would download the wrong file.
     """
-    now = time.time()
-    live = [key for key, entry in pending_media.items()
-            if entry[0] >= now - PENDING_TTL_SECONDS]
+    live = live_media_codes()
     if code is not None:
         return code if code in live else None
     if not live:
@@ -529,30 +538,54 @@ while True:
                 # Neither a caption nor a quoted attachment: nothing to work on.
                 send(media.unsupported_prompt())
                 continue
-            if text == '忽略':
-                send('已忽略。')
-            elif (confirmation := media.parse_confirmation(text)):
-                # Anything after the code is the instruction for this file. Matching
-                # the whole message as "处理 <code>" dropped every trailing sentence,
-                # the message then fell through to the model as a plain task with no
-                # image, and the model went looking for a file named after the code.
-                code, handling = confirmation
-                # No code means "the file I just sent": unambiguous only when exactly
-                # one attachment is waiting. Guessing between two would download the
-                # wrong one, so the ambiguity is answered rather than resolved.
-                live = live_media_code(code)
-                if live is _AMBIGUOUS:
-                    send(media.ambiguous_pending_prompt(len(pending_media)))
-                elif live is None:
-                    send(media.no_pending_prompt() if code is None
-                         else '这个确认码已经失效了，请重新发送文件。')
-                elif busy.locked():
-                    send(BUSY_TEXT)
+            # A waiting attachment claims "处理" and the decline words before anything
+            # else looks at the message: "否" is also an approval denial word, and an
+            # approval branch placed first answered a declined photo with "现在没有
+            # 待处理的审批". Declining first means the words mean what the user is
+            # currently being asked.
+            # Parsed once: the branch test and the body must agree, and re-parsing
+            # in the body is how the two come to disagree after an edit.
+            confirmation = media.parse_confirmation(text)
+            declining = media.parse_decline(text)
+            if has_live_media() and (declining or confirmation):
+                if declining:
+                    # Declining has to *remove* the offers. Replying "已忽略" while the
+                    # entries stayed in pending_media meant the same files could still
+                    # be downloaded afterwards with a bare "处理" -- a decision that
+                    # does not take effect is worse than no decision. Every offer goes,
+                    # because "否" answers the question currently being asked and that
+                    # question is "do you want this download at all".
+                    for code in live_media_codes():
+                        take_media(code)
+                    send(media.declined_prompt())
                 else:
-                    busy.acquire()
-                    threading.Thread(target=handle_media,
-                                     args=(*take_media(live), handling or None),
-                                     daemon=True).start()
+                    # Anything after the code is the instruction for this file. Matching
+                    # the whole message as "处理 <code>" dropped every trailing sentence,
+                    # the message then fell through to the model as a plain task with no
+                    # image, and the model went looking for a file named after the code.
+                    code, handling = confirmation
+                    # No code means "the file I just sent": unambiguous only when exactly
+                    # one attachment is waiting. Guessing between two would download the
+                    # wrong one, so the ambiguity is answered rather than resolved.
+                    live = live_media_code(code)
+                    if live is _AMBIGUOUS:
+                        send(media.ambiguous_pending_prompt(live_media_codes()))
+                    elif live is None:
+                        send(media.no_pending_prompt() if code is None
+                             else '这个确认码已经失效了，请重新发送文件。')
+                    elif busy.locked():
+                        send(BUSY_TEXT)
+                    else:
+                        busy.acquire()
+                        threading.Thread(target=handle_media,
+                                         args=(*take_media(live), handling or None),
+                                         daemon=True).start()
+            elif text == '忽略' or confirmation or declining:
+                # Reached only when nothing is waiting: a waiting attachment claimed
+                # these words above. Saying so is the point -- the alternative was
+                # handing "处理" to the model as an ordinary task, which answers a
+                # request to download a file nobody offered.
+                send(media.no_pending_prompt())
             elif (command := schedule_from_text(text)):
                 # Answered by the bridge so it works even if the model does not call
                 # /schedule itself. Parsed once: the helper is pure today, and calling

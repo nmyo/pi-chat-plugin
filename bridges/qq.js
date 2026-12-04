@@ -114,12 +114,17 @@ function parseConfirmation(text) {
 // AMBIGUOUS when several are waiting, and null when none is: choosing between two
 // would download the wrong file.
 const AMBIGUOUS = Symbol('ambiguous');
+const liveMediaCodes = () => [...pendingMedia.keys()];
 function liveMediaCode(code) {
-  const live = [...pendingMedia.keys()];
+  const live = liveMediaCodes();
   if (code !== null && code !== undefined) return live.includes(code) ? code : null;
   if (!live.length) return null;
   return live.length === 1 ? live[0] : AMBIGUOUS;
 }
+// The decline words overlap the approval denial words ("否", "n", "no"), so a caller
+// must offer this only while an attachment is actually waiting.
+const isDecline = text => MEDIA_PROMPTS.decline_words
+  .includes(String(text || '').trim().toLowerCase());
 // The real image type, from the magic bytes: QQ reports 'image' with no subtype,
 // and a PNG labelled image/jpeg is rejected or misread by providers.
 function imageMime(raw) {
@@ -503,33 +508,27 @@ async function connect() {
       const confirmation=parseConfirmation(text);
       if (!d || d.author?.user_openid !== owner || !d.id || seen.has(d.id)) return;
       seen.set(d.id, Date.now()); if (seen.size > 1000) seen.delete(seen.keys().next().value);
-      if(APPROVE_WORDS.includes(word) || DENY_WORDS.includes(word)) {
-        const allow=APPROVE_WORDS.includes(word);
-        const entry=[...pendingApprovals].find(([,v])=>v.proc===pi.proc);
-        if(!entry) { reply(d,'现在没有待处理的审批。').catch(()=>console.error('Approval reply failed')); return; }
-        pendingApprovals.delete(entry[0]); clearTimeout(entry[1].timer);
-        if(entry[1].proc.stdin.writable) entry[1].proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:entry[1].id,confirmed:allow})+'\n');
-        if (!allow) {
-          // A denial ends the task, so the decision is the final message.
-          reply(d, '已拒绝。').catch(()=>console.error('Approval reply failed'));
-          return;
-        }
-        // An approval lets the task continue; its result is delivered below, so
-        // only a short decision notice is sent now and never a fake "no reply".
-        reply(d, '已同意，继续。').catch(()=>console.error('Approval reply failed'));
+      // A waiting attachment claims "处理" and the decline words before anything else
+      // looks at the message: "否" is also an approval denial word, so an approval
+      // branch placed first answered a declined photo with "现在没有待处理的审批".
+      // Declining first means the words mean what the user is currently being asked.
+      const declineMedia = liveMediaCodes().length > 0 && isDecline(word);
+      const confirmMedia = liveMediaCodes().length > 0 && !!confirmation;
+      if (declineMedia) {
+        // Declining has to *remove* the offers. Replying "已忽略" while the entries
+        // stayed in pendingMedia meant the same file could still be downloaded with a
+        // later bare "处理" -- a decision that does not take effect is worse than no
+        // decision. Every offer goes, because "否" answers the question being asked.
+        for (const code of liveMediaCodes()) takeMedia(code);
+        reply(d, '已忽略。').catch(()=>console.error('Media reply failed'));
         return;
-      } else if (confirmation || text === '忽略') {
-        // Anything after the code is the instruction for this file, so it is kept
-        // and handed to the model instead of being dropped on the floor.
-        if (text === '忽略') {
-          reply(d, '已忽略。').catch(()=>console.error('Media reply failed'));
-          return;
-        }
+      } else if (confirmMedia) {
         // No code means "the file I just sent"; several waiting makes that ambiguous,
         // and guessing would download the wrong one.
         const code = liveMediaCode(confirmation.code);
         if (code === AMBIGUOUS) {
-          reply(d, '现在有 ' + pendingMedia.size + ' 个文件等着处理，请在“处理”后面写上确认码。')
+          reply(d, '现在有 ' + liveMediaCodes().length + ' 个文件等着处理（'
+            + liveMediaCodes().join('、') + '）。回复“处理 确认码”指定哪一个。')
             .catch(()=>console.error('Media reply failed'));
           return;
         }
@@ -577,6 +576,21 @@ async function connect() {
             await reply(d, '这次没跑成，再发一次试试。');
           }
         })().catch(()=>console.error('Media processing failed')).finally(()=>{ taskBusy = false; });
+      } else if(APPROVE_WORDS.includes(word) || DENY_WORDS.includes(word)) {
+        const allow=APPROVE_WORDS.includes(word);
+        const entry=[...pendingApprovals].find(([,v])=>v.proc===pi.proc);
+        if(!entry) { reply(d,'现在没有待处理的审批。').catch(()=>console.error('Approval reply failed')); return; }
+        pendingApprovals.delete(entry[0]); clearTimeout(entry[1].timer);
+        if(entry[1].proc.stdin.writable) entry[1].proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:entry[1].id,confirmed:allow})+'\n');
+        if (!allow) {
+          // A denial ends the task, so the decision is the final message.
+          reply(d, '已拒绝。').catch(()=>console.error('Approval reply failed'));
+          return;
+        }
+        // An approval lets the task continue; its result is delivered below, so
+        // only a short decision notice is sent now and never a fake "no reply".
+        reply(d, '已同意，继续。').catch(()=>console.error('Approval reply failed'));
+        return;
       } else if (scheduleCommand) {
         // A short natural-language reminder is answered by the bridge itself, so it
         // does not depend on the model choosing to call /schedule.

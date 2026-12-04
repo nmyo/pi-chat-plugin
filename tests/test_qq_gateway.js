@@ -138,7 +138,8 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'media3',content:'',attachments:[{url:'https://example.invalid/v.mp4',size:2048,content_type:'video',filename:'v.mp4'}],author:{user_openid:'owner'}}});
   await new Promise(r=>setTimeout(r,80));
   const prompt = replies.find(r=>r.msg_id==='media3');
-  assert.ok(prompt && /回复“处理 [0-9a-f]{8}”/.test(prompt.content), 'media asks for confirmation instead of downloading');
+  assert.ok(prompt && /回复“处理”/.test(prompt.content), 'media asks for confirmation instead of downloading');
+  assert.ok(prompt && /“否”不保存/.test(prompt.content), 'the decline must be one word too: ' + prompt.content);
   assert.ok(!/"message":"已收到文件/.test(input), 'media is not downloaded before confirmation');
   // QQ reports media as a MIME type (image/jpeg, video/mp4) and plain tags for the
   // rest, so a bare equality check would label every photo and video as a file.
@@ -160,7 +161,7 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'img-take',content:'这是什么',attachments:[{url:'https://example.invalid/download/a.png',size:PNG.length,content_type:'image'}],author:{user_openid:'owner'}}});
   await new Promise(r=>setTimeout(r,80));
   const ask = replies.find(r=>r.msg_id==='img-take');
-  const code = ask && /处理 ([0-9a-f]{8})/.exec(ask.content);
+  const code = ask && /码 ([0-9a-f]{8})/.exec(ask.content);
   assert.ok(code, 'the image asks for a confirmation code: ' + (ask && ask.content));
   const beforeImage = newInputFor(child).length;
   const beforeCount = replies.length;
@@ -188,7 +189,7 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'img-with-ask',content:'',attachments:[{url:'https://example.invalid/download/a.png',size:PNG.length,content_type:'image'}],author:{user_openid:'owner'}}});
   await new Promise(r=>setTimeout(r,80));
   const ask2 = replies.find(r=>r.msg_id==='img-with-ask');
-  const code2 = /处理 ([0-9a-f]{8})/.exec(ask2.content);
+  const code2 = /码 ([0-9a-f]{8})/.exec(ask2.content);
   assert.ok(code2, 'the image asks for a confirmation code: ' + (ask2 && ask2.content));
   const before2 = newInputFor(child).length;
   send('img-with-ask-go','处理 ' + code2[1] + '，提取出兑换码');
@@ -215,6 +216,52 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   assert.ok(manyReply && /个文件等着处理/.test(manyReply.content),
     'an omitted code with several files waiting must ask which one: ' + (manyReply && manyReply.content));
 
+  // --- "处理" and "否" alone are the whole vocabulary ---------------------
+  // Asking someone to copy eight hex digits to accept a download they just started
+  // is friction with no safety value: the code identifies a file, it is not a
+  // confirmation gesture. "否" must work too, and it collides with the approval
+  // denial word -- an approval branch placed first answered a declined photo with
+  // "现在没有待处理的审批", which is the wrong question's answer.
+  //
+  // Earlier blocks left several attachments pending, so they are declined first:
+  // with more than one waiting, a bare 处理 is ambiguous by design and the check
+  // below would be measuring that instead.
+  // One "否" clears every offer, so one is enough.
+  send('drain-all', '否');
+  await new Promise(r=>setTimeout(r,100));
+
+  child.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'好的。'}]}})+'\n');
+  child.stdout.write(JSON.stringify({type:'agent_settled'})+'\n');
+  await new Promise(r=>setTimeout(r,100));
+  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'bare-go',content:'',attachments:[{url:'https://example.invalid/download/a.png',size:PNG.length,content_type:'image'}],author:{user_openid:'owner'}}});
+  await new Promise(r=>setTimeout(r,100));
+  const bareAsk = replies.find(r=>r.msg_id==='bare-go');
+  assert.ok(bareAsk && /回复“处理”/.test(bareAsk.content), 'the prompt offers one word: ' + (bareAsk && bareAsk.content));
+  const beforeBare = newInputFor(child).length;
+  send('bare-go-yes','处理');
+  await new Promise(r=>setTimeout(r,250));
+  const barePayload = newInputFor(child).slice(beforeBare);
+  assert.ok(/"type":"prompt"/.test(barePayload), 'a bare 处理 downloads and asks: ' + barePayload.slice(0, 120));
+  const bareSent = JSON.parse(barePayload.trim().split('\n').filter(Boolean).pop() || '{}');
+  assert.ok(Array.isArray(bareSent.images) && bareSent.images.length === 1,
+    'a bare 处理 must still send the image');
+
+  // "否" declines the download, not an approval that does not exist.
+  child.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'好的。'}]}})+'\n');
+  child.stdout.write(JSON.stringify({type:'agent_settled'})+'\n');
+  await new Promise(r=>setTimeout(r,100));
+  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'bare-no',content:'',attachments:[{url:'https://example.invalid/download/a.png',size:PNG.length,content_type:'image'}],author:{user_openid:'owner'}}});
+  await new Promise(r=>setTimeout(r,100));
+  const beforeNo = newInputFor(child).length;
+  send('bare-no-go','否');
+  await new Promise(r=>setTimeout(r,150));
+  const noReply = replies.find(r=>r.msg_id==='bare-no-go');
+  assert.ok(noReply && /已忽略/.test(noReply.content),
+    '否 must decline the download, not answer about approvals: ' + (noReply && noReply.content));
+  assert.ok(!/待处理的审批/.test(noReply && noReply.content),
+    'a declined photo is not an approval decision');
+  assert.strictEqual(newInputFor(child).slice(beforeNo), '', 'declining downloads nothing');
+
   // --- an image above the solver cap is refused, not encoded ------------
   // 20MB is what a provider accepts for one inline image. A 5GB photo would be
   // base64-encoded into a single request (~6.7GB of string) and take the service
@@ -229,7 +276,7 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'img-huge',content:'',attachments:[{url:'https://example.invalid/download/huge.png',size:21*1024*1024,content_type:'image'}],author:{user_openid:'owner'}}});
   await new Promise(r=>setTimeout(r,120));
   const hugeAsk = replies.find(r=>r.msg_id==='img-huge');
-  const hugeCode = hugeAsk && /处理 ([0-9a-f]{8})/.exec(hugeAsk.content);
+  const hugeCode = hugeAsk && /码 ([0-9a-f]{8})/.exec(hugeAsk.content);
   assert.ok(hugeCode, 'the oversized image still asks first: ' + (hugeAsk && hugeAsk.content));
   const beforeHuge = newInputFor(child).length;
   send('img-huge-go','处理 ' + hugeCode[1]);

@@ -155,8 +155,27 @@ class ConfirmationWording(unittest.TestCase):
         text = media.confirm_prompt('photo', 2 * 1048576, 'a1b2c3d4')
         self.assertIn('收到图片', text)
         self.assertIn('2.0 MB', text)
-        self.assertIn('处理 a1b2c3d4', text)
-        self.assertIn('忽略', text)
+        # The prompt asks for one word. The code is printed so several waiting files
+        # can still be told apart, but it is never written as something to type:
+        # "处理 a1b2c3d4" in the prompt reads as "type this string".
+        self.assertIn('回复“处理”', text)
+        self.assertIn('“否”不保存', text)
+        self.assertNotIn('处理 a1b2c3d4', text, 'the code must not be shown as a word to type')
+
+    def test_declining_is_one_word_and_does_not_need_a_code(self):
+        for word in ('否', '不', '不要', '算了', '忽略'):
+            self.assertTrue(media.parse_decline(word), word)
+        self.assertTrue(media.parse_decline(' 否 '), 'surrounding space is not a word')
+        # Ordinary messages must never be read as a decline.
+        for text in ('处理', '处理 提取兑换码', '这是什么', '', None):
+            self.assertFalse(media.parse_decline(text), repr(text))
+
+    def test_the_ambiguous_prompt_lists_the_codes_it_asks_about(self):
+        # Asking "which one" without naming them leaves the user unable to answer.
+        text = media.ambiguous_pending_prompt(['a1b2c3d4', 'deadbeef'])
+        self.assertIn('2 个', text)
+        self.assertIn('a1b2c3d4', text)
+        self.assertIn('deadbeef', text)
 
     def test_unknown_size_is_zero_not_crash(self):
         self.assertIn('0.0 MB', media.confirm_prompt('file', None, 'x'))

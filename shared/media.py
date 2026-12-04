@@ -77,8 +77,25 @@ CONFIRM_PATTERN = re.compile(
     r'(?:[，,。.、:：\-—]\s*)?(?P<rest>[\s\S]*)$')
 
 
+DECLINE_WORDS = tuple(PROMPTS['decline_words'])
+
+
+def parse_decline(text):
+    """Whether the message declines the pending download.
+
+    The words overlap the approval denial words ("否", "n", "no"), so a caller must
+    offer this only while an attachment is actually waiting; otherwise "否" means a
+    rejected operation, not a discarded photo.
+    """
+    return (text or '').strip().lower() in DECLINE_WORDS
+
+
 def parse_confirmation(text):
-    """Split "处理 [<code>] <instruction>" into the code and the instruction.
+    """"处理 [<code>] <instruction>" -> (code, instruction); None if not one.
+
+    The bare word "处理" is the ordinary case: copying a hex code to accept a
+    download you just asked for is pure friction. The code is still parsed because
+    several files waiting at once can only be told apart by it.
 
     Returns None when the message does not start with a confirmation word, so a
     caller cannot mistake an ordinary task for one. `code` is None when none was
@@ -137,17 +154,22 @@ def too_large_reason():
             % SOLVER_IMAGE_MB)
 
 
-def ambiguous_pending_prompt(count):
-    """Said when a confirmation carried no code and more than one file is waiting.
+def ambiguous_pending_prompt(codes):
+    """Said when a bare "处理" arrives and more than one file is waiting.
 
-    Guessing which file the user meant would download the wrong one; asking for the
-    code is one extra sentence and cannot be wrong.
+    Listing the codes costs one line and is the only way to answer without guessing:
+    picking one would download a file the user did not mean.
     """
-    return '现在有 %d 个文件等着处理，请在“处理”后面写上确认码。' % count
+    listed = '、'.join(codes)
+    return '现在有 %d 个文件等着处理（%s）。回复“处理 确认码”指定哪一个。' % (len(codes), listed)
 
 
 def no_pending_prompt():
     return '没有等着处理的文件，先发一张图片或一个文件。'
+
+
+def declined_prompt():
+    return '已忽略。'
 
 
 def confirm_prompt(kind, size, token, context=None):
