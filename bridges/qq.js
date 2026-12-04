@@ -481,6 +481,42 @@ async function handle(d) {
     await execFileAsync('/usr/bin/systemctl', ['--no-block','restart','pi-qq.service']);
     return;
   }
+  if (text.split(/\s+/)[0] === '/update') {
+    // Updating without restarting is a no-op here: the bridge resolves its Pi
+    // executable once at start, so the new files would sit unused until something
+    // else restarted the service. The restart is the default; "keep" is for a turn
+    // that must not be dropped. Acknowledged first, because the restart ends the
+    // process. The update itself is `pi update` via shared/update.py, run as a
+    // separate process so a bridge redeploy cannot leave two implementations.
+    if (taskBusy) return reply(d, BUSY_TEXT);
+    const keep = /(^|\s)(keep|--keep|--no-restart)(\s|$)/.test(text);
+    taskBusy = true;
+    await reply(d, REPLIES.updating);
+    (async () => {
+      try {
+        const {stdout} = await execFileAsync(paths.python,
+          [path.join(ROOT, 'shared', 'update.py')], {timeout: 21 * 60 * 1000});
+        // The helper reports a failed update on stdout, not by exiting non-zero: a
+        // verdict is a message, and the bridge has to read it rather than crash.
+        const verdict = JSON.parse(String(stdout).trim().split('\n').pop() || '{}');
+        if (!verdict.ok) {
+          const reason = verdict.killed ? '超时' : '失败';
+          await reply(d, REPLIES.update_failed.replace('{reason}', reason)
+            .replace('{seconds}', String(verdict.seconds || 0))
+            .replace('{summary}', verdict.summary || REPLIES.unknown_error));
+          return;
+        }
+        await reply(d, REPLIES.updated.replace('{seconds}', String(verdict.seconds))
+          .replace('{summary}', verdict.summary));
+        if (keep) { await reply(d, REPLIES.update_kept); return; }
+        await reply(d, REPLIES.restarting);
+        await execFileAsync('/usr/bin/systemctl', ['--no-block','restart','pi-qq.service']);
+      } catch { await reply(d, REPLIES.update_failed.replace('{reason}', '失败')
+          .replace('{seconds}', '0').replace('{summary}', REPLIES.unknown_error)).catch(()=>{}); }
+      finally { taskBusy = false; }
+    })();
+    return;
+  }
   if (text === '/reload') {
     // Refresh only the Pi child: it reads its session once at start, so a repaired
     // or rotated session is invisible until it is replaced. The service, its

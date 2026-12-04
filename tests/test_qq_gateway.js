@@ -69,7 +69,19 @@ const https = makeHttps((options, body) => {
 });
 // qq.js resolves commands.json from its own directory, so the sandbox must
 // mirror the real one instead of the test file's.
-const context = {__dirname: require('node:path').join(__dirname, '..', 'bridges'), require(name) { if(name==='fs') return fakeFs; if(name==='child_process') return {spawn,execFile(){}}; if(name==='https') return https; if(name.startsWith('.')) return realRequire(require('node:path').resolve(context.__dirname, name)); return realRequire(name); }, console, WebSocket:FakeWebSocket, AbortSignal, URL, Buffer, setTimeout, clearTimeout, setInterval, clearInterval, process};
+// /update shells out twice: once to shared/update.py and once to systemctl. Both are
+// external commands, so both are the boundary -- replaced, and recorded, so a test can
+// tell "updated and restarted" from "updated and forgot to restart".
+const execCalls = [];
+let updateVerdict = {ok:true, code:0, killed:false, seconds:12, summary:'Updated pi from 1.7.0 to 1.8.0'};
+function execFile(file, args, options, callback) {
+  if (typeof options === 'function') { callback = options; options = {}; }
+  execCalls.push({file, args});
+  let stdout = '';
+  if (String(args[0] || '').endsWith('update.py')) stdout = JSON.stringify(updateVerdict) + '\n';
+  callback(null, {stdout, stderr: ''});
+}
+const context = {__dirname: require('node:path').join(__dirname, '..', 'bridges'), require(name) { if(name==='fs') return fakeFs; if(name==='child_process') return {spawn,execFile}; if(name==='https') return https; if(name.startsWith('.')) return realRequire(require('node:path').resolve(context.__dirname, name)); return realRequire(name); }, console, WebSocket:FakeWebSocket, AbortSignal, URL, Buffer, setTimeout, clearTimeout, setInterval, clearInterval, process};
 // The bridge resolves its config through lib/config.js, which reads the real
 // environment. Point it at the fake platform record so the test never touches
 // the host's credentials.
@@ -85,6 +97,51 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   // stale offers either; this keeps a failure here from being about leftovers.
   let clearN = 0;
   const clearPending = async () => { send('clear-' + (++clearN), '否'); await new Promise(r=>setTimeout(r,80)); };
+  // --- /update ----------------------------------------------------------
+  // Two failures make this feature silently useless: updating a Pi the bridge does
+  // not launch, and updating without restarting (the executable path is fixed at
+  // start, so the new files sit unused). The update itself is `pi update` via
+  // shared/update.py, so the assertions are about the calls, not the wording.
+  execCalls.length = 0;
+  send('upd-keep','/update keep'); await new Promise(r=>setTimeout(r,150));
+  assert.ok(execCalls.some(c=>String(c.args[0]||'').endsWith('update.py')),
+    '/update runs the shared update command: ' + JSON.stringify(execCalls));
+  assert.ok(replies.some(r=>r.msg_id==='upd-keep' && r.content.includes('Updated pi from 1.7.0 to 1.8.0')),
+    'the update result reaches the user: ' + JSON.stringify(replies.filter(r=>r.msg_id==='upd-keep')));
+  assert.ok(replies.some(r=>r.msg_id==='upd-keep' && r.content.includes('跳过重启')),
+    '/update keep says the new version needs a restart to take effect');
+  assert.deepStrictEqual(execCalls.filter(c=>c.file==='/usr/bin/systemctl'), [],
+    '/update keep must not restart the service');
+  assert.ok(!child, '/update never starts Pi: it is the bridge\'s own command');
+
+  execCalls.length = 0;
+  send('upd-go','/update'); await new Promise(r=>setTimeout(r,150));
+  const restarts = execCalls.filter(c=>c.file==='/usr/bin/systemctl');
+  assert.ok(restarts.length===1 && restarts[0].args.includes('restart') && restarts[0].args.includes('pi-qq.service'),
+    'a successful update restarts this service: ' + JSON.stringify(execCalls));
+  assert.ok(replies.some(r=>r.msg_id==='upd-go' && r.content.includes('正在重启服务')),
+    'the restart is announced before it happens');
+
+  // A failed update installs nothing, so nothing is stale: restarting would only
+  // drop a session for no gain.
+  updateVerdict = {ok:false, code:1, killed:false, seconds:3, summary:'Error: EACCES'};
+  execCalls.length = 0;
+  send('upd-fail','/update'); await new Promise(r=>setTimeout(r,150));
+  assert.ok(replies.some(r=>r.msg_id==='upd-fail' && r.content.includes('更新失败')),
+    'a failed update is reported: ' + JSON.stringify(replies.filter(r=>r.msg_id==='upd-fail')));
+  assert.ok(replies.some(r=>r.msg_id==='upd-fail' && r.content.includes('EACCES')),
+    'the failure carries its reason');
+  assert.deepStrictEqual(execCalls.filter(c=>c.file==='/usr/bin/systemctl'), [],
+    'a failed update must not restart');
+  // A stalled registry and a broken install need different next steps.
+  updateVerdict = {ok:false, code:null, killed:true, seconds:1200, summary:'still working'};
+  send('upd-slow','/update'); await new Promise(r=>setTimeout(r,150));
+  assert.ok(replies.some(r=>r.msg_id==='upd-slow' && r.content.includes('更新超时')),
+    'a killed run is a timeout, not a failure: ' + JSON.stringify(replies.filter(r=>r.msg_id==='upd-slow')));
+  updateVerdict = {ok:true, code:0, killed:false, seconds:2, summary:'pi is already up to date'};
+
+
+
   send('first','first task'); await tick(); assert.ok(child, 'first task starts Pi');
   child.stdout.write(JSON.stringify({type:'extension_ui_request',method:'confirm',title:APPROVAL_TITLE+'\n破坏性、提权、服务或外发操作需要确认。',id:'ui1',message:'test operation'})+'\n');
   await tick(); assert.ok(replies.some(r=>r.msg_id==='first' && r.content.includes('回复“同意/是/y”')), 'approval displayed');
@@ -357,6 +414,16 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   send('unknown','/nosuchcommand'); await tick();
   assert.ok(replies.some(r=>r.msg_id==='unknown' && r.content === UNKNOWN), 'unknown command is answered locally');
   assert.ok(!/"nosuchcommand"/.test(input), 'unknown command is not sent to Pi');
+
+  // Restarting mid-turn would drop the answer the user is waiting for: an update
+  // followed by a restart kills the bridge that is holding the answer.
+  execCalls.length = 0;
+  send('upd-task','一个还没跑完的任务'); await tick();
+  send('upd-busy','/update'); await new Promise(r=>setTimeout(r,120));
+  assert.ok(replies.some(r=>r.msg_id==='upd-busy' && r.content.includes('上一个任务还没结束')),
+    '/update is refused while a task runs: ' + JSON.stringify(replies.filter(r=>r.msg_id==='upd-busy')));
+  assert.deepStrictEqual(execCalls, [], 'a refused update runs nothing');
+
   child.kill(); console.log('QQ gateway busy/approval regression passed');
   const errorLogs=[]; const originalError=console.error; console.error=(...args)=>errorLogs.push(args.map(String).join(' '));
   context.process={...process, exit(){}};

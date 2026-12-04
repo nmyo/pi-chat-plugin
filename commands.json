@@ -75,6 +75,16 @@
         "telegram",
         "qq"
       ]
+    },
+    {
+      "name": "/update",
+      "owner": "bridge",
+      "help": "更新 Pi 和插件，然后重启服务（加 keep 只更新）",
+      "menu": "更新 Pi 并重启",
+      "platforms": [
+        "telegram",
+        "qq"
+      ]
     }
   ],
   "schedule_pattern": "^\\s*(?:(?:请)?(?:帮我|给我)?(?:在)?\\s*)?(\\d+)\\s*(秒|s|分钟?|m|小时|h)\\s*(?:后|之后)?\\s*(?:提醒我|提醒一下我?|通知我|告诉我)\\s*[，,]?\\s*(.*)$"

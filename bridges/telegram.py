@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from lib.config import config, read_settings
-from shared import media, telegram_api
+from shared import media, telegram_api, update as pi_update
 from shared.approval import Approvals
 from shared.status import status_text as system_status
 
@@ -518,6 +518,38 @@ def is_command(text):
 
 busy = threading.Lock()
 busy_lock = threading.Lock()
+
+
+def handle_update(keep):
+    """Update Pi, then restart the service unless the caller asked to keep it.
+
+    The update itself is `pi update`, not a second implementation: this only fills in
+    the installation the bridge launches and the npm prefix that owns it.
+    """
+    try:
+        outcome = pi_update.update(pi_update.plan())
+        if not outcome['ok']:
+            reason = '超时' if outcome['killed'] else '失败'
+            send(reply('update_failed', reason=reason, seconds=outcome['seconds'],
+                       summary=outcome['summary']))
+            return
+        send(reply('updated', seconds=outcome['seconds'], summary=outcome['summary']))
+        if keep:
+            send(reply('update_kept'))
+            return
+        send(reply('restarting'))
+        api('getUpdates', {'offset': offset, 'timeout': 0, 'limit': 1,
+                           'allowed_updates': ['message', 'callback_query']})
+        subprocess.run(['/usr/bin/systemctl', '--no-block', 'restart',
+                        'pi-telegram.service'], check=True)
+    except Exception as exc:
+        logging.error('Update failed (%s)', type(exc).__name__)
+        send(reply('update_failed', reason='失败', seconds=0,
+                   summary=reply('unknown_error')))
+    finally:
+        busy.release()
+
+
 def handle_task(text, images=None):
     try:
         send(ask_with_typing(text, images))
@@ -660,6 +692,18 @@ while True:
                     # reply then means the session was actually re-read, not queued to.
                     pi.start()
                     send(reply('reloaded'))
+            elif text.split()[0] == '/update':
+                # Updating without restarting is a no-op here: the bridge resolves its
+                # Pi executable once at start, so the new files would sit unused. The
+                # restart is therefore the default, and "keep" is for a turn that must
+                # not be dropped. Acknowledge first: the restart ends this process.
+                keep = len(text.split()) > 1 and text.split()[1] in ('keep', '--keep', '--no-restart')
+                if busy.locked():
+                    send(BUSY_TEXT)
+                else:
+                    busy.acquire()
+                    send(reply('updating'))
+                    threading.Thread(target=handle_update, args=(keep,), daemon=True).start()
             elif text == '/restart':
                 send(reply('restarting'))
                 # Acknowledge the restart update before restarting to prevent a loop.

@@ -173,6 +173,7 @@
 | `/new` | 开新会话 | 记忆保留 |
 | `/sessions` | 列出会话目录 | 只读 |
 | `/reload` | 只重建 Pi 子进程 | 任务运行中拒绝（`BUSY_TEXT`）；服务、socket、任务状态都保留 |
+| `/update` | 更新 Pi 本体和全部插件，然后重启当前平台的服务 | 任务运行中拒绝（`BUSY_TEXT`）；`/update keep` 只更新不重启；更新失败不重启 |
 | `/restart` | 重启服务 | 两平台都实现；`/reload` 解决不了才用 |
 
 **为什么 `/reload` 需要内部忙检查**：QQ 的已知命令分支绕过 `taskBusy`，守护写在 `/reload` 分支自身内部，否则会在任务中途替换子进程、丢掉正在等的答案。
@@ -180,6 +181,16 @@
 **为什么需要 `/reload`**：子进程启动时只读一次会话，磁盘上修好的内容对它不可见。
 
 **测试**：`tests/test_session_commands.mjs`（`/new` 必须经 `ctx.newSession` 且确认从新上下文发出；`/sessions` 列表与 help）、`tests/test_telegram_gateway.py::test_reload_replaces_the_child_without_restarting_the_service`、`tests/test_qq_gateway.js`（reload、忙时拒绝）。
+
+### `/update` 为什么必须重启
+
+桥接在启动时把 Pi 的解释器路径固定下来（`pi-defaults.json` 的 `node` + `cli`），整个生命周期都指向那个文件。只更新文件不换进程，服务跑的仍是旧版本——功能看起来完全没生效。所以重启是默认动作，`keep` 才是例外。
+
+不重写更新逻辑：`shared/update.py` 只做三件 `pi update` 自己不知道的事——用哪个安装（读启动器同一份 `pi-defaults.json`）、npm 前缀是什么（从 `cli` 路径往上找 `node_modules`）、以及更新后要重启（这件事属于桥接，要先把消息 ack 掉再让服务消失）。
+
+**桥接跑的 Pi 不能自更新**：`/opt/pi-telegram/runtime` 不是全局 npm 安装，`pi update` 会直接报「cannot self-update this installation」并退出 1。`shared/update.py` 因此注入 `PI_SELF_UPDATE_COMMAND`（`npm install --prefix <prefix> {installSpec}`），这是 Pi 文档给出的覆盖路径。
+
+**更新失败不重启**：没装上就没有陈旧版本，重启只丢对话。超时与失败分开说——写错的路径和卡住的 registry 需要不同的下一步。
 
 ---
 
@@ -206,7 +217,7 @@
 - 某个桥接实际实现的命令，必须在该文件里声明支持该平台，否则它不会出现在 `/help` 里，用户以为没有这个功能。
 - 帮助与菜单文本不得硬编码在桥接源码里。
 
-**测试**：`tests/test_command_catalog.py`（含「实现了却没声明」的检查）、`tests/test_extension_wiring.mjs`。
+**测试**：`tests/test_command_catalog.py`（含「实现了却没声明」的检查）、`tests/test_extension_wiring.mjs`、`tests/test_update.py`（`/update` 的目标安装、注入的 npm 前缀、失败/超时/无输出的判定）。
 
 ---
 
@@ -261,7 +272,7 @@
 
 ## 测试能覆盖到哪，覆盖不到哪
 
-不要看到「258 项通过」就以为线上路径被验过。真实的边界是：
+不要看到「280 项通过」就以为线上路径被验过。真实的边界是：
 
 | 层次 | 怎么验 | 在 `check.sh` 里吗 |
 | --- | --- | --- |
@@ -272,7 +283,8 @@
 
 已知缺口，登记在此以免被当成「已覆盖」：
 
-- **QQ 的 `/restart` 没有自动化测试**：它会 `systemctl restart` 自己所在的线上服务，在测试里跑等于重启生产。只能在真机验证一次。
+- **QQ 的 `/restart` 与 `/update` 的 systemctl 调用没有真机自动化**：它们会 `systemctl restart` 自己所在的线上服务，在测试里跑等于重启生产。行为用桩验证（`tests/test_qq_gateway.js`、`tests/test_telegram_gateway.py`），真实的 systemd 路径只能人工验一次。
+- **`/update` 真的跑 npm 没有自动化测试**：`shared/update.py` 的判定与注入用桩覆盖（`tests/test_update.py`），实际安装一次版本要人工验。
 - **线上收发没有自动化**：图片链路、引用、审批按钮的真实往返靠人工。已知的两个确定性 bug（引用图片未被提升、20MB 上限）就是人工发现的。
 - **`test_rpc_gate` 不在 CI**：它是唯一端到端抓住「扩展在真 Pi 里不工作」的测试，值得在改动 `approval-gate.ts` 或 `pi-launch.js` 后手动跑一次。
 

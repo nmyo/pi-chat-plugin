@@ -9,6 +9,7 @@ Nothing touches the network or the host state: the config, the token file, the
 session directory and the memory file all live in a temporary directory, and both
 `urllib.request.urlopen` and `subprocess` are replaced.
 """
+import contextlib
 import json
 import os
 import queue
@@ -20,6 +21,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -342,6 +344,28 @@ class Gateway:
 
     def body_of(self, method):
         return [body for name, body in self.calls if name == method]
+
+
+class UpdatePatch:
+    """Replace the update command, not the bridge: npm is the boundary.
+
+    `plan` is replaced with it so a test needs no pi-defaults.json on the host;
+    resolving that file is what tests/test_update.py covers.
+    """
+
+    def __init__(self, outcome):
+        self.update = mock.Mock(return_value=outcome)
+        self._stack = contextlib.ExitStack()
+
+    def __enter__(self):
+        plan = {'node': '/n', 'cli': '/c/cli.js', 'prefix': '/p', 'npm': '/usr/bin/npm'}
+        self._stack.__enter__()
+        self._stack.enter_context(patch('shared.update.update', self.update))
+        self._stack.enter_context(patch('shared.update.plan', return_value=plan))
+        return self
+
+    def __exit__(self, *exc):
+        return self._stack.__exit__(*exc)
 
 
 class TelegramGatewayTests(unittest.TestCase):
@@ -753,6 +777,80 @@ class TelegramGatewayTests(unittest.TestCase):
         self.assertTrue(gateway.runs, 'systemctl was never asked to restart')
         self.assertEqual(gateway.runs[0][-1], 'pi-telegram.service')
         self.assertIn('restart', gateway.runs[0])
+
+    # -- /update -----------------------------------------------------------
+    @staticmethod
+    def patch_update(outcome):
+        return UpdatePatch(outcome)
+
+    def test_update_runs_pi_update_then_restarts(self):
+        """Updating without restarting is a no-op: the executable path is fixed at start."""
+        gateway = self.gateway()
+        outcome = {'ok': True, 'code': 0, 'killed': False, 'seconds': 14,
+                   'summary': 'Updated pi from 1.7.0 to 1.8.0'}
+        with self.patch_update(outcome):
+            gateway.message(1, '/update')
+            gateway.wait_text('正在更新')
+            gateway.wait_text('Updated pi from 1.7.0 to 1.8.0')
+            deadline = time.time() + 5
+            while time.time() < deadline and not gateway.runs:
+                time.sleep(0.02)
+        self.assertTrue(gateway.runs, 'an update that installed something must restart the service')
+        self.assertEqual(gateway.runs[0][-1], 'pi-telegram.service')
+
+    def test_update_keep_restarts_nothing(self):
+        """The escape hatch for a turn that must not be dropped."""
+        gateway = self.gateway()
+        outcome = {'ok': True, 'code': 0, 'killed': False, 'seconds': 9,
+                   'summary': 'pi is already up to date'}
+        with self.patch_update(outcome):
+            gateway.message(1, '/update keep')
+            gateway.wait_text('跳过重启')
+        self.assertEqual(gateway.runs, [], '/update keep must not restart the service')
+
+    def test_a_failed_update_neither_restarts_nor_claims_success(self):
+        """Nothing was installed, so nothing is stale: restarting would only drop a session."""
+        gateway = self.gateway()
+        outcome = {'ok': False, 'code': 1, 'killed': False, 'seconds': 3,
+                   'summary': 'Error: EACCES'}
+        with self.patch_update(outcome):
+            gateway.message(1, '/update')
+            gateway.wait_text('更新失败')
+            self.assertIn('EACCES', gateway.wait_text('更新失败'))
+        self.assertEqual(gateway.runs, [], 'a failed update must not restart')
+        gateway.absent_text('更新完成')
+
+    def test_a_timed_out_update_says_timeout_not_failure(self):
+        """A stalled registry and a broken install need different next steps."""
+        gateway = self.gateway()
+        outcome = {'ok': False, 'code': None, 'killed': True, 'seconds': 1200,
+                   'summary': 'still working'}
+        with self.patch_update(outcome):
+            gateway.message(1, '/update')
+            self.assertIn('更新超时', gateway.wait_text('更新超时'))
+
+    def test_update_is_refused_while_a_task_runs(self):
+        """Restarting mid-turn would discard the answer the user is waiting for."""
+        gateway = self.gateway()
+        FakeProcess.hold = True
+        gateway.message(1, '长任务')
+        gateway.wait_prompt()
+        with self.patch_update({'ok': True, 'code': 0, 'killed': False, 'seconds': 1,
+                                'summary': 'done'}) as patched:
+            gateway.message(2, '/update')
+            gateway.wait_text('上一个任务还没结束')
+        patched.update.assert_not_called()
+        self.assertEqual(gateway.runs, [], 'a refused update must not restart')
+
+    def test_update_never_reaches_the_model(self):
+        """A bridge command that also asks Pi would answer twice."""
+        gateway = self.gateway()
+        with self.patch_update({'ok': True, 'code': 0, 'killed': False, 'seconds': 1,
+                                'summary': 'done'}):
+            gateway.message(1, '/update keep')
+            gateway.wait_text('跳过重启')
+        self.assertEqual(FakeProcess.instances, [], '/update is answered by the bridge',
+                         )
 
     def test_a_path_is_a_message_not_a_command(self):
         gateway = self.gateway()
