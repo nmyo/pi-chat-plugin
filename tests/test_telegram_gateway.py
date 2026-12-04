@@ -431,10 +431,12 @@ class TelegramGatewayTests(unittest.TestCase):
         gateway.message(1, '这张是什么', reply_to_message=quoted)
         confirm = gateway.wait_text('收到图片')
         self.assertIn('这张是什么', confirm, 'the user\'s question is missing')
-        self.assertRegex(confirm, '码 [0-9a-f]{8}', 'no confirmation code was offered')
+        # The prompt must not print the code: it is the bridge's own key for the
+        # file, and copying eight hex digits was friction with no safety value.
+        self.assertNotIn('码 ', confirm, 'the prompt must not print a code')
+        self.assertIn('回复“处理”', confirm)
         # Confirming must hand the *quoted* photo to the model, not just its name.
-        code = re.search(r'码 ([0-9a-f]{8})', confirm).group(1)
-        gateway.message(2, '处理 ' + code)
+        gateway.message(2, '处理')
         deadline = time.time() + 5
         while time.time() < deadline and not gateway.downloads:
             time.sleep(0.02)
@@ -596,11 +598,11 @@ class TelegramGatewayTests(unittest.TestCase):
         # The reported size passes Telegram's getFile limit (so a download really
         # happens) while the bytes that arrive exceed the shared solver limit.
         gateway.message(1, photo=[{'file_id': 'big', 'file_size': 1024, 'width': 1, 'height': 1}])
-        code = re.search(r'码 ([0-9a-f]{8})', gateway.wait_text('下载并分析')).group(1)
+        gateway.wait_text('下载并分析')
         # Serve more bytes than the cap allows, without allocating them twice.
         oversize = bytes.fromhex('89504e470d0a1a0a') + b'\0' * (20 * 1024 * 1024)
         gateway.oversize_download = oversize
-        gateway.message(2, '处理 ' + code)
+        gateway.message(2, '处理')
         text = gateway.wait_text('超过了 20MB')
         self.assertIn('超过部分模型无法接收图片', text, 'the refusal must name the real limit')
         self.assertEqual(FakeProcess.instances, [], 'nothing may reach the model')
@@ -616,8 +618,8 @@ class TelegramGatewayTests(unittest.TestCase):
         """
         gateway = self.gateway()
         gateway.message(1, photo=[{'file_id': 'p', 'file_size': 100, 'width': 1, 'height': 1}])
-        code = re.search(r'码 ([0-9a-f]{8})', gateway.wait_text('下载并分析')).group(1)
-        gateway.message(2, '处理 %s，提取出兑换码' % code)
+        gateway.wait_text('下载并分析')
+        gateway.message(2, '处理，提取出兑换码')
         prompt = gateway.wait_prompt()
         self.assertIn('提取出兑换码', prompt, 'the instruction after the code was dropped')
         self.assertIn('我的要求：', prompt, 'the instruction must be labelled apart from a caption')
@@ -670,8 +672,8 @@ class TelegramGatewayTests(unittest.TestCase):
         gateway = self.gateway()
         gateway.message(1, photo=[{'file_id': 'p', 'file_size': 100, 'width': 1, 'height': 1}],
                         caption='这是什么')
-        code = re.search(r'码 ([0-9a-f]{8})', gateway.wait_text('下载并分析')).group(1)
-        gateway.message(2, '处理 %s 提取兑换码' % code)
+        gateway.wait_text('下载并分析')
+        gateway.message(2, '处理 提取兑换码')
         prompt = gateway.wait_prompt()
         self.assertIn('你的附言：这是什么', prompt)
         self.assertIn('我的要求：提取兑换码', prompt)
@@ -698,7 +700,20 @@ class TelegramGatewayTests(unittest.TestCase):
         gateway.message(3, '处理 提取兑换码')
         text = gateway.wait_text('个文件等着处理')
         self.assertIn('2 个文件', text)
+        # The list is numbered in arrival order and named, so it can be answered.
+        # A hex code would be copyable but not countable, and it is not shown anywhere.
+        self.assertIn('1. 图片', text)
+        self.assertIn('2. 视频', text)
+        self.assertNotRegex(text, '[0-9a-f]{8}', 'the answer must not be a hex code')
         self.assertNotIn('getFile', [c for c in gateway.methods()], 'nothing may be downloaded')
+
+        # Answering with the number downloads exactly that one.
+        gateway.message(4, '处理 2')
+        gateway.wait_prompt()
+        downloaded = [params.get('file_id') for method, params in gateway.calls
+                      if method == 'getFile']
+        self.assertEqual(downloaded, ['b'],
+                         'the second file in the list is the video that was sent second')
 
     def test_an_omitted_code_with_nothing_waiting_says_so(self):
         gateway = self.gateway()

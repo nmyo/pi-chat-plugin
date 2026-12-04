@@ -63,17 +63,18 @@ def media_prompt(kind, path, *, caption=None, handling=None):
 # used to make the message fall through to the model as an ordinary task, with no
 # image in it, so the model hunted for a file named after the code and apologised.
 CONFIRM_WORDS = ('处理', '處理')
-# The code is optional: with exactly one attachment waiting, "处理 提取兑换码" is
-# unambiguous, and making the user copy eight hex digits to say one sentence is
-# friction with no safety value. A first token of eight hex characters is always
-# read as the code, so an instruction can never be mistaken for one.
+# Neither a code nor a number is required: with one attachment waiting, "处理" is
+# the whole vocabulary. A leading eight-hex token is still read as a code (it is
+# what the bridges key their pending map by) and a small number as the position
+# the ambiguity prompt listed, so several waiting files stay separable without
+# anyone having to copy a hex string.
 CONFIRM_PATTERN = re.compile(
     r'^\s*(?:' + '|'.join(CONFIRM_WORDS) + r')'
     # A boundary after the word, so "处理一下这个表格" stays an ordinary task
     # instead of being read as "confirm and then do 一下这个表格".
     r'(?=[\s:：,，]|$)'
     r'\s*[:：,，]?\s*'
-    r'(?:(?P<code>[0-9a-fA-F]{8})\s*)?'
+    r'(?:(?P<code>[0-9a-fA-F]{8}|[0-9]{1,2})\s*)?'
     r'(?:[，,。.、:：\-—]\s*)?(?P<rest>[\s\S]*)$')
 
 
@@ -106,6 +107,10 @@ def parse_confirmation(text):
     if not match:
         return None
     code = match.group('code')
+    if code and len(code) < 8:
+        # A bare number is a position, marked so it can never be confused with a
+        # pending code: neither is a hex string of eight characters.
+        code = '#' + code
     return (code.lower() if code else None), (match.group('rest') or '').strip()
 
 
@@ -154,14 +159,37 @@ def too_large_reason():
             % SOLVER_IMAGE_MB)
 
 
-def ambiguous_pending_prompt(codes):
+AMBIGUOUS = 'ambiguous'
+
+
+def select_pending(selector, live):
+    """Resolve what the user asked for against what is waiting.
+
+    `selector` is None (no code written), an eight-hex code, or "#N" for the Nth
+    file in arrival order. Returns the matching key, None when it does not match
+    anything live, or AMBIGUOUS when a bare "处理" faces several files -- guessing
+    there would download one the user did not mean.
+    """
+    if selector is None:
+        if not live:
+            return None
+        return live[0] if len(live) == 1 else AMBIGUOUS
+    if selector.startswith('#'):
+        index = int(selector[1:]) - 1
+        return live[index] if 0 <= index < len(live) else None
+    return selector if selector in live else None
+
+
+def ambiguous_pending_prompt(labels):
     """Said when a bare "处理" arrives and more than one file is waiting.
 
-    Listing the codes costs one line and is the only way to answer without guessing:
-    picking one would download a file the user did not mean.
+    Numbers, not codes: the number is the order they were sent, which the user can
+    count, where a hex string can only be copied. Listing them is the only way to
+    answer without guessing, and each line names the kind so the list is readable.
     """
-    listed = '、'.join(codes)
-    return '现在有 %d 个文件等着处理（%s）。回复“处理 确认码”指定哪一个。' % (len(codes), listed)
+    listed = '、'.join('%d. %s' % (i + 1, label) for i, label in enumerate(labels))
+    return ('现在有 %d 个文件等着处理：%s。\n回复“处理 1”到“处理 %d”指定哪一个，'
+            '或者“否”全部丢弃。' % (len(labels), listed, len(labels)))
 
 
 def no_pending_prompt():

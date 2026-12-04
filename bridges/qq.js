@@ -98,15 +98,19 @@ function mediaPrompt(kind, filePath, caption, handling) {
   if (h) text += '\n' + MEDIA_PROMPTS.handling_label + h;
   return text;
 }
-// "处理 <code>" accepts the download; anything after the code is the instruction for
-// that file. Matching the whole message as an equality dropped every trailing
-// sentence, so the message fell through to the model as an ordinary task with no
-// image and it went hunting for a file named after the code. The rule is mirrored
-// in shared/media.py, and tests/test_media.py pins the two together.
+// "处理" accepts the download; anything after it is the instruction for that file.
+// Matching the whole message as an equality dropped every trailing sentence, so the
+// message fell through to the model as an ordinary task with no image and it went
+// hunting for a file named after the code. A leading eight-hex token is a code (the
+// key of the pending map) and a small number is the position the ambiguity reply
+// listed, marked "#N" so it can never be mistaken for one. The rule is mirrored in
+// shared/media.py, and tests/test_media.py pins the two together.
 function parseConfirmation(text) {
-  const m = /^\s*(?:处理|處理)(?=[\s:：,，]|$)\s*[:：,，]?\s*(?:([0-9a-fA-F]{8})\s*)?(?:[，,。.、:：\-—]\s*)?([\s\S]*)$/.exec(String(text || ''));
+  const m = /^\s*(?:处理|處理)(?=[\s:：,，]|$)\s*[:：,，]?\s*(?:([0-9a-fA-F]{8}|[0-9]{1,2})\s*)?(?:[，,。.、:：\-—]\s*)?([\s\S]*)$/.exec(String(text || ''));
   if (!m) return null;
-  return {code: m[1] ? m[1].toLowerCase() : null, handling: m[2].trim()};
+  let code = m[1] ? m[1].toLowerCase() : null;
+  if (code !== null && code.length < 8) code = '#' + code;
+  return {code, handling: m[2].trim()};
 }
 // Which pending attachment a "处理 [<code>] <instruction>" refers to. An explicit
 // code has to still be alive, so a stale one is reported instead of being applied to
@@ -115,12 +119,23 @@ function parseConfirmation(text) {
 // would download the wrong file.
 const AMBIGUOUS = Symbol('ambiguous');
 const liveMediaCodes = () => [...pendingMedia.keys()];
-function liveMediaCode(code) {
-  const live = liveMediaCodes();
-  if (code !== null && code !== undefined) return live.includes(code) ? code : null;
-  if (!live.length) return null;
-  return live.length === 1 ? live[0] : AMBIGUOUS;
+// Shared with the Telegram bridge (shared/media.py::select_pending) so the two cannot
+// disagree about which file "处理 2" means. A bare number is "#N", arrival order.
+function selectPending(selector, live) {
+  if (selector === null || selector === undefined) {
+    if (!live.length) return null;
+    return live.length === 1 ? live[0] : AMBIGUOUS;
+  }
+  if (String(selector).startsWith('#')) {
+    const index = Number(String(selector).slice(1)) - 1;
+    return index >= 0 && index < live.length ? live[index] : null;
+  }
+  return live.includes(selector) ? selector : null;
 }
+const liveMediaCode = selector => selectPending(selector, liveMediaCodes());
+// The waiting files in arrival order, named so the list can be counted.
+const liveMediaLabels = () => liveMediaCodes()
+  .map(code => MEDIA_PROMPTS.kinds[mediaKindOf(pendingMedia.get(code).att.content_type)].label);
 // The decline words overlap the approval denial words ("否", "n", "no"), so a caller
 // must offer this only while an attachment is actually waiting.
 const isDecline = text => MEDIA_PROMPTS.decline_words
@@ -527,15 +542,17 @@ async function connect() {
         // and guessing would download the wrong one.
         const code = liveMediaCode(confirmation.code);
         if (code === AMBIGUOUS) {
-          reply(d, '现在有 ' + liveMediaCodes().length + ' 个文件等着处理（'
-            + liveMediaCodes().join('、') + '）。回复“处理 确认码”指定哪一个。')
+          const labels = liveMediaLabels();
+          reply(d, '现在有 ' + labels.length + ' 个文件等着处理：'
+            + labels.map((label, i) => (i + 1) + '. ' + label).join('、')
+            + '。\n回复“处理 1”到“处理 ' + labels.length + '”指定哪一个，或者“否”全部丢弃。')
             .catch(()=>console.error('Media reply failed'));
           return;
         }
         const entry = code ? takeMedia(code) : null;
         if (!entry) {
           reply(d, confirmation.code === null ? '没有等着处理的文件，先发一张图片或一个文件。'
-            : '这个确认码已经失效了，请重新发送文件。').catch(()=>console.error('Media reply failed'));
+            : '这个文件已经不在待处理列表里了，请重新发送。').catch(()=>console.error('Media reply failed'));
           return;
         }
         if (taskBusy) {

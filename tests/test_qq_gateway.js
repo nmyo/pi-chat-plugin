@@ -78,6 +78,12 @@ const tick = () => new Promise(r=>setTimeout(r,20));
 (async()=>{
   await tick();
   const send=(id,content,author='owner')=>socket.message({t:'C2C_MESSAGE_CREATE',d:{id,content,author:{user_openid:author}}});
+  // Attachments from earlier blocks stay pending for five minutes, and a bare
+  // "处理" with several waiting is ambiguous by design -- so each block that wants
+  // one file to download starts by discarding the rest. Real users do not have
+  // stale offers either; this keeps a failure here from being about leftovers.
+  let clearN = 0;
+  const clearPending = async () => { send('clear-' + (++clearN), '否'); await new Promise(r=>setTimeout(r,80)); };
   send('first','first task'); await tick(); assert.ok(child, 'first task starts Pi');
   child.stdout.write(JSON.stringify({type:'extension_ui_request',method:'confirm',title:APPROVAL_TITLE+'\n破坏性、提权、服务或外发操作需要确认。',id:'ui1',message:'test operation'})+'\n');
   await tick(); assert.ok(replies.some(r=>r.msg_id==='first' && r.content.includes('回复“同意/是/y”')), 'approval displayed');
@@ -158,14 +164,17 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   // --- an image must reach the model as an image -------------------------
   // The wiring test only ever asserted that the source contains the right lines.
   // This drives the real handler: confirmation, download, encoding, RPC payload.
+  await clearPending();
   socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'img-take',content:'这是什么',attachments:[{url:'https://example.invalid/download/a.png',size:PNG.length,content_type:'image'}],author:{user_openid:'owner'}}});
   await new Promise(r=>setTimeout(r,80));
   const ask = replies.find(r=>r.msg_id==='img-take');
-  const code = ask && /码 ([0-9a-f]{8})/.exec(ask.content);
-  assert.ok(code, 'the image asks for a confirmation code: ' + (ask && ask.content));
+  // The prompt must not print the code: copying eight hex digits is friction with
+  // no safety value, and a bare "处理" is the whole vocabulary.
+  assert.ok(ask && !/[0-9a-f]{8}/.test(ask.content),
+    'the prompt must not print a code: ' + (ask && ask.content));
   const beforeImage = newInputFor(child).length;
   const beforeCount = replies.length;
-  send('img-go','处理 ' + code[1]); await new Promise(r=>setTimeout(r,250));
+  send('img-go','处理'); await new Promise(r=>setTimeout(r,250));
   const imagePayload = newInputFor(child).slice(beforeImage);
   const sentImage = JSON.parse(imagePayload.trim().split('\n').filter(Boolean).pop() || '{}');
   assert.strictEqual(sentImage.type, 'prompt', 'the image is sent as a prompt: ' + imagePayload);
@@ -186,13 +195,13 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   child.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'这是一只猫。'}]}})+'\n');
   child.stdout.write(JSON.stringify({type:'agent_settled'})+'\n');
   await new Promise(r=>setTimeout(r,80));
+  await clearPending();
   socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'img-with-ask',content:'',attachments:[{url:'https://example.invalid/download/a.png',size:PNG.length,content_type:'image'}],author:{user_openid:'owner'}}});
   await new Promise(r=>setTimeout(r,80));
   const ask2 = replies.find(r=>r.msg_id==='img-with-ask');
-  const code2 = /码 ([0-9a-f]{8})/.exec(ask2.content);
-  assert.ok(code2, 'the image asks for a confirmation code: ' + (ask2 && ask2.content));
+  assert.ok(ask2 && !/[0-9a-f]{8}/.test(ask2.content), 'no code is printed: ' + (ask2 && ask2.content));
   const before2 = newInputFor(child).length;
-  send('img-with-ask-go','处理 ' + code2[1] + '，提取出兑换码');
+  send('img-with-ask-go','处理，提取出兑换码');
   await new Promise(r=>setTimeout(r,250));
   const payload2 = JSON.parse(newInputFor(child).slice(before2).trim().split('\n').filter(Boolean).pop() || '{}');
   assert.ok(/提取出兑换码/.test(payload2.message || ''),
@@ -202,19 +211,44 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   assert.ok(Array.isArray(payload2.images) && payload2.images.length === 1,
     'the image is still sent alongside the instruction');
 
-  // --- an omitted code is answered, never guessed -------------------------
-  // Several attachments are still waiting here (earlier blocks only read their
-  // codes, never used them), so "处理 提取兑换码" cannot mean one file. Guessing
-  // would download the wrong one. The single-file case -- where the code really is
-  // optional -- is covered in tests/test_telegram_gateway.py, which starts with an
-  // empty pending list; this asserts the ambiguous side, which needs the crowd.
+  // --- several waiting files are numbered, not guessed --------------------
+  // Two offers waiting means "处理" cannot name one. Guessing would download the
+  // wrong file, so the reply lists them by arrival order and asks for a number --
+  // numbers can be counted, where the old prompt made the user copy eight hex
+  // digits to say "this one".
+  await clearPending();
+  // An attachment is not accepted while a task runs, so each of the two is sent
+  // and settled before the next arrives -- otherwise the second would be refused
+  // with BUSY_TEXT and only one would be waiting.
+  const settle = async () => {
+    child.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'好的。'}]}})+'\n');
+    child.stdout.write(JSON.stringify({type:'agent_settled'})+'\n');
+    await new Promise(r=>setTimeout(r,100));
+  };
+  await settle();
+  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'crowd-1',content:'',attachments:[{url:'https://example.invalid/download/a.png',size:PNG.length,content_type:'image'}],author:{user_openid:'owner'}}});
+  await new Promise(r=>setTimeout(r,120));
+  await settle();
+  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'crowd-2',content:'',attachments:[{url:'https://example.invalid/download/b.mp4',size:2048,content_type:'video/mp4'}],author:{user_openid:'owner'}}});
+  await new Promise(r=>setTimeout(r,120));
+  await settle();
   const before4 = newInputFor(child).length;
   send('nocode-many','处理 提取兑换码');
   await new Promise(r=>setTimeout(r,120));
   assert.strictEqual(newInputFor(child).slice(before4), '', 'an ambiguous code must not reach the model');
   const manyReply = replies.find(r=>r.msg_id==='nocode-many');
   assert.ok(manyReply && /个文件等着处理/.test(manyReply.content),
-    'an omitted code with several files waiting must ask which one: ' + (manyReply && manyReply.content));
+    'an ambiguous 处理 must ask which one: ' + (manyReply && manyReply.content));
+  assert.ok(manyReply && /1\. 图片/.test(manyReply.content) && /2\. 视频/.test(manyReply.content),
+    'the list is numbered in arrival order and named: ' + (manyReply && manyReply.content));
+  assert.ok(manyReply && !/[0-9a-f]{8}/.test(manyReply.content),
+    'the answer must not be a hex code: ' + (manyReply && manyReply.content));
+  // Answering with the number downloads that file.
+  const beforeNum = newInputFor(child).length;
+  send('nocode-pick','处理 2');
+  await new Promise(r=>setTimeout(r,250));
+  assert.ok(/"type":"prompt"/.test(newInputFor(child).slice(beforeNum)),
+    '处理 2 must download the second one');
 
   // --- "处理" and "否" alone are the whole vocabulary ---------------------
   // Asking someone to copy eight hex digits to accept a download they just started
@@ -227,8 +261,7 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   // with more than one waiting, a bare 处理 is ambiguous by design and the check
   // below would be measuring that instead.
   // One "否" clears every offer, so one is enough.
-  send('drain-all', '否');
-  await new Promise(r=>setTimeout(r,100));
+  await clearPending();
 
   child.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'好的。'}]}})+'\n');
   child.stdout.write(JSON.stringify({type:'agent_settled'})+'\n');
@@ -276,10 +309,10 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'img-huge',content:'',attachments:[{url:'https://example.invalid/download/huge.png',size:21*1024*1024,content_type:'image'}],author:{user_openid:'owner'}}});
   await new Promise(r=>setTimeout(r,120));
   const hugeAsk = replies.find(r=>r.msg_id==='img-huge');
-  const hugeCode = hugeAsk && /码 ([0-9a-f]{8})/.exec(hugeAsk.content);
-  assert.ok(hugeCode, 'the oversized image still asks first: ' + (hugeAsk && hugeAsk.content));
+  assert.ok(hugeAsk && /回复“处理”/.test(hugeAsk.content),
+    'the oversized image still asks first: ' + (hugeAsk && hugeAsk.content));
   const beforeHuge = newInputFor(child).length;
-  send('img-huge-go','处理 ' + hugeCode[1]);
+  send('img-huge-go','处理');
   // Wait for the refusal rather than a fixed delay: the reply is async and a slow
   // host would otherwise assert on a reply that has not been sent yet.
   const refusedBy = Date.now() + 3000;

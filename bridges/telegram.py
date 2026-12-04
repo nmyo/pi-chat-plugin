@@ -124,20 +124,20 @@ def has_live_media():
     return bool(live_media_codes())
 
 
-def live_media_code(code):
-    """The confirmation code a "处理 [<code>] <instruction>" message refers to.
+def live_media_code(selector):
+    """What a "处理 [<code>] <instruction>" message refers to, or `_AMBIGUOUS`.
 
-    An explicit code must still be alive, so a stale one is reported rather than
-    silently applied to whatever else happens to be waiting. Without a code the
-    answer is the only live attachment, `_AMBIGUOUS` when several are waiting, and
-    None when none is: choosing between two would download the wrong file.
+    Shared with the QQ bridge so the two cannot disagree about which file "处理 2"
+    means. A stale selector is reported rather than silently applied to whatever
+    else happens to be waiting.
     """
-    live = live_media_codes()
-    if code is not None:
-        return code if code in live else None
-    if not live:
-        return None
-    return live[0] if len(live) == 1 else _AMBIGUOUS
+    picked = media.select_pending(selector, live_media_codes())
+    return _AMBIGUOUS if picked == media.AMBIGUOUS else picked
+
+
+def live_media_labels():
+    """The waiting files in arrival order, named so the list can be counted."""
+    return [media.label_of(pending_media[key][1]) for key in live_media_codes()]
 
 
 class Pi:
@@ -569,10 +569,10 @@ while True:
                     # wrong one, so the ambiguity is answered rather than resolved.
                     live = live_media_code(code)
                     if live is _AMBIGUOUS:
-                        send(media.ambiguous_pending_prompt(live_media_codes()))
+                        send(media.ambiguous_pending_prompt(live_media_labels()))
                     elif live is None:
                         send(media.no_pending_prompt() if code is None
-                             else '这个确认码已经失效了，请重新发送文件。')
+                             else '这个文件已经不在待处理列表里了，请重新发送。')
                     elif busy.locked():
                         send(BUSY_TEXT)
                     else:

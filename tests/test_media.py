@@ -201,7 +201,10 @@ class ConfirmationParsing(unittest.TestCase):
 
     CASES = ('处理 e9f7265a，提取出兑换码', '处理 abcd1234 提取兑换码', '处理 abcd1234',
              '处理 提取兑换码', '處理 abcd1234 提取兑换码', '提取兑换码',
-             '处理一下这个表格', '处理力 abcd1234', 'abcd1234 提取', '处理')
+             '处理一下这个表格', '处理力 abcd1234', 'abcd1234 提取', '处理',
+             # A position, not a code: several waiting files are listed by number
+             # because a number can be counted and a hex string can only be copied.
+             '处理 1', '处理 2', '处理 12', '处理 2 提取兑换码', '处理 1，提取兑换码')
 
     def test_an_instruction_after_the_code_is_kept(self):
         self.assertEqual(media.parse_confirmation('处理 e9f7265a，提取出兑换码'),
@@ -212,6 +215,16 @@ class ConfirmationParsing(unittest.TestCase):
                      '处理：abcd1234。提取兑换码', '处理 abcd1234\n提取兑换码'):
             with self.subTest(text=text):
                 self.assertEqual(media.parse_confirmation(text), ('abcd1234', '提取兑换码'))
+
+    def test_a_number_picks_by_position_and_is_never_a_code(self):
+        for text, expected in (('处理 1', ('#1', '')), ('处理 2', ('#2', '')),
+                               ('处理 12', ('#12', '')),
+                               ('处理 2 提取兑换码', ('#2', '提取兑换码'))):
+            with self.subTest(text=text):
+                self.assertEqual(media.parse_confirmation(text), expected)
+        # Eight hex digits are a code, never a position: the marker keeps the two
+        # apart so a pending key can never be shadowed by an index.
+        self.assertEqual(media.parse_confirmation('处理 12345678'), ('12345678', ''))
 
     def test_a_bare_code_is_still_a_confirmation(self):
         self.assertEqual(media.parse_confirmation('处理 abcd1234'), ('abcd1234', ''))
