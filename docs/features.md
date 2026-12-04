@@ -56,16 +56,20 @@
 ```
 收到图片（约 1.2 MB）。你的附言：……
 回复“处理 abcd1234”下载并分析，或回复“忽略”不保存。
+也可以在“处理 abcd1234”后面写你想让我做的事，例如“处理 abcd1234 提取兑换码”。
 ```
 
 **边界**：
 - 确认码 5 分钟有效，单次使用。
+- **确认码后面可以直接写要求**：`处理 abcd1234 提取兑换码`。要求会被单独标注成「我的要求：」交给模型，与随文件发的附言（「你的附言：」）分开——它们是两条不同消息里的话。只有**一个**文件待处理时确认码可以省略（`处理 提取兑换码`）；有多个时必须写码，否则回一句问清，绝不猜哪个。
+- 「处理」后面必须跟空白、分隔符、8 位确认码或行尾，所以「处理一下这个表格」仍然是一个普通任务，不会被当成确认。
 - 单文件上限：Telegram **20MB**（Bot API `getFile` 的硬限制），QQ 5GB（走自己的 HTTP 直链）。
 - **图片另有 20MB 上限**（`shared/media-prompts.json` 的 `solver_image_mb`），两个平台相同。文件可以大，因为模型只拿到路径；图片不行，桥接会把整张图 base64 塞进一次 RPC 请求。QQ 的 5GB 附件闸若也用在图片上，一张满额图片会分配出约 6.7GB 的字符串并把服务打死。超限时只报一行原因，不编码、不送模型。测试：`tests/test_media.py` 断言 `solver_image_mb` 是 20 且不大于 Telegram 的下载上限；`tests/test_telegram_gateway.py::test_an_image_larger_than_the_solver_cap_is_not_encoded` 与 `tests/test_qq_gateway.js` 的 `img-huge` 段驱动真实处理器，断言超限图片**不进** RPC 请求且回复点名 20MB。
 
 - 超限在**下载前**拒绝，并用上报的大小判断。旧版本先调 `getFile`，靠异常发现超限，于是 20MB～5GB 的文件被正常受理、发确认码、用户回复后才失败。
 - 磁盘剩余低于 2GB 拒绝接收。
-- 附言与文件一起交给模型，不会被丢弃。
+- 附言与文件一起交给模型，不会被丢弃。确认码后的要求同样保留，且与附言分开标注。
+- 解析规则只在 `shared/media.py` 的 `parse_confirmation` 写一次，`bridges/qq.js` 的 `parseConfirmation` 是逐字镜像，`tests/test_media.py::test_the_javascript_bridge_splits_the_same_way` 把两边钉在一起。
 - 确认提示里显示**附言和引用**，这是下载前最后一次能看到模型将收到什么的机会。
 
 **图文并存**：Telegram 的 `caption`、QQ 的图文同条消息都保留，不作为互斥分支。

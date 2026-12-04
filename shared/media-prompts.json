@@ -20,7 +20,8 @@
       "body": "[收到文件] 文件已保存：{path}\n按文件类型读取内容；无法解析时说明原因，不要猜测内容。"
     }
   },
-  "confirm": "收到{label}（约 {mb} MB）。{context}\n回复“处理 {token}”下载并分析，或回复“忽略”不保存。",
+  "confirm": "收到{label}（约 {mb} MB）。{context}\n回复“处理 {token}”下载并分析，或回复“忽略”不保存。\n也可以在“处理 {token}”后面写你想让我做的事，例如“处理 {token} 提取兑换码”。",
+  "handling_label": "我的要求：",
   "unsupported": "这个类型还不支持。可以发文字、图片、语音、视频或文件。",
   "_solver_image_mb_comment": "一个文件可以是 5GB，只要模型只拿到路径；图片不行——桥接会把整张图 base64 塞进一次 RPC 请求，5GB 会分配约 6.7GB 字符串并把服务打死。20MB 是 provider 接受单张内联图的上限，也与 Telegram 能下载的上限一致，两个平台因此没有例外。"
 }

@@ -24,6 +24,12 @@ class FakeWebSocket {
 // temp directory, never the host's state dir.
 const uploadsRoot = fs.mkdtempSync(require('node:os').tmpdir() + '/qqgw-');
 process.env.PI_BRIDGE_UPLOADS_DIR = uploadsRoot;
+// The oversized-image case writes a 21MB file, and /tmp is a small tmpfs here, so a
+// run that left it behind made the next run fail with ENOSPC. Removed on every exit
+// path, including a failed assertion.
+const cleanupUploads = () => { try { fs.rmSync(uploadsRoot, {recursive: true, force: true}); } catch {} };
+process.on('exit', cleanupUploads);
+for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { cleanupUploads(); process.exit(1); });
 // Downloads land in a real temp directory, so reads from it must reach the real
 // filesystem instead of the config stubs below.
 const fakeFs = {...fs, readFileSync(path, ...args) {
@@ -169,6 +175,45 @@ const tick = () => new Promise(r=>setTimeout(r,20));
     'the MIME type comes from the bytes, not the QQ tag');
   assert.strictEqual(Buffer.from(sentImage.images[0].data, 'base64').subarray(0, 4).toString('latin1'), '\x89PNG');
   assert.ok(/收到图片/.test(sentImage.message), 'the prompt is the shared image wording');
+
+  // --- the instruction after the code reaches the model -------------------
+  // "处理 e9f7265a，提取出兑换码" used to match nothing: the branch required the
+  // whole message to be "处理 <code>", so it fell through as an ordinary task with
+  // no image, and the model searched the disk for a file named after the code.
+  // The previous image is still being answered and a busy channel refuses new work.
+  // Settle that turn the way the real RPC does instead of racing a fixed delay.
+  child.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'这是一只猫。'}]}})+'\n');
+  child.stdout.write(JSON.stringify({type:'agent_settled'})+'\n');
+  await new Promise(r=>setTimeout(r,80));
+  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'img-with-ask',content:'',attachments:[{url:'https://example.invalid/download/a.png',size:PNG.length,content_type:'image'}],author:{user_openid:'owner'}}});
+  await new Promise(r=>setTimeout(r,80));
+  const ask2 = replies.find(r=>r.msg_id==='img-with-ask');
+  const code2 = /处理 ([0-9a-f]{8})/.exec(ask2.content);
+  assert.ok(code2, 'the image asks for a confirmation code: ' + (ask2 && ask2.content));
+  const before2 = newInputFor(child).length;
+  send('img-with-ask-go','处理 ' + code2[1] + '，提取出兑换码');
+  await new Promise(r=>setTimeout(r,250));
+  const payload2 = JSON.parse(newInputFor(child).slice(before2).trim().split('\n').filter(Boolean).pop() || '{}');
+  assert.ok(/提取出兑换码/.test(payload2.message || ''),
+    'the instruction after the code must reach the model: ' + (payload2.message || '').slice(0, 200));
+  assert.ok(/我的要求：提取出兑换码/.test(payload2.message || ''),
+    'the instruction must be labelled apart from a caption: ' + (payload2.message || '').slice(0, 300));
+  assert.ok(Array.isArray(payload2.images) && payload2.images.length === 1,
+    'the image is still sent alongside the instruction');
+
+  // --- an omitted code is answered, never guessed -------------------------
+  // Several attachments are still waiting here (earlier blocks only read their
+  // codes, never used them), so "处理 提取兑换码" cannot mean one file. Guessing
+  // would download the wrong one. The single-file case -- where the code really is
+  // optional -- is covered in tests/test_telegram_gateway.py, which starts with an
+  // empty pending list; this asserts the ambiguous side, which needs the crowd.
+  const before4 = newInputFor(child).length;
+  send('nocode-many','处理 提取兑换码');
+  await new Promise(r=>setTimeout(r,120));
+  assert.strictEqual(newInputFor(child).slice(before4), '', 'an ambiguous code must not reach the model');
+  const manyReply = replies.find(r=>r.msg_id==='nocode-many');
+  assert.ok(manyReply && /个文件等着处理/.test(manyReply.content),
+    'an omitted code with several files waiting must ask which one: ' + (manyReply && manyReply.content));
 
   // --- an image above the solver cap is refused, not encoded ------------
   // 20MB is what a provider accepts for one inline image. A 5GB photo would be

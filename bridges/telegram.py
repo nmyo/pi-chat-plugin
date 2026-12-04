@@ -110,6 +110,27 @@ def take_media(code):
     return entry[1:]
 
 
+_AMBIGUOUS = object()
+
+
+def live_media_code(code):
+    """The confirmation code a "处理 [<code>] <instruction>" message refers to.
+
+    An explicit code must still be alive, so a stale one is reported rather than
+    silently applied to whatever else happens to be waiting. Without a code the
+    answer is the only live attachment, `_AMBIGUOUS` when several are waiting, and
+    None when none is: choosing between two would download the wrong file.
+    """
+    now = time.time()
+    live = [key for key, entry in pending_media.items()
+            if entry[0] >= now - PENDING_TTL_SECONDS]
+    if code is not None:
+        return code if code in live else None
+    if not live:
+        return None
+    return live[0] if len(live) == 1 else _AMBIGUOUS
+
+
 class Pi:
     def __init__(self):
         self.process = None
@@ -283,7 +304,7 @@ def file_size_of(kind, value):
     return (value or {}).get('file_size', 0) or 0
 
 
-def handle_media(kind, value, caption=None):
+def handle_media(kind, value, caption=None, handling=None):
     try:
         path, reason = receive_media(kind, value)
         if not path:
@@ -309,7 +330,8 @@ def handle_media(kind, value, caption=None):
                                'mimeType': media.image_mime(raw)})
             except Exception as exc:
                 logging.warning('Image encode failed (%s)', type(exc).__name__)
-        answer = ask_with_typing(media.media_prompt(kind, path, caption=caption), images)
+        answer = ask_with_typing(
+            media.media_prompt(kind, path, caption=caption, handling=handling), images)
         send(answer)
     finally:
         busy.release()
@@ -509,15 +531,28 @@ while True:
                 continue
             if text == '忽略':
                 send('已忽略。')
-            elif re.fullmatch(r'处理\s+[0-9a-f]{8}', text):
-                fetched = take_media(text.split()[1])
-                if not fetched:
-                    send('这个确认码已经失效了，请重新发送文件。')
+            elif (confirmation := media.parse_confirmation(text)):
+                # Anything after the code is the instruction for this file. Matching
+                # the whole message as "处理 <code>" dropped every trailing sentence,
+                # the message then fell through to the model as a plain task with no
+                # image, and the model went looking for a file named after the code.
+                code, handling = confirmation
+                # No code means "the file I just sent": unambiguous only when exactly
+                # one attachment is waiting. Guessing between two would download the
+                # wrong one, so the ambiguity is answered rather than resolved.
+                live = live_media_code(code)
+                if live is _AMBIGUOUS:
+                    send(media.ambiguous_pending_prompt(len(pending_media)))
+                elif live is None:
+                    send(media.no_pending_prompt() if code is None
+                         else '这个确认码已经失效了，请重新发送文件。')
                 elif busy.locked():
                     send(BUSY_TEXT)
                 else:
                     busy.acquire()
-                    threading.Thread(target=handle_media, args=fetched, daemon=True).start()
+                    threading.Thread(target=handle_media,
+                                     args=(*take_media(live), handling or None),
+                                     daemon=True).start()
             elif (command := schedule_from_text(text)):
                 # Answered by the bridge so it works even if the model does not call
                 # /schedule itself. Parsed once: the helper is pure today, and calling

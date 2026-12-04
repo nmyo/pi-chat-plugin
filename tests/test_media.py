@@ -170,5 +170,66 @@ class ConfirmationWording(unittest.TestCase):
         self.assertIn('图片', text)
 
 
+class ConfirmationParsing(unittest.TestCase):
+    """ "处理 <code> <instruction>" is one message carrying two things.
+
+    The code accepts the download; the rest is what the user wants done with the
+    file. Requiring the message to be *exactly* "处理 <code>" dropped every trailing
+    sentence: the message then fell through to the model as an ordinary task with no
+    image attached, and the model -- correctly, from its point of view -- went
+    looking for a file named after the code and apologised for not finding one.
+    """
+
+    CASES = ('处理 e9f7265a，提取出兑换码', '处理 abcd1234 提取兑换码', '处理 abcd1234',
+             '处理 提取兑换码', '處理 abcd1234 提取兑换码', '提取兑换码',
+             '处理一下这个表格', '处理力 abcd1234', 'abcd1234 提取', '处理')
+
+    def test_an_instruction_after_the_code_is_kept(self):
+        self.assertEqual(media.parse_confirmation('处理 e9f7265a，提取出兑换码'),
+                         ('e9f7265a', '提取出兑换码'))
+
+    def test_the_instruction_survives_any_separator(self):
+        for text in ('处理 abcd1234，提取兑换码', '处理 abcd1234 提取兑换码',
+                     '处理：abcd1234。提取兑换码', '处理 abcd1234\n提取兑换码'):
+            with self.subTest(text=text):
+                self.assertEqual(media.parse_confirmation(text), ('abcd1234', '提取兑换码'))
+
+    def test_a_bare_code_is_still_a_confirmation(self):
+        self.assertEqual(media.parse_confirmation('处理 abcd1234'), ('abcd1234', ''))
+
+    def test_the_code_may_be_omitted(self):
+        """With one file waiting, the code is friction, not safety."""
+        self.assertEqual(media.parse_confirmation('处理 提取兑换码'), (None, '提取兑换码'))
+
+    def test_simplified_and_traditional_both_work(self):
+        self.assertEqual(media.parse_confirmation('處理 abcd1234 提取兑换码'),
+                         ('abcd1234', '提取兑换码'))
+
+    def test_an_ordinary_task_is_not_a_confirmation(self):
+        for text in ('提取兑换码', 'abcd1234 提取', '处理一下这个表格', '处理力 abcd1234'):
+            with self.subTest(text=text):
+                self.assertIsNone(media.parse_confirmation(text))
+
+    def test_the_javascript_bridge_splits_the_same_way(self):
+        """One rule, two languages, so the same sentence cannot work on one platform
+        and silently do nothing on the other."""
+        import shutil
+        import subprocess
+        node = shutil.which('node') or '/root/.local/share/pi-node/current/bin/node'
+        source = (Path(__file__).resolve().parent.parent / 'bridges' / 'qq.js').read_text(encoding='utf-8')
+        start = source.index('function parseConfirmation')
+        end = source.index('\n// The real image type', start)
+        harness = source[start:end] + '\nconsole.log(JSON.stringify(' + \
+            'CASES.map(function (t) { return parseConfirmation(t); })));\n'
+        script = 'const CASES = ' + json.dumps(list(self.CASES)) + ';\n' + harness
+        out = subprocess.run([node, '-e', script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        # The JS side returns {code, handling} or null; compare the same shape the
+        # Python side returns so a missing code reads as None on both.
+        got = [((v['code'], v['handling']) if v else None) for v in json.loads(out.stdout)]
+        want = [media.parse_confirmation(t) for t in self.CASES]
+        self.assertEqual(got, want, 'the two bridges split the message differently')
+
+
 if __name__ == '__main__':
     unittest.main()

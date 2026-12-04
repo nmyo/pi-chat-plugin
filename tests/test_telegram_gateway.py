@@ -605,6 +605,70 @@ class TelegramGatewayTests(unittest.TestCase):
         self.assertIn('超过部分模型无法接收图片', text, 'the refusal must name the real limit')
         self.assertEqual(FakeProcess.instances, [], 'nothing may reach the model')
 
+    def test_an_instruction_after_the_code_reaches_the_model(self):
+        """The user's sentence is the whole point of confirming.
+
+        Requiring the message to be exactly "处理 <code>" meant
+        "处理 e9f7265a，提取出兑换码" matched nothing, fell through to the model as a
+        plain text task, and the model -- given no image -- searched the disk for a
+        file named e9f7265a and apologised. The instruction has to survive both the
+        match and the prompt.
+        """
+        gateway = self.gateway()
+        gateway.message(1, photo=[{'file_id': 'p', 'file_size': 100, 'width': 1, 'height': 1}])
+        code = re.search(r'处理 ([0-9a-f]{8})', gateway.wait_text('下载并分析')).group(1)
+        gateway.message(2, '处理 %s，提取出兑换码' % code)
+        prompt = gateway.wait_prompt()
+        self.assertIn('提取出兑换码', prompt, 'the instruction after the code was dropped')
+        self.assertIn('我的要求：', prompt, 'the instruction must be labelled apart from a caption')
+        self.assertEqual(len(gateway.process().images[-1]), 1, 'the image must still be sent')
+
+    def test_a_caption_and_an_instruction_are_labelled_apart(self):
+        """A caption came with the file; the instruction came after confirming.
+
+        They are different sentences from different messages. Labelling both as the
+        caption would put words the user wrote later into a slot the model reads as
+        their original question.
+        """
+        gateway = self.gateway()
+        gateway.message(1, photo=[{'file_id': 'p', 'file_size': 100, 'width': 1, 'height': 1}],
+                        caption='这是什么')
+        code = re.search(r'处理 ([0-9a-f]{8})', gateway.wait_text('下载并分析')).group(1)
+        gateway.message(2, '处理 %s 提取兑换码' % code)
+        prompt = gateway.wait_prompt()
+        self.assertIn('你的附言：这是什么', prompt)
+        self.assertIn('我的要求：提取兑换码', prompt)
+        self.assertLess(prompt.index('你的附言：'), prompt.index('我的要求：'),
+                        'the caption came first, so it must be presented first')
+
+    def test_the_code_may_be_left_out_when_one_file_is_waiting(self):
+        """Copying eight hex digits to say one sentence is friction, not safety."""
+        gateway = self.gateway()
+        gateway.message(1, photo=[{'file_id': 'p', 'file_size': 100, 'width': 1, 'height': 1}])
+        gateway.wait_text('下载并分析')
+        gateway.message(2, '处理 提取兑换码')
+        prompt = gateway.wait_prompt()
+        self.assertIn('我的要求：提取兑换码', prompt)
+        self.assertEqual(len(gateway.process().images[-1]), 1)
+
+    def test_an_omitted_code_with_two_files_waiting_is_refused(self):
+        """Picking one of two would download a file the user did not mean."""
+        gateway = self.gateway()
+        gateway.message(1, photo=[{'file_id': 'a', 'file_size': 100, 'width': 1, 'height': 1}])
+        gateway.wait_text('下载并分析')
+        gateway.message(2, video={'file_id': 'b', 'file_size': 100})
+        gateway.wait_text('收到视频')
+        gateway.message(3, '处理 提取兑换码')
+        text = gateway.wait_text('个文件等着处理')
+        self.assertIn('2 个文件', text)
+        self.assertNotIn('getFile', [c for c in gateway.methods()], 'nothing may be downloaded')
+
+    def test_an_omitted_code_with_nothing_waiting_says_so(self):
+        gateway = self.gateway()
+        gateway.message(1, '处理 提取兑换码')
+        self.assertIn('没有等着处理的文件', gateway.wait_text('没有等着处理的文件'))
+        self.assertEqual(FakeProcess.instances, [], 'nothing may reach the model')
+
     def test_every_supported_attachment_kind_is_recognised(self):
         gateway = self.gateway()
         samples = {

@@ -78,7 +78,8 @@ class QqTextWithAttachment(unittest.TestCase):
         self.assertIn('caption: caption || \'\'', QQ)
 
     def test_download_uses_the_shared_prompt_not_a_bare_path(self):
-        self.assertIn('mediaPrompt(entry.att.content_type, received.path, entry.caption)', QQ)
+        # Not the call shape: see test_handle_media_uses_the_shared_prompt.
+        self.assertIn('mediaPrompt(entry.att.content_type, received.path', QQ)
         self.assertNotIn("'已收到文件：' + received.path", QQ)
 
     def test_images_are_forwarded_to_pi(self):
@@ -111,7 +112,11 @@ class TelegramUsesSharedPrompts(unittest.TestCase):
         self.assertNotIn('回复“处理 ', TELEGRAM, 'the confirmation wording is retyped in the bridge')
 
     def test_handle_media_uses_the_shared_prompt(self):
-        self.assertIn('media.media_prompt(kind, path, caption=caption)', TELEGRAM)
+        # Only "the shared module is used", never the call shape: the shape changes
+        # whenever a parameter is added, and pinning it made this fail for a change
+        # that was correct. What the prompt *says* is asserted by running the bridge
+        # in test_telegram_gateway.
+        self.assertIn('media.media_prompt(', TELEGRAM)
 
     def test_telegram_sniffs_the_mime_instead_of_assuming_jpeg(self):
         self.assertIn("'mimeType': media.image_mime(raw)", TELEGRAM)

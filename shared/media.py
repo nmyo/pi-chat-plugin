@@ -15,6 +15,7 @@ rather than `text`, and both bridges read only `text`, so every captioned photo
 arrived as a caption-less one and the real question was dropped.
 """
 import json
+import re
 from pathlib import Path
 
 PROMPTS = json.loads((Path(__file__).resolve().parent / 'media-prompts.json').read_text(encoding='utf-8'))
@@ -37,18 +38,58 @@ def label_of(kind):
     return PROMPTS['kinds'][kind_of(kind)]['label']
 
 
-def media_prompt(kind, path, *, caption=None):
+def media_prompt(kind, path, *, caption=None, handling=None):
     """What to say about a received attachment.
 
-    `caption` is carried in every branch: it is the user's actual question, and
-    dropping it silently answers something they were not asked.
+    `caption` is the text the user sent *with* the file, and `handling` is what they
+    asked for *after confirming* the download. They are different sentences from
+    different messages, so each keeps its own label; merging them would present one
+    as the other. Dropping either silently answers something the user never asked.
     """
     kind = kind_of(kind)
     text = PROMPTS['kinds'][kind]['body'].format(path=path)
     caption = (caption or '').strip()
     if caption:
         text += '\n' + PROMPTS['caption_label'] + caption
+    handling = (handling or '').strip()
+    if handling:
+        text += '\n' + PROMPTS['handling_label'] + handling
     return text
+
+
+# "处理 <code>" is how the user accepts the download, and everything after the code
+# is the instruction for that file ("处理 abcd1234 提取兑换码"). The confirmation is
+# matched loosely rather than as a whole-message equality: a trailing instruction
+# used to make the message fall through to the model as an ordinary task, with no
+# image in it, so the model hunted for a file named after the code and apologised.
+CONFIRM_WORDS = ('处理', '處理')
+# The code is optional: with exactly one attachment waiting, "处理 提取兑换码" is
+# unambiguous, and making the user copy eight hex digits to say one sentence is
+# friction with no safety value. A first token of eight hex characters is always
+# read as the code, so an instruction can never be mistaken for one.
+CONFIRM_PATTERN = re.compile(
+    r'^\s*(?:' + '|'.join(CONFIRM_WORDS) + r')'
+    # A boundary after the word, so "处理一下这个表格" stays an ordinary task
+    # instead of being read as "confirm and then do 一下这个表格".
+    r'(?=[\s:：,，]|$)'
+    r'\s*[:：,，]?\s*'
+    r'(?:(?P<code>[0-9a-fA-F]{8})\s*)?'
+    r'(?:[，,。.、:：\-—]\s*)?(?P<rest>[\s\S]*)$')
+
+
+def parse_confirmation(text):
+    """Split "处理 [<code>] <instruction>" into the code and the instruction.
+
+    Returns None when the message does not start with a confirmation word, so a
+    caller cannot mistake an ordinary task for one. `code` is None when none was
+    given. The instruction may contain spaces, newlines and punctuation: it is free
+    text the user typed, and trimming it to one word would drop what they asked for.
+    """
+    match = CONFIRM_PATTERN.match(text or '')
+    if not match:
+        return None
+    code = match.group('code')
+    return (code.lower() if code else None), (match.group('rest') or '').strip()
 
 
 # The cap for an image handed to the model. A file may be 5GB when the model only
@@ -94,6 +135,19 @@ def too_large_reason():
     """The refusal, in one line, naming a limit the user can act on."""
     return ('这个文件超过了 %dMB，超过部分模型无法接收图片。请压缩后重发，或者直接发文字说明。'
             % SOLVER_IMAGE_MB)
+
+
+def ambiguous_pending_prompt(count):
+    """Said when a confirmation carried no code and more than one file is waiting.
+
+    Guessing which file the user meant would download the wrong one; asking for the
+    code is one extra sentence and cannot be wrong.
+    """
+    return '现在有 %d 个文件等着处理，请在“处理”后面写上确认码。' % count
+
+
+def no_pending_prompt():
+    return '没有等着处理的文件，先发一张图片或一个文件。'
 
 
 def confirm_prompt(kind, size, token, context=None):

@@ -87,12 +87,38 @@ const mediaLabel = kind => MEDIA_PROMPTS.kinds[mediaKindOf(kind)].label;
 // bridge so a photo refused on one platform is refused in the same words on the other.
 const mediaTooLargeReason = () => '这个文件超过了 ' + (MEDIA_PROMPTS.solver_image_mb || 20)
   + 'MB，超过部分模型无法接收图片。请压缩后重发，或者直接发文字说明。';
-function mediaPrompt(kind, filePath, caption) {
+function mediaPrompt(kind, filePath, caption, handling) {
   const k = mediaKindOf(kind);
   let text = MEDIA_PROMPTS.kinds[k].body.split('{path}').join(filePath);
+  // A caption came with the file; `handling` came after the confirmation. They are
+  // different sentences from different messages, so each keeps its own label.
   const c = String(caption || '').trim();
   if (c) text += '\n' + MEDIA_PROMPTS.caption_label + c;
+  const h = String(handling || '').trim();
+  if (h) text += '\n' + MEDIA_PROMPTS.handling_label + h;
   return text;
+}
+// "处理 <code>" accepts the download; anything after the code is the instruction for
+// that file. Matching the whole message as an equality dropped every trailing
+// sentence, so the message fell through to the model as an ordinary task with no
+// image and it went hunting for a file named after the code. The rule is mirrored
+// in shared/media.py, and tests/test_media.py pins the two together.
+function parseConfirmation(text) {
+  const m = /^\s*(?:处理|處理)(?=[\s:：,，]|$)\s*[:：,，]?\s*(?:([0-9a-fA-F]{8})\s*)?(?:[，,。.、:：\-—]\s*)?([\s\S]*)$/.exec(String(text || ''));
+  if (!m) return null;
+  return {code: m[1] ? m[1].toLowerCase() : null, handling: m[2].trim()};
+}
+// Which pending attachment a "处理 [<code>] <instruction>" refers to. An explicit
+// code has to still be alive, so a stale one is reported instead of being applied to
+// whatever else is waiting. Without a code the answer is the only live attachment,
+// AMBIGUOUS when several are waiting, and null when none is: choosing between two
+// would download the wrong file.
+const AMBIGUOUS = Symbol('ambiguous');
+function liveMediaCode(code) {
+  const live = [...pendingMedia.keys()];
+  if (code !== null && code !== undefined) return live.includes(code) ? code : null;
+  if (!live.length) return null;
+  return live.length === 1 ? live[0] : AMBIGUOUS;
 }
 // The real image type, from the magic bytes: QQ reports 'image' with no subtype,
 // and a PNG labelled image/jpeg is rejected or misread by providers.
@@ -472,6 +498,9 @@ async function connect() {
       // Parsed once: the helper is pure today, and calling it in both the branch
       // test and the body let the two disagree the moment it gains any state.
       const scheduleCommand=scheduleFromText(text);
+      // Parsed once: the branch test and the body must agree, and re-parsing in the
+      // body is how they come to disagree after an edit.
+      const confirmation=parseConfirmation(text);
       if (!d || d.author?.user_openid !== owner || !d.id || seen.has(d.id)) return;
       seen.set(d.id, Date.now()); if (seen.size > 1000) seen.delete(seen.keys().next().value);
       if(APPROVE_WORDS.includes(word) || DENY_WORDS.includes(word)) {
@@ -489,14 +518,25 @@ async function connect() {
         // only a short decision notice is sent now and never a fake "no reply".
         reply(d, '已同意，继续。').catch(()=>console.error('Approval reply failed'));
         return;
-      } else if (/^处理\s+[0-9a-f]{8}$/.test(text) || text === '忽略') {
-        const entry = text === '忽略' ? null : takeMedia(text.split(/\s+/)[1]);
+      } else if (confirmation || text === '忽略') {
+        // Anything after the code is the instruction for this file, so it is kept
+        // and handed to the model instead of being dropped on the floor.
         if (text === '忽略') {
           reply(d, '已忽略。').catch(()=>console.error('Media reply failed'));
           return;
         }
+        // No code means "the file I just sent"; several waiting makes that ambiguous,
+        // and guessing would download the wrong one.
+        const code = liveMediaCode(confirmation.code);
+        if (code === AMBIGUOUS) {
+          reply(d, '现在有 ' + pendingMedia.size + ' 个文件等着处理，请在“处理”后面写上确认码。')
+            .catch(()=>console.error('Media reply failed'));
+          return;
+        }
+        const entry = code ? takeMedia(code) : null;
         if (!entry) {
-          reply(d, '这个确认码已经失效了，请重新发送文件。').catch(()=>console.error('Media reply failed'));
+          reply(d, confirmation.code === null ? '没有等着处理的文件，先发一张图片或一个文件。'
+            : '这个确认码已经失效了，请重新发送文件。').catch(()=>console.error('Media reply failed'));
           return;
         }
         if (taskBusy) {
@@ -530,7 +570,9 @@ async function connect() {
           try {
             // The caption is part of the prompt: it is the user's real question, and
             // dropping it answers something they never asked.
-            await reply(d, await pi.ask(mediaPrompt(entry.att.content_type, received.path, entry.caption), images));
+            await reply(d, await pi.ask(
+              mediaPrompt(entry.att.content_type, received.path, entry.caption, confirmation.handling),
+              images));
           } catch {
             await reply(d, '这次没跑成，再发一次试试。');
           }
