@@ -22,7 +22,7 @@
 - 回复失败不静默：`reply()` 重试一次，仍失败记固定分类日志（不记内容）。
 - QQ 单条回复上限 1500 字，超过拆条，最多 4 条，第 4 条尾部标注已截断。
 
-**测试**：`tests/test_telegram_gateway.py`（失败丢弃子进程、忙时拒绝）、`tests/test_qq_gateway.js`（busy、分块、日志脱敏）。
+**测试**：`tests/test_telegram_gateway.py`（失败丢弃子进程、忙时拒绝、子进程中途退出有说明、空回复说同一句话、日志行混进 stdout 不打断这一轮）、`tests/test_qq_gateway.js`（busy、分块、日志脱敏）。
 
 ---
 
@@ -107,13 +107,15 @@
 - 带自己输出 flag 的工具（`sort -o`、`cp`、`gcc -o`、`curl -o`）**明确不建模**：纳入就等于什么都问，用户会养成无脑点同意。
 - `2>/dev/null` 等 fd 重定向放行。
 - **凭据默认拒绝**：`agent_dir` 下的 `auth.json`/`models.json`/`models-store.json` 一律拒绝，不进审批流程。通配符（`AGENT_DIR + *`）视为提及受保护文件。链式命令一律不安全。
-- 超长操作内容 QQ 端**自动拒绝**而不是截断显示——不能让用户批准看不全的东西。
+- **一次审批只生效一次**：连点两次按钮，第二次得到「已经处理过」而不是把同一次决定送两遍。
+- 超长操作内容**自动拒绝**而不是截断显示——不能让用户批准看不全的东西。两端都会说明「没法完整显示，已自动拒绝，请拆成几步再来一次」；只拒绝不说话，用户看到的是一个凭空消失的任务。
+- 桥接显示不了的交互请求（自由输入框、选择框）**自动跳过并说明**，不让那一轮无限等下去。
 - 5 分钟有效。
 - 这是应用层控制，**不是系统级隔离**。
 
 **数据源**：`shared/approval-protocol.json`（标题、有效期、同意/拒绝词、各平台字数上限）。兜底文案在 `extensions/approval-gate.ts`，必须与文件一致。
 
-**测试**：`tests/test_approval_gate.mjs`（调函数，不匹配源码）、`tests/test_approval_protocol.py`（三方读同一文件）、`tests/test_approval.py`。
+**测试**：`tests/test_approval_gate.mjs`（调函数，不匹配源码）、`tests/test_approval_protocol.py`（三方读同一文件）、`tests/test_approval.py`；桥接侧的行为在 `tests/test_telegram_gateway.py`（连点两次只批准一次、超长自动拒绝并说明、失效按钮有回应）与 `tests/test_qq_gateway.js`（同样三条）。
 
 ---
 
@@ -212,11 +214,15 @@
 
 **约束**：用户看到的文字说清「发生了什么」+「下一步做什么」，不出现内部概念（`Pi 进程`、`getFile` 等）。
 
-**数据源**：`shared/media-prompts.json`（媒体）、`shared/approval-protocol.json`（审批）、`commands.json`（帮助）。
+**数据源**：`shared/replies.json`（两平台在**同一情景**下的每一句话：忙、空回复、后端断开、拒绝、媒体过期、未知命令、审批结论……）、`shared/media-prompts.json`（媒体）、`shared/approval-protocol.json`（审批）、`commands.json`（帮助）。
+
+**一条规矩**：一句话只能有一个家。同一情景两平台都说话，就写进 `shared/replies.json` 由两种语言各自读；各写一份的结果是「Telegram 说 A、QQ 说 B」，而这种分歧只有用户同时用两个平台才会发现。2026-12 清出过 13 条重复字面量，其中一条是**空回复**：Telegram 走发送层的兜底文案，QQ 自己有一句，同一个「模型没吐字」在两端口径不同。
 
 **测试**：`tests/test_reply_wording.py`——用户可见文字里不得出现内部术语（`Pi 进程`、`getFile`、`RPC`），每个失败消息必须带下一步动作（「再发一次试试」「压缩后重发」「先清理一下」）。断言从数据文件读取，不重抄字面量——重抄的字面量是第二处定义，改了会静默过期。
 
-这一项抓到过的真实问题：QQ 的「这次没答上来」不带下一步，而 Telegram 带；两个下载失败消息只说失败、不说重发。
+这一项抓到过的真实问题：QQ 的「这次没答上来」不带下一步，而 Telegram 带；两个下载失败消息只说失败、不说重发；审批内容过长时 Telegram 一个字都不说（QQ 会说明）。
+
+**测试**：`tests/test_reply_wording.py::test_the_shared_replies_are_not_retyped_in_either_bridge` 逐条断言 `shared/replies.json` 里的句子没有在任一桥接里被重抄一遍——单源不是靠人记得，是靠一条会红的测试。
 
 ---
 
@@ -255,7 +261,7 @@
 
 ## 测试能覆盖到哪，覆盖不到哪
 
-不要看到「168 项通过」就以为线上路径被验过。真实的边界是：
+不要看到「258 项通过」就以为线上路径被验过。真实的边界是：
 
 | 层次 | 怎么验 | 在 `check.sh` 里吗 |
 | --- | --- | --- |

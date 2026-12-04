@@ -160,8 +160,11 @@ const confirmPrompt = (kind, size, token, context) => MEDIA_PROMPTS.confirm
   .split('{context}').join(context ? '\n' + context : '');
 const KNOWN_COMMANDS = COMMANDS.map(c => c.name);
 const HELP_TEXT = COMMANDS.filter(c => c.help).map(c => `${c.name} ${c.help}`).join('\n');
-// Answered by the bridge, so the wording stays identical on both platforms.
-const BUSY_TEXT = '上一个任务还没结束，等它跑完或者先处理审批。';
+// Sentences both bridges can send in the same situation have one home, for the same
+// reason the command catalog does: a second copy drifts, and the drift shows up as
+// one platform explaining a failure differently from the other.
+const REPLIES = JSON.parse(fs.readFileSync(path.join(ROOT, 'shared', 'replies.json'), 'utf8'));
+const BUSY_TEXT = REPLIES.busy;
 // Environment overrides the launcher understands; anything else is not forwarded.
 const BRIDGE_ENV = ['PI_MODEL_ENDPOINTS', 'PI_DEFAULT_PROVIDER', 'PI_DEFAULT_MODEL', 'PI_MODEL_STATE_FILE', 'PI_MEMORY_FILE', 'PI_BRIDGE_CONFIG'];
 const APPROVAL_HINT = APPROVAL.label + '\n';
@@ -223,7 +226,9 @@ async function postReply(auth, msgId, seq, content) {
 }
 async function reply(msg, text) {
   const auth = await getToken();
-  text = text || '（没有收到模型回复）';
+  // Last resort, as in the Telegram sender: an empty message is rejected by the API,
+  // and the same sentence is what the other platform would have said.
+  text = text || REPLIES.empty_answer;
   const chunks = Array.from(text.matchAll(/[\s\S]{1,1500}/gu), m=>m[0]);
   if (chunks.length > 4) { chunks.length = 4; chunks[3] += '\n（内容过长，已截断）'; }
   for (const chunk of chunks) {
@@ -275,7 +280,7 @@ class Pi {
           const prompt=APPROVAL_HINT+e.message+'\n\n回复“同意/是/y”继续，或“拒绝/否/n”结束任务。';
           if(prompt.length>MAX_APPROVAL_CHARS) {
             proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:e.id,confirmed:false,cancelled:true})+'\n');
-            p.errors.push('操作内容过长，无法完整呈现，已自动拒绝。');
+            p.text.push(REPLIES.approval_too_long);
             return;
           }
           const code=crypto.randomBytes(16).toString('hex');
@@ -292,7 +297,7 @@ class Pi {
           // A request that cannot be presented is refused explicitly so the task
           // does not wait forever; the reason is surfaced in the task result.
           proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:e.id,confirmed:false,cancelled:true})+'\n');
-          p.errors.push('有请求无法处理，已自动拒绝。');
+          p.text.push(REPLIES.request_not_shown);
         }
       }
       if(e.type==='response' && e.id==='qq') {
@@ -301,7 +306,7 @@ class Pi {
           // start, so it keeps failing after the file on disk is repaired. Drop it
           // so the next message starts a fresh one.
           this.discard();
-          return this.finish('这次没答上来：'+(e.error||'未知错误')+'\n再发一次试试。');
+          return this.finish(REPLIES.turn_failed.replace('{error}', e.error||REPLIES.unknown_error));
         }
         if(e.data?.disposition==='handled') return this.finish(p.text.join('\n'));
       }
@@ -309,14 +314,14 @@ class Pi {
         for(const c of e.message.content||[]) if(c.type==='text') p.text.push(c.text);
         if(e.message.errorMessage) p.errors.push(e.message.errorMessage);
       }
-      if(e.type==='agent_settled') this.finish(p.text.join('\n') || (p.errors.length ? '模型没有返回内容：'+p.errors.join('; ') : '任务跑完了，但没有输出。'));
+      if(e.type==='agent_settled') this.finish(p.text.join('\n') || (p.errors.length ? REPLIES.model_no_output.replace('{reason}', p.errors.join('; ')) : REPLIES.empty_answer));
     });
     proc.on('error',()=>{if(this.proc===proc){this.proc=null;this.finish('后端没能启动，再发一次试试。');}});
     proc.on('exit',()=>{
       for (const [code, entry] of pendingApprovals) {
         if (entry.proc === proc) { clearTimeout(entry.timer); pendingApprovals.delete(code); }
       }
-      if(this.proc===proc){this.proc=null;this.finish('后端连接断开了，再发一次试试。');}
+      if(this.proc===proc){this.proc=null;this.finish(REPLIES.backend_down);}
     });
   }
   discard() {
@@ -424,7 +429,7 @@ async function receiveAttachment(att) {
   const declared = Number(att.size || 0);
   if (declared > MAX_MEDIA_BYTES) return {reason: '文件太大，无法接收。'};
   const free = fs.statfsSync('/').bavail * fs.statfsSync('/').bsize;
-  if (free - declared < MIN_FREE_BYTES) return {reason: '磁盘空间不够了，先清理一下再发。'};
+  if (free - declared < MIN_FREE_BYTES) return {reason: REPLIES.disk_full};
   if (!att.url) return {reason: '拿不到这个文件，请重发一次。'};
   fs.mkdirSync(uploadsDir, {recursive: true});
   const kind = mediaKind(att.content_type);
@@ -472,7 +477,7 @@ async function handle(d) {
     return reply(d, confirmPrompt(att.content_type, size, token, text));
   }
   if (text === '/restart') {
-    await reply(d, '正在重启服务，稍等十几秒。');
+    await reply(d, REPLIES.restarting);
     await execFileAsync('/usr/bin/systemctl', ['--no-block','restart','pi-qq.service']);
     return;
   }
@@ -485,9 +490,9 @@ async function handle(d) {
     if (taskBusy) return reply(d, BUSY_TEXT);
     pi.discard();
     pi.start();
-    return reply(d, '会话已重新加载，下一条消息开始生效。');
+    return reply(d, REPLIES.reloaded);
   }
-  if (text === '/start') return reply(d, '已连接。所有命令都以主机 root 权限执行。');
+  if (text === '/start') return reply(d, REPLIES.connected);
   if (text === '/status') return reply(d, await systemStatus());
   activeMessage = d;
   try {
@@ -535,7 +540,7 @@ async function connect() {
         // later bare "处理" -- a decision that does not take effect is worse than no
         // decision. Every offer goes, because "否" answers the question being asked.
         for (const code of liveMediaCodes()) takeMedia(code);
-        reply(d, '已忽略。').catch(()=>console.error('Media reply failed'));
+        reply(d, REPLIES.declined).catch(()=>console.error('Media reply failed'));
         return;
       } else if (confirmMedia) {
         // No code means "the file I just sent"; several waiting makes that ambiguous,
@@ -543,16 +548,16 @@ async function connect() {
         const code = liveMediaCode(confirmation.code);
         if (code === AMBIGUOUS) {
           const labels = liveMediaLabels();
-          reply(d, '现在有 ' + labels.length + ' 个文件等着处理：'
-            + labels.map((label, i) => (i + 1) + '. ' + label).join('、')
-            + '。\n回复“处理 1”到“处理 ' + labels.length + '”指定哪一个，或者“否”全部丢弃。')
+          reply(d, MEDIA_PROMPTS.ambiguous
+            .split('{count}').join(String(labels.length))
+            .split('{listed}').join(labels.map((label, i) => (i + 1) + '. ' + label).join('、')))
             .catch(()=>console.error('Media reply failed'));
           return;
         }
         const entry = code ? takeMedia(code) : null;
         if (!entry) {
-          reply(d, confirmation.code === null ? '没有等着处理的文件，先发一张图片或一个文件。'
-            : '这个文件已经不在待处理列表里了，请重新发送。').catch(()=>console.error('Media reply failed'));
+          reply(d, confirmation.code === null ? REPLIES.no_pending_media
+            : REPLIES.stale_media).catch(()=>console.error('Media reply failed'));
           return;
         }
         if (taskBusy) {
@@ -596,17 +601,17 @@ async function connect() {
       } else if(APPROVE_WORDS.includes(word) || DENY_WORDS.includes(word)) {
         const allow=APPROVE_WORDS.includes(word);
         const entry=[...pendingApprovals].find(([,v])=>v.proc===pi.proc);
-        if(!entry) { reply(d,'现在没有待处理的审批。').catch(()=>console.error('Approval reply failed')); return; }
+        if(!entry) { reply(d, REPLIES.approval_none).catch(()=>console.error('Approval reply failed')); return; }
         pendingApprovals.delete(entry[0]); clearTimeout(entry[1].timer);
         if(entry[1].proc.stdin.writable) entry[1].proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:entry[1].id,confirmed:allow})+'\n');
         if (!allow) {
           // A denial ends the task, so the decision is the final message.
-          reply(d, '已拒绝。').catch(()=>console.error('Approval reply failed'));
+          reply(d, REPLIES.approval_denied).catch(()=>console.error('Approval reply failed'));
           return;
         }
         // An approval lets the task continue; its result is delivered below, so
         // only a short decision notice is sent now and never a fake "no reply".
-        reply(d, '已同意，继续。').catch(()=>console.error('Approval reply failed'));
+        reply(d, REPLIES.approval_given).catch(()=>console.error('Approval reply failed'));
         return;
       } else if (scheduleCommand) {
         // A short natural-language reminder is answered by the bridge itself, so it
@@ -621,7 +626,7 @@ async function connect() {
         reply(d, HELP_TEXT).catch(()=>console.error('Command reply failed'));
       } else if (isCommand(text) && !KNOWN_COMMANDS.includes(text.split(/\s+/)[0])) {
         // Unknown slash commands are answered locally; they never reach Pi.
-        reply(d,'没有这个命令，发 /help 看看有哪些。').catch(()=>console.error('Command reply failed'));
+        reply(d, REPLIES.unknown_command).catch(()=>console.error('Command reply failed'));
       } else if (KNOWN_COMMANDS.includes(text.split(/\s+/)[0])) {
         // Command words are handled by Pi (or by handle() above), never treated as a
         // task, so they are also not blocked by a running task.

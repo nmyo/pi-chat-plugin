@@ -1,0 +1,22 @@
+{
+  "_comment": "User-visible sentences both bridges send in the same situation. One home: the two languages render this file, and a copy in either bridge drifts silently (one platform then explains itself differently for the same failure). Anything only one platform can produce does not belong here.",
+  "busy": "上一个任务还没结束，等它跑完或者先处理审批。",
+  "empty_answer": "任务跑完了，但没有输出。再发一次试试。",
+  "backend_down": "后端连接断开了，再发一次试试。",
+  "turn_failed": "这次没答上来：{error}。再发一次试试。",
+  "model_no_output": "模型没有返回内容：{reason}",
+  "unknown_error": "未知错误",
+  "declined": "已忽略。",
+  "no_pending_media": "没有等着处理的文件，先发一张图片或一个文件。",
+  "stale_media": "这个文件已经不在待处理列表里了，请重新发送。",
+  "disk_full": "磁盘空间不够了，先清理一下再发。",
+  "connected": "已连接。所有命令都以主机 root 权限执行。",
+  "reloaded": "会话已重新加载，下一条消息开始生效。",
+  "restarting": "正在重启服务，稍等十几秒。",
+  "unknown_command": "没有这个命令，发 /help 看看有哪些。",
+  "approval_given": "已同意，继续。",
+  "approval_denied": "已拒绝。",
+  "approval_none": "现在没有待处理的审批。",
+  "approval_too_long": "这个操作要显示的内容太长，没法完整给你看，已经自动拒绝。请拆成几步再来一次。",
+  "request_not_shown": "有个请求在这里没法显示，已经跳过了。"
+}

@@ -162,7 +162,7 @@ systemd 单元示例见 [docs/deployment.md](docs/deployment.md)。
 ## 开发
 
 ```bash
-./check.sh                                   # 离线语法与单元测试，240 个用例
+./check.sh                                   # 离线语法与单元测试，258 个用例
 python3 -m unittest tests.test_rpc_gate      # 真实 RPC 审批冒烟测试，需要网络
 ./status-check.sh                            # 只读查看服务状态
 ```
@@ -173,7 +173,8 @@ python3 -m unittest tests.test_rpc_gate      # 真实 RPC 审批冒烟测试，�
 
 ```
 bridges/      平台入口（telegram.py、qq.js、notify.py、cli.js）
-shared/       共用模块（状态、Telegram API、审批状态、附件文案/media-prompts.json）
+shared/       共用模块（状态、Telegram API、审批状态）与两平台共用的文案数据
+              （replies.json 同一情景的句子、media-prompts.json 附件、approval-protocol.json 审批）
 lib/          路径与配置解析
 extensions/   Pi 扩展（session-manager 会话与模型、memory 记忆、approval-gate 审批）
 prototypes/   未接入运行链路的原型（含 purge_stale_model_claims.py 会话清理脚本）

@@ -243,7 +243,7 @@ G2 过、G3 不过 = 桥接正常但模型或凭据有问题，去查 `pi-defaul
 
 ## 开发约定（不用于安装）
 
-布局：`bridges/` 平台入口，`shared/` 共用模块，`lib/` 路径与配置解析，`extensions/` Pi 扩展，`prototypes/` 未接入链路的原型，`tests/` 全部测试。新增文件按角色入目录。
+布局：`bridges/` 平台入口，`shared/` 共用模块与文案数据（`*.py` 逻辑、`*.json` 用户可见措辞），`lib/` 路径与配置解析，`extensions/` Pi 扩展，`prototypes/` 未接入链路的原型，`tests/` 全部测试。新增文件按角色入目录。
 
 测试要跑真实代码路径。读源码再断言字符串只在**没有行为等价物**时才用：跨语言一致性（`BRIDGE_ENV`）、禁止第二份实现（`assertNotIn`）。这类测试必须先断言提取/捕获结果非空，否则改名或改结构后测试会空转通过。
 
@@ -254,6 +254,8 @@ G2 过、G3 不过 = 桥接正常但模型或凭据有问题，去查 `pi-defaul
 - `commands.json` 里每个命令都在文档里有位置（加命令而不同步 → 红）
 - 没有文档再把 20MB 写成 5G
 
-所以「更新文档」不是收尾工作，是让测试变绿的一部分。只改措辞时更新对应数据文件（`shared/media-prompts.json`、`shared/approval-protocol.json`、`commands.json`），并确认文档里的措辞没有抄第二份。
+所以「更新文档」不是收尾工作，是让测试变绿的一部分。只改措辞时更新对应数据文件（`shared/replies.json`、`shared/media-prompts.json`、`shared/approval-protocol.json`、`commands.json`），并确认文档里的措辞没有抄第二份。
+
+**一句话一个家**：两个平台都会说的句子进 `shared/replies.json`；只有一端会说的留在那一端。`tests/test_reply_wording.py` 会逐条检查共享句子没有在桥接里被重抄，重抄即红。
 
 Issues 与 spec 以 Markdown 存放在 `.scratch/`（已被 git 忽略）。见 `docs/agents/issue-tracker.md`、`docs/agents/triage-labels.md`、`docs/agents/domain.md`。

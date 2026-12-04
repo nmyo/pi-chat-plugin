@@ -76,7 +76,20 @@ api = telegram_api.api
 BRIDGE_ENV = ('PI_MODEL_ENDPOINTS', 'PI_DEFAULT_PROVIDER',
               'PI_DEFAULT_MODEL', 'PI_MODEL_STATE_FILE', 'PI_MEMORY_FILE', 'PI_BRIDGE_CONFIG')
 
-BUSY_TEXT = '上一个任务还没结束，等它跑完或者先处理审批。'
+# Every sentence both bridges can send in the same situation lives in one file, for
+# the same reason the command catalog does: two copies drift, and the drift is only
+# visible when one platform explains a failure differently from the other.
+with open(ROOT / 'shared' / 'replies.json', encoding='utf-8') as f:
+    REPLIES = json.load(f)
+
+
+def reply(key, **fields):
+    """The shared sentence for `key`, with its {placeholders} filled in."""
+    template = REPLIES[key]
+    return template.format(**fields) if fields else template
+
+
+BUSY_TEXT = REPLIES['busy']
 # The command catalog lives in commands.json so both bridges and the Telegram menu
 # list the same commands with the same wording.
 with open(ROOT / 'commands.json', encoding='utf-8') as f:
@@ -187,8 +200,13 @@ class Pi:
                 elif event.get('method') == 'confirm' and str(event.get('title', '')).startswith(APPROVAL_TITLE):
                     details = event.get('message', '')
                     if len(details) > MAX_APPROVAL_CHARS:
+                        # Refused without a word, the user saw a task that quietly did
+                        # not happen and a model that never said why. The reason is
+                        # the whole message here: the operation was never shown, so
+                        # approving it would be approving something unseen.
                         self.process.stdin.write(json.dumps({'type': 'extension_ui_response', 'id': event['id'], 'confirmed': False}) + '\n')
                         self.process.stdin.flush()
+                        texts.append(reply('approval_too_long'))
                         continue
                     req = approvals.create('telegram', str(USER_ID), {'ui_id': event['id'], 'details': details})
                     result = {'approved': False}
@@ -214,15 +232,20 @@ class Pi:
                     self.process.stdin.write(json.dumps({'type': 'extension_ui_response', 'id': event['id'], 'confirmed': result['approved']}) + '\n')
                     self.process.stdin.flush()
                 elif event.get('method') in ('confirm', 'select', 'input', 'editor'):
+                    # A prompt this channel cannot show (no buttons, no free-text box)
+                    # is cancelled so the turn does not wait forever, and saying so is
+                    # what keeps the silence from reading as a crash.
                     self.process.stdin.write(json.dumps({'type': 'extension_ui_response', 'id': event['id'], 'cancelled': True}) + '\n')
                     self.process.stdin.flush()
+                    texts.append(reply('request_not_shown'))
             if event.get('type') == 'response' and event.get('id') == 'telegram':
                 if not event.get('success'):
                     # A failed turn is not a transient message: this child loaded its
                     # session at start, so reusing it keeps failing even after the file
                     # on disk is repaired. Drop it so the next turn starts a fresh one.
                     self.discard()
-                    return '这次没答上来：' + str(event.get('error', '未知错误')) + '\n再发一次试试。'
+                    return reply('turn_failed',
+                                 error=str(event.get('error') or REPLIES['unknown_error']))
                 if event.get('data', {}).get('disposition') == 'handled':
                     return '\n'.join(texts)
             if event.get('type') == 'message_end':
@@ -232,9 +255,19 @@ class Pi:
                     if msg.get('errorMessage'):
                         errors.append(msg['errorMessage'])
             if event.get('type') == 'agent_settled':
-                return '\n'.join(texts) or ('模型没有返回内容：' + '; '.join(errors) if errors else '')
+                # A turn that produced neither text nor an error used to return '',
+                # and the sentence the user saw then came from the sender's last-resort
+                # fallback -- a different sentence from the one the QQ bridge sends for
+                # the same situation. Naming it here is what makes the two platforms
+                # say the same thing, and keeps a reply from being empty at the source.
+                joined = '\n'.join(texts)
+                if joined:
+                    return joined
+                if errors:
+                    return reply('model_no_output', reason='; '.join(errors))
+                return reply('empty_answer')
         self.discard()
-        return '后端连接断开了，再发一次试试。'
+        return reply('backend_down')
 
 UPLOAD_DIR = config.uploads_for('telegram')
 # Telegram serves files up to 20MB through getFile; a larger file can be described but
@@ -244,9 +277,12 @@ UPLOAD_DIR = config.uploads_for('telegram')
 BOT_API_MAX_BYTES = 20 * 1024 * 1024
 MAX_MEDIA_BYTES = BOT_API_MAX_BYTES
 MIN_FREE_BYTES = 2 * 1024 ** 3
+# Fallback suffix per kind, used when the platform reports no file name. The second
+# column that used to sit here ("preferred") only ever fed a condition that was true
+# for every entry, so the branch it guarded could not be reached.
 MEDIA_KINDS = {
-    'video': ('.mp4', 'media'), 'video_note': ('.mp4', 'media'), 'animation': ('.mp4', 'animation'),
-    'photo': ('.jpg', 'photo'), 'document': ('', 'document'), 'audio': ('.mp3', 'audio'), 'voice': ('.ogg', 'media'),
+    'video': '.mp4', 'video_note': '.mp4', 'animation': '.mp4',
+    'photo': '.jpg', 'document': '', 'audio': '.mp3', 'voice': '.ogg',
 }
 
 
@@ -353,19 +389,16 @@ def receive_media(kind, value):
     failure returns a short reason instead of a partial file.
     """
     expected = value.get('file_size') if kind != 'photo' else max((p.get('file_size', 0) for p in value), default=0)
-    ext, preferred = MEDIA_KINDS[kind]
-    if preferred != 'document' or kind == 'document':
-        name = (value.get('file_name') if isinstance(value, dict) else None) or ''
-        suffix = Path(name).suffix or ext
-    else:
-        suffix = ext
+    ext = MEDIA_KINDS[kind]
+    name = (value.get('file_name') if isinstance(value, dict) else None) or ''
+    suffix = Path(name).suffix or ext
     file_id = file_id_of(kind, value)
     info = api('getFile', {'file_id': file_id})
     size = info.get('file_size') or expected or 0
     if size > MAX_MEDIA_BYTES:
         return None, '这个文件超过了 %dMB，Telegram 不允许机器人下载。请压缩后重发。' % (MAX_MEDIA_BYTES // (1024 * 1024))
     if shutil.disk_usage('/').free - size < MIN_FREE_BYTES:
-        return None, '磁盘空间不够了，先清理一下再发。'
+        return None, reply('disk_full')
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     target = UPLOAD_DIR / (info.get('file_unique_id', 'file') + suffix)
     url = 'https://api.telegram.org/file/bot' + TOKEN + '/' + info['file_path']
@@ -418,11 +451,15 @@ def handle_callback(callback):
     if not accepted:
         api('answerCallbackQuery', {'callback_query_id': callback_id, 'text': '这个审批已经处理过或已失效。'})
         return
-    api('answerCallbackQuery', {'callback_query_id': callback_id, 'text': '已同意。' if operation is not None else '已拒绝。'})
+    api('answerCallbackQuery', {'callback_query_id': callback_id,
+                                'text': reply('approval_given') if operation is not None
+                                else reply('approval_denied')})
     try:
         edit = {'chat_id': USER_ID, 'message_id': message.get('message_id'), 'reply_markup': {'inline_keyboard': []}}
         if isinstance(message.get('text'), str):
-            edit['text'] = message['text'] + ('\n\n已同意。' if operation is not None else '\n\n已拒绝。')
+            edit['text'] = message['text'] + ('\n\n' + reply('approval_given')
+                                              if operation is not None
+                                              else '\n\n' + reply('approval_denied'))
         api('editMessageText' if 'text' in edit else 'editMessageReplyMarkup', edit)
     except Exception as exc:
         logging.warning('Approval message update failed (%s)', type(exc).__name__)
@@ -572,7 +609,7 @@ while True:
                         send(media.ambiguous_pending_prompt(live_media_labels()))
                     elif live is None:
                         send(media.no_pending_prompt() if code is None
-                             else '这个文件已经不在待处理列表里了，请重新发送。')
+                             else reply('stale_media'))
                     elif busy.locked():
                         send(BUSY_TEXT)
                     else:
@@ -605,7 +642,7 @@ while True:
             elif text.split()[0] == '/help':
                 send(HELP_TEXT)
             elif text == '/start':
-                send('已连接。所有命令都以主机 root 权限执行。')
+                send(reply('connected'))
             elif text == '/status':
                 send(system_status())
             elif text == '/reload':
@@ -622,9 +659,9 @@ while True:
                     # Start the replacement now rather than on the next message: the
                     # reply then means the session was actually re-read, not queued to.
                     pi.start()
-                    send('会话已重新加载，下一条消息开始生效。')
+                    send(reply('reloaded'))
             elif text == '/restart':
-                send('正在重启服务，稍等十几秒。')
+                send(reply('restarting'))
                 # Acknowledge the restart update before restarting to prevent a loop.
                 api('getUpdates', {'offset': offset, 'timeout': 0, 'limit': 1, 'allowed_updates': ['message', 'callback_query']})
                 subprocess.run(['/usr/bin/systemctl', '--no-block', 'restart', 'pi-telegram.service'], check=True)
@@ -632,7 +669,7 @@ while True:
             elif is_command(text) and text.split()[0] not in KNOWN_COMMANDS:
                 # Only a bare command word is treated as a command; paths such as
                 # /var/log are ordinary messages and reach the model.
-                send('没有这个命令，发 /help 看看有哪些。')
+                send(reply('unknown_command'))
             else:
                 busy_notice = False
                 with busy_lock:

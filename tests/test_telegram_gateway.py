@@ -31,9 +31,15 @@ BUSY_TEXT = '上一个任务还没结束，等它跑完或者先处理审批。'
 # Read from the shared file, not retyped: the point of that file is that the wording
 # has exactly one home, and a test constant is a second home that silently goes stale.
 with open(ROOT / 'shared' / 'approval-protocol.json', encoding='utf-8') as _f:
-    APPROVAL_TITLE = json.load(_f)['title']
+    APPROVAL = json.load(_f)
+APPROVAL_TITLE = APPROVAL['title']
 # Taken from the bridge so a wording change is a one-line edit, not a test hunt.
 UNKNOWN_COMMAND_TEXT = '没有这个命令，发 /help 看看有哪些。'
+with open(ROOT / 'shared' / 'media-prompts.json', encoding='utf-8') as _f:
+    MEDIA_PROMPTS = json.load(_f)
+UNSUPPORTED_TEXT = MEDIA_PROMPTS['unsupported']
+with open(ROOT / 'shared' / 'replies.json', encoding='utf-8') as _f:
+    REPLIES = json.load(_f)
 
 
 class StopGateway(BaseException):
@@ -136,18 +142,35 @@ class FakeProcess:
         """Queue an event for the next turn's stdout stream."""
         self._ui.put(event)
 
+    # When set, the child keeps the turn open until the test emits `agent_settled`.
+    # Without it every turn ends the moment its events are read, so "the task is still
+    # running" -- the state the busy rules exist for -- could only be tested by racing
+    # the stub.
+    hold = False
+
     def _lines(self):
         while True:
             if not self._prompt.wait(5):
                 continue
             self._prompt.clear()
             while True:
-                try:
-                    event = self._ui.get_nowait()
-                except queue.Empty:
+                if FakeProcess.hold:
+                    event = self._ui.get()
+                else:
+                    try:
+                        event = self._ui.get_nowait()
+                    except queue.Empty:
+                        yield json.dumps({'type': 'agent_settled'})
+                        break
+                # A raw string is a log line the real child can print on stdout; it is
+                # passed through unserialised so the bridge's handling of it is real.
+                yield event if isinstance(event, str) else json.dumps(event)
+                # The child can also die mid-turn: its stream simply ends, which the
+                # bridge must report rather than wait on forever.
+                if isinstance(event, dict) and event.get('type') == '__end__':
+                    return
+                if isinstance(event, dict) and event.get('type') == 'agent_settled':
                     break
-                yield json.dumps(event)
-            yield json.dumps({'type': 'agent_settled'})
 
 
 class Gateway:
@@ -169,6 +192,9 @@ class Gateway:
         self.calls = []
         self.runs = []
         self.downloads = []
+        # None means "downloads work"; set to an exception to model an expired link.
+        self.download_error = None
+        self.getfile_size = 100
         self._thread = None
         self._patches = []
 
@@ -181,6 +207,10 @@ class Gateway:
         url = request if isinstance(request, str) else request.full_url
         if 'api.telegram.org/file/bot' in url:
             self.downloads.append(url)
+            # The download can fail on its own (an expired file link), and the message
+            # the user then gets is the whole of what they see.
+            if self.download_error is not None:
+                raise self.download_error
             # A test can serve more bytes than the reported size, which is how the
             # "downloaded but too large to encode" case is reached without making
             # every other download 20MB.
@@ -202,7 +232,7 @@ class Gateway:
             # The download path only ever sees what getFile reports, so the stub has to
             # answer it the way Telegram does or the media path is untestable.
             return Response({'ok': True, 'result': {
-                'file_size': 100, 'file_unique_id': 'uid%d' % len(self.calls),
+                'file_size': self.getfile_size, 'file_unique_id': 'uid%d' % len(self.calls),
                 'file_path': 'photos/x.jpg'}})
         return Response({'ok': True, 'result': True})
 
@@ -213,6 +243,7 @@ class Gateway:
     # -- lifecycle ---------------------------------------------------------
     def start(self):
         FakeProcess.instances = []
+        FakeProcess.hold = False
         env = patch.dict(os.environ, {
             'PI_BRIDGE_CONFIG': json.dumps(self.config),
             'PI_BRIDGE_STATE_DIR': self.dir,
@@ -480,12 +511,214 @@ class TelegramGatewayTests(unittest.TestCase):
         self.assertEqual(len(FakeProcess.instances), 1, '/reload must not replace a busy child')
         self.assertFalse(getattr(first, 'killed', False), 'the working child was killed')
 
+    def test_confirming_a_download_while_a_task_runs_is_refused(self):
+        gateway = self.gateway()
+        FakeProcess.hold = True
+        gateway.message(1, 'hello')
+        gateway.wait_prompt()
+        # A photo can still be offered while a task runs: the offer costs nothing.
+        gateway.message(2, photo=[{'file_id': 'p1', 'file_size': 100}])
+        gateway.wait_text('回复“处理”')
+        gateway.message(3, '处理')
+        gateway.wait_text(BUSY_TEXT)
+        self.assertEqual(len(FakeProcess.instances), 1, 'the running task was not replaced')
+        self.assertFalse([m for m in gateway.methods() if m == 'getFile'],
+                         'a refused confirmation must not download')
+        gateway.process().emit({'type': 'agent_settled'})
+
+    def test_a_selector_that_matches_nothing_waiting_says_so(self):
+        gateway = self.gateway()
+        gateway.message(1, photo=[{'file_id': 'p1', 'file_size': 100}])
+        gateway.wait_text('回复“处理”')
+        # One file is waiting but not the one asked for: silently downloading it
+        # would hand the model a different file than the user pointed at.
+        gateway.message(2, '处理 99')
+        gateway.wait_text(REPLIES['stale_media'])
+        self.assertFalse([m for m in gateway.methods() if m == 'getFile'])
+
+    def test_a_message_with_nothing_to_work_on_says_so(self):
+        gateway = self.gateway()
+        gateway.message(1, sticker={'file_id': 's1', 'emoji': 'X'})
+        gateway.wait_text(UNSUPPORTED_TEXT)
+        time.sleep(0.2)
+        self.assertEqual(FakeProcess.instances, [], 'nothing to hand the model: Pi must not start')
+
+    def test_a_prompt_the_channel_cannot_show_is_cancelled_and_reported(self):
+        gateway = self.gateway()
+        gateway.emit_next({'type': 'extension_ui_request', 'method': 'input',
+                           'id': 'ui-input', 'title': 'type something'})
+        gateway.message(1, 'do it')
+        gateway.wait_text(REPLIES['request_not_shown'])
+        process = gateway.process()
+        deadline = time.time() + 5
+        while time.time() < deadline and not process.responses:
+            time.sleep(0.02)
+        self.assertTrue(process.responses, 'the cancelled request never reached Pi')
+        self.assertTrue(process.responses[0].get('cancelled'),
+                        'a prompt this channel cannot show must be cancelled, not left waiting')
+
+    def test_an_approval_too_large_to_show_is_refused_with_the_reason(self):
+        gateway = self.gateway()
+        # Telegram's cap comes from the shared protocol, not from the bridge.
+        too_long = 'x' * (APPROVAL['max_details']['telegram'] + 10)
+        gateway.emit_next({'type': 'extension_ui_request', 'method': 'confirm',
+                           'title': APPROVAL_TITLE, 'id': 'ui-big', 'message': too_long})
+        gateway.message(1, 'do it')
+        gateway.wait_text(REPLIES['approval_too_long'])
+        process = gateway.process()
+        deadline = time.time() + 5
+        while time.time() < deadline and not process.responses:
+            time.sleep(0.02)
+        self.assertFalse(process.responses[0]['confirmed'],
+                         'an operation the user cannot read must never be approved')
+        self.assertFalse([b for b in gateway.body_of('sendMessage')
+                          if b.get('reply_markup')], 'no approval buttons for a request we refused')
+
+    def test_a_callback_for_an_approval_that_is_gone_is_answered(self):
+        gateway = self.gateway()
+        gateway.callback(1, 'allow:0123456789abcdef0123456789abcdef')
+        deadline = time.time() + 5
+        while time.time() < deadline and not gateway.body_of('answerCallbackQuery'):
+            time.sleep(0.02)
+        answers = gateway.body_of('answerCallbackQuery')
+        self.assertTrue(answers, 'a stale button must be acknowledged or the client spins')
+        self.assertTrue(answers[0]['text'].strip(), 'the acknowledgement must say something')
+
+    def test_a_turn_that_died_inside_the_model_names_the_reason(self):
+        gateway = self.gateway()
+        gateway.emit_next({'type': 'message_end', 'message': {
+            'role': 'assistant', 'content': [], 'errorMessage': 'provider overloaded'}})
+        gateway.message(1, 'hello')
+        text = gateway.wait_text('provider overloaded')
+        self.assertIn(REPLIES['model_no_output'].split('{reason}')[0], text)
+
+    def test_a_stray_line_on_the_child_output_does_not_end_the_turn(self):
+        gateway = self.gateway()
+        # Pi prints log lines on stdout in some configurations; one of them used to
+        # end the read loop and the answer never arrived.
+        gateway.emit_next('not json at all')
+        gateway.emit_next({'type': 'message_end', 'message': {
+            'role': 'assistant', 'content': [{'type': 'text', 'text': '答案在这里'}]}})
+        gateway.message(1, 'hello')
+        gateway.wait_text('答案在这里')
+
+    def test_a_turn_the_extension_already_answered_returns_at_once(self):
+        gateway = self.gateway()
+        FakeProcess.hold = True
+        gateway.emit_next({'type': 'extension_ui_request', 'method': 'notify',
+                           'message': '已经用工具办完了'})
+        gateway.emit_next({'type': 'response', 'id': 'telegram', 'success': True,
+                           'data': {'disposition': 'handled'}})
+        gateway.message(1, 'do it')
+        # The turn stays open until `agent_settled`, so a reply here can only come
+        # from the early return: an extension that already answered must not be
+        # waited on for a settle that will never arrive.
+        gateway.wait_text('已经用工具办完了')
+
+    def test_a_child_that_dies_mid_turn_is_reported(self):
+        gateway = self.gateway()
+        FakeProcess.hold = True
+        gateway.emit_next({'type': '__end__'})
+        gateway.message(1, 'hello')
+        gateway.wait_text(REPLIES['backend_down'])
+        self.assertTrue(getattr(FakeProcess.instances[-1], 'killed', False),
+                        'a dead child must be dropped, not reused')
+
+    def test_a_failed_download_tells_the_user_to_resend(self):
+        gateway = self.gateway()
+        gateway.download_error = OSError('file link expired')
+        gateway.message(1, photo=[{'file_id': 'p1', 'file_size': 100}])
+        gateway.wait_text('回复“处理”')
+        gateway.message(2, '处理')
+        text = gateway.wait_text('下载失败')
+        self.assertIn('重发', text, 'a failure without a next step is a dead end')
+        time.sleep(0.2)
+        self.assertEqual(FakeProcess.instances, [], 'a failed download must not reach the model')
+
+    def test_a_file_bigger_than_the_platform_permits_is_refused_at_download(self):
+        gateway = self.gateway()
+        # The update carried no usable size, so the early check cannot catch it; the
+        # size getFile reports is the last chance to refuse before pulling bytes.
+        gateway.getfile_size = 6 * 1024 ** 3
+        gateway.message(1, photo=[{'file_id': 'p1', 'file_size': 100}])
+        gateway.wait_text('回复“处理”')
+        gateway.message(2, '处理')
+        text = gateway.wait_text('不允许机器人下载')
+        self.assertIn('压缩', text)
+        self.assertEqual(gateway.downloads, [], 'nothing may be downloaded past the limit')
+
+    def test_a_quoted_media_without_words_is_named_not_guessed(self):
+        gateway = self.gateway()
+        # The quoted photo carries no text of its own. Naming the kind is honest; the
+        # alternative is a model that answers as if it had seen the picture.
+        # A photo carrying a caption, in reply to another photo: Telegram puts the
+        # user's words in `caption`, so the quoted image is context, not a second
+        # attachment -- it is named, and the confirmation still shows both.
+        gateway.message(1, photo=[{'file_id': 'p1', 'file_size': 100}],
+                        caption='这张和刚才那张比一下',
+                        reply_to_message={'photo': [{'file_id': 'q1', 'file_size': 5}]})
+        confirm = gateway.wait_text('收到图片')
+        self.assertIn('一张图片', confirm, 'the quoted media must be named, not guessed at')
+        self.assertIn('这张和刚才那张比一下', confirm)
+
+    def test_a_file_past_the_platform_limit_is_refused_before_any_download(self):
+        gateway = self.gateway()
+        # Telegram will not serve anything this large, so the offer must never be made:
+        # a confirmation the download cannot honour is a question with no right answer.
+        gateway.message(1, document={'file_id': 'd1', 'file_name': 'huge.zip',
+                                     'file_size': 6 * 1024 ** 3})
+        text = gateway.wait_text('不允许机器人下载')
+        self.assertIn('压缩', text)
+        self.assertNotIn('回复“处理”', text, 'no offer may be made for a file we cannot fetch')
+        self.assertEqual(gateway.downloads, [])
+
+    def test_a_photo_replying_to_text_carries_the_quote_alone(self):
+        gateway = self.gateway()
+        quoted = {'message_id': 9, 'date': 0, 'chat': {'type': 'private', 'id': 42},
+                  'from': {'id': 42}, 'text': '刚才那段报错'}
+        # No caption of its own: the quote is the whole context, and a made-up
+        # "[我的消息]" line would tell the model the user wrote something they did not.
+        gateway.message(1, photo=[{'file_id': 'p1', 'file_size': 100}], reply_to_message=quoted)
+        confirm = gateway.wait_text('收到图片')
+        self.assertIn('刚才那段报错', confirm)
+        self.assertNotIn('[我的消息]', confirm)
+
+    def test_two_clicks_on_one_approval_approve_once(self):
+        gateway = self.gateway()
+        gateway.emit_next({'type': 'extension_ui_request', 'method': 'confirm',
+                           'title': APPROVAL_TITLE, 'id': 'ui1', 'message': 'rm -rf /tmp/x'})
+        gateway.message(1, 'do it')
+        deadline = time.time() + 5
+        code = None
+        while time.time() < deadline and code is None:
+            for body in gateway.body_of('sendMessage'):
+                buttons = body.get('reply_markup', {}).get('inline_keyboard')
+                if buttons:
+                    code = buttons[0][0]['callback_data'].split(':', 1)[1]
+            time.sleep(0.02)
+        self.assertTrue(code, 'the approval was never offered')
+        gateway.callback(2, 'approve:' + code)
+        gateway.callback(3, 'approve:' + code)
+        process = gateway.process()
+        deadline = time.time() + 5
+        while time.time() < deadline and len(process.responses) < 2:
+            time.sleep(0.02)
+        # The second click must be answered, and must not reach Pi: two "approved"
+        # answers for one question let a single decision fire twice.
+        answers = [body['text'] for body in gateway.body_of('answerCallbackQuery')]
+        self.assertIn(REPLIES['approval_given'], answers)
+        self.assertIn('已经处理过', answers[-1])
+        self.assertEqual(len([r for r in process.responses if r.get('confirmed')]), 1,
+                         'one approval must reach Pi exactly once')
+
     def test_the_typing_indicator_is_sent_while_a_task_runs(self):
         with self.subTest('typing'):
             gateway = self.gateway()
             gateway.message(1, 'hello')
             gateway.wait_prompt()
-            gateway.wait_text('没有收到模型回复')
+            # A turn that produced no text: the reply is the shared "nothing came
+            # back" sentence, not an empty message the API would reject.
+            gateway.wait_text(REPLIES['empty_answer'])
             actions = [body.get('action') for body in gateway.body_of('sendChatAction')]
             self.assertIn('typing', actions)
             self.assertIn(42, [body.get('chat_id') for body in gateway.body_of('sendChatAction')])

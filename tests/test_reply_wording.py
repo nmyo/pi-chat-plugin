@@ -16,6 +16,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 TELEGRAM = (ROOT / 'bridges' / 'telegram.py').read_text(encoding='utf-8')
 QQ = (ROOT / 'bridges' / 'qq.js').read_text(encoding='utf-8')
+# The sentences both bridges send in the same situation live here, so this file is a
+# source of user-visible text as much as the bridges are.
+REPLIES_SOURCE = (ROOT / 'shared' / 'replies.json').read_text(encoding='utf-8')
 
 # Names of our own machinery. A user cannot act on any of these: they see a chat
 # window, not a process tree.
@@ -31,7 +34,8 @@ def chinese_string_literals(source):
 
 class NoInternalVocabulary(unittest.TestCase):
     def test_neither_bridge_shows_the_user_our_machinery(self):
-        for name, source in (('telegram.py', TELEGRAM), ('qq.js', QQ)):
+        for name, source in (('telegram.py', TELEGRAM), ('qq.js', QQ),
+                             ('replies.json', REPLIES_SOURCE)):
             for literal in chinese_string_literals(source):
                 for word in INTERNAL:
                     self.assertNotIn(
@@ -85,9 +89,12 @@ class FailuresSayWhatToDoNext(unittest.TestCase):
     def test_qq_failures_offer_a_next_step(self):
         self._check('qq.js', QQ)
 
+    def test_shared_failures_offer_a_next_step(self):
+        self._check('replies.json', REPLIES_SOURCE)
+
     def test_there_are_failures_to_check(self):
         """If the wording changes again, the table above must not go quiet."""
-        lines = self.statements(TELEGRAM)
+        lines = self.statements(TELEGRAM + '\n' + REPLIES_SOURCE)
         hits = [t for t, _ in self.ACTIONABLE if any(t in l for l in lines)]
         self.assertGreaterEqual(len(hits), 4, f'only matched {hits}')
 
@@ -103,6 +110,17 @@ class SharedWordingHasOneHome(unittest.TestCase):
                 if len(body) > 8:
                     self.assertNotIn(body, source,
                                      f'{name} retypes the {kind} prompt instead of reading it')
+
+    def test_the_shared_replies_are_not_retyped_in_either_bridge(self):
+        """One home per sentence: a copy in a bridge drifts, and only one platform drifts."""
+        import json
+        replies = json.loads((ROOT / 'shared' / 'replies.json').read_text(encoding='utf-8'))
+        for key, sentence in replies.items():
+            if key.startswith('_'):
+                continue
+            for name, source in (('telegram.py', TELEGRAM), ('qq.js', QQ)):
+                self.assertNotIn(sentence, source,
+                                 f'{name} retypes the shared reply "{key}" instead of reading it')
 
     def test_the_confirm_prompt_is_rendered_by_the_shared_module(self):
         # Both bridges must go through shared wording; the token format is the tell.

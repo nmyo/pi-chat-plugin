@@ -19,6 +19,9 @@ import re
 from pathlib import Path
 
 PROMPTS = json.loads((Path(__file__).resolve().parent / 'media-prompts.json').read_text(encoding='utf-8'))
+# Sentences every bridge sends in the same situation: one home, so the two platforms
+# cannot start explaining the same thing differently.
+REPLIES = json.loads((Path(__file__).resolve().parent / 'replies.json').read_text(encoding='utf-8'))
 
 # Each platform names the same media differently; the wording knows four kinds.
 KIND_ALIASES = {
@@ -188,16 +191,15 @@ def ambiguous_pending_prompt(labels):
     answer without guessing, and each line names the kind so the list is readable.
     """
     listed = '、'.join('%d. %s' % (i + 1, label) for i, label in enumerate(labels))
-    return ('现在有 %d 个文件等着处理：%s。\n回复“处理 1”到“处理 %d”指定哪一个，'
-            '或者“否”全部丢弃。' % (len(labels), listed, len(labels)))
+    return PROMPTS['ambiguous'].format(count=len(labels), listed=listed)
 
 
 def no_pending_prompt():
-    return '没有等着处理的文件，先发一张图片或一个文件。'
+    return REPLIES['no_pending_media']
 
 
 def declined_prompt():
-    return '已忽略。'
+    return REPLIES['declined']
 
 
 def confirm_prompt(kind, size, token, context=None):

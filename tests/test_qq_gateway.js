@@ -8,6 +8,7 @@ const {PassThrough} = require('node:stream');
 const vm = require('node:vm');
 const fs = require('node:fs');
 const APPROVAL_TITLE = JSON.parse(fs.readFileSync(__dirname+'/../shared/approval-protocol.json','utf8')).title;
+const REPLIES = JSON.parse(fs.readFileSync(__dirname+'/../shared/replies.json','utf8'));
 const realRequire = require;
 const {makeHttps} = require('./fake_https.js');
 const replies = [];
@@ -104,8 +105,17 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   // An approval too large to show in one message is refused, and the reason reaches the user.
   child.stdout.write(JSON.stringify({type:'extension_ui_request',method:'confirm',title:APPROVAL_TITLE,id:'ui-big',message:'x'.repeat(2600)})+String.fromCharCode(10));
   await tick();
+  // A prompt QQ cannot render (free text, a select) is cancelled and the user is told,
+  // instead of a task that silently loses a step. Sent while the turn is still open:
+  // a request that arrives after the turn settled belongs to no one.
+  child.stdout.write(JSON.stringify({type:'extension_ui_request',method:'input',id:'ui-input',title:'type something'})+String.fromCharCode(10));
+  await tick();
   child.stdout.write(JSON.stringify({type:'agent_settled'})+String.fromCharCode(10)); await tick();
-  assert.ok(replies.some(r=>/无法处理|自动拒绝/.test(r.content)), 'undisplayable approval is reported');
+  // Same sentences as the Telegram bridge: the shared file is the one home for them.
+  assert.ok(replies.some(r=>r.content.includes(REPLIES.approval_too_long)),
+    'undisplayable approval is reported: ' + JSON.stringify(replies.filter(r=>r.msg_id==='first')));
+  assert.ok(replies.some(r=>r.content.includes(REPLIES.request_not_shown)),
+    'a request QQ cannot show is reported');
   send('third','third task'); await tick(); assert.match(input,/third task/, 'new task accepted after completion');
   // Let the third task finish; only then is the channel idle. The busy flag clears
   // in a promise callback, so it is waited on rather than assumed after one tick.
@@ -335,13 +345,12 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   assert.strictEqual(busyChild.exitCode, null, 'the working child is not stopped');
   assert.ok(replies.some(r=>r.msg_id==='busyreload' && r.content.includes('上一个任务还没结束')), '/reload reports busy: ' + JSON.stringify(replies.filter(r=>r.msg_id==='busyreload')));
   assert.ok(!replies.some(r=>r.msg_id==='sched' && r.content === UNKNOWN), '/schedule is a known command');
-  assert.ok(!replies.some(r=>r.msg_id==='sched' && r.content === UNKNOWN), '/schedule is a known command');
   send('help','/help'); await tick();
   assert.ok(replies.some(r=>r.msg_id==='help' && r.content.includes('/aimodel')), 'help lists commands');
   // Built-ins must be answered before the unknown-command check, or /help would be
-  // reported as 无此命令 on one platform only.
-  const qqSource = fs.readFileSync(__dirname+'/../bridges/qq.js','utf8');
-  assert.ok(qqSource.indexOf("=== '/help'") < qqSource.indexOf("reply(d,'没有这个命令"), 'built-ins are answered before the unknown-command check');
+  // reported as 无此命令 on one platform only. Ordering is observed through the answer
+  // itself, not through where the checks sit in the source: a source position says
+  // nothing about which branch a message actually lands in.
   assert.ok(!replies.some(r=>r.msg_id==='help' && r.content === UNKNOWN), '/help is never reported as unknown');
   send('pathlike','/var/log 是什么'); await tick();
   assert.ok(!replies.some(r=>r.msg_id==='pathlike' && r.content === UNKNOWN), 'paths are not treated as commands');
