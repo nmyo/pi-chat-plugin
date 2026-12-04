@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -12,14 +13,38 @@ NODE = os.environ.get('NODE') or shutil.which('node') or 'node'
 sys.path.insert(0, str(ROOT))
 
 
-
 class ModelSwitchTests(unittest.TestCase):
+    def setUp(self):
+        # The launcher requires a configured host. A checkout has no
+        # pi-defaults.json (it is per-host and gitignored), so each test writes a
+        # throwaway one instead of reading the developer's own deployment.
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        self.defaults = self.dir / "pi-defaults.json"
+        self.defaults.write_text(json.dumps({
+            "node": NODE, "cli": "/test/cli", "work_dir": str(self.dir),
+            "agent_dir": str(self.dir), "provider": "test-provider",
+            "model": "test-model", "models": {},
+        }), encoding="utf-8")
+        self.env = dict(os.environ,
+                        PI_DEFAULTS_FILE=str(self.defaults),
+                        PI_MODEL_STATE_FILE=str(self.dir / "model-state.json"),
+                        PI_BRIDGE_CONFIG=json.dumps({
+                            "telegram": {"session_dir": str(self.dir / "tg")},
+                            "qq": {"session_dir": str(self.dir / "qq")},
+                        }))
+
+    def describe(self, platform, env=None):
+        merged = dict(self.env, **(env or {}))
+        return json.loads(subprocess.run(
+            [NODE, str(ROOT / "pi-launch.js"), "--describe", platform],
+            env=merged, capture_output=True, text=True, check=True).stdout)
+
     def test_describe_reports_the_shared_model_without_secrets(self):
-        with open(ROOT / "pi-defaults.json", encoding="utf-8") as f:
-            defaults = json.load(f)
+        defaults = json.loads(self.defaults.read_text(encoding="utf-8"))
         for platform in ("telegram", "qq"):
-            out = subprocess.run([NODE, str(ROOT / "pi-launch.js"), "--describe", platform], capture_output=True, text=True, check=True).stdout
-            spec = json.loads(out)
+            spec = self.describe(platform)
             self.assertEqual(spec["model_switch"]["provider"], defaults["provider"])
             self.assertEqual(spec["model_switch"]["model"], defaults["model"])
             self.assertNotIn("apiKey", json.dumps(spec))
@@ -36,9 +61,8 @@ class ModelSwitchTests(unittest.TestCase):
     def test_unreachable_provider_endpoint_blocks_the_switch(self):
         # The bridge reports a configured endpoint; an unreachable host must stop
         # the switch instead of claiming the model is active.
-        env = dict(os.environ, PI_MODEL_ENDPOINTS='{"api":"https://127.0.0.1:1/v1"}')
-        out = subprocess.run([NODE, str(ROOT / "pi-launch.js"), "--describe", "telegram"], env=env, capture_output=True, text=True, check=True).stdout
-        self.assertEqual(json.loads(out)["model_switch"]["endpoints"].get("api"), "https://127.0.0.1:1/v1")
+        spec = self.describe("telegram", {"PI_MODEL_ENDPOINTS": '{"api":"https://127.0.0.1:1/v1"}'})
+        self.assertEqual(spec["model_switch"]["endpoints"].get("api"), "https://127.0.0.1:1/v1")
         source = (ROOT / "extensions" / "session-manager.ts").read_text(encoding="utf-8")
         self.assertIn('(await probeProvider(selected.provider)) === "unreachable"', source)
         self.assertIn("当前不可用：无法连接服务，未切换", source)

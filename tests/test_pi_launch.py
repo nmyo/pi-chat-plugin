@@ -3,6 +3,7 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -12,8 +13,20 @@ NODE = os.environ.get('NODE') or shutil.which('node') or 'node'
 
 class LaunchContractTests(unittest.TestCase):
     def test_launch_uses_common_pi_settings_and_platform_session(self):
+        # A checkout has no pi-defaults.json (per-host, gitignored), so the test
+        # writes a throwaway one instead of depending on the developer's host.
+        with tempfile.TemporaryDirectory() as tmp:
+            defaults = Path(tmp) / 'pi-defaults.json'
+            defaults.write_text(json.dumps({k: v for k, v in {
+                'node': '/test/node', 'cli': '/test/cli', 'work_dir': '/test/work',
+                'agent_dir': '/test/agent', 'provider': 'test-provider',
+                'model': 'test-model', 'models': {}}.items()}), encoding='utf-8')
+            self.run_launch_env = dict(os.environ, PI_DEFAULTS_FILE=str(defaults))
+            self._check_launch()
+
+    def _check_launch(self):
         # A leftover model-state file from a real session must not leak into this test.
-        env = dict(os.environ, PI_MODEL_STATE_FILE='/nonexistent/model-state.json', PI_BRIDGE_CONFIG=json.dumps({'common':{'node':'/test/node','cli':'/test/cli','work_dir':'/test/work','agent_dir':'/test/agent','provider':'test-provider','model':'test-model'},'telegram':{'session_dir':'/test/tg'},'qq':{'session_dir':'/test/qq'}}))
+        env = dict(self.run_launch_env, PI_MODEL_STATE_FILE='/nonexistent/model-state.json', PI_BRIDGE_CONFIG=json.dumps({'common':{'node':'/test/node','cli':'/test/cli','work_dir':'/test/work','agent_dir':'/test/agent','provider':'test-provider','model':'test-model'},'telegram':{'session_dir':'/test/tg'},'qq':{'session_dir':'/test/qq'}}))
         for platform, session in [('telegram','/test/tg'),('qq','/test/qq')]:
             result = subprocess.run([NODE, str(ROOT / 'pi-launch.js'), '--describe', platform], env=env, capture_output=True, text=True, check=True)
             spec = json.loads(result.stdout)

@@ -169,6 +169,8 @@ python3 -m unittest tests.test_rpc_gate      # 真实 RPC 审批冒烟测试，�
 
 测试在 `https` 模块边界打桩，不发起真实网络请求，也不读取主机凭据。
 
+`./check.sh` 不需要 `pi-defaults.json` 和 `platforms.json`：需要这两份配置的用例自己写临时文件，所以一个刚克隆的目录就能跑。
+
 目录约定：
 
 ```
