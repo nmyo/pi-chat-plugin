@@ -458,5 +458,23 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   assert.ok(errorLogs.length>0, 'failure is reported');
   assert.ok(errorLogs.every(line=>!line.includes('SECRET_MARKER') && !line.includes('SECRET_STACK')), 'error text is not logged');
   console.log('QQ log redaction regression passed');
+
+  // A bare "Gateway closed" left an operator with no way to tell a server-side
+  // rotation (1000/1012) from a dropped network (1006). The judgement lives in the
+  // WebSocket close frame, so the log has to carry it.
+  const closeLogs=[];
+  const originalCloseError=console.error;
+  console.error=(...args)=>closeLogs.push(args.map(String).join(' '));
+  context.fetch=async()=>{ throw new Error('offline'); };
+  socket.handlers.close({code:1006, reason:'', wasClean:false});
+  socket.handlers.close({code:1012, reason:'service restart', wasClean:true});
+  await new Promise(r=>setTimeout(r,20));
+  console.error=originalCloseError;
+  const closed=closeLogs.filter(l=>l.includes('Gateway closed'));
+  assert.equal(closed.length, 2, 'each close is logged once');
+  assert.ok(closed[0].includes('code=1006'), 'the abnormal close code is logged: ' + closed[0]);
+  assert.ok(closed[1].includes('code=1012') && closed[1].includes('service restart'),
+    'the reason the server gave is logged: ' + closed[1]);
+  console.log('QQ gateway close diagnostics passed');
   process.exit(0);
 })().catch(e=>{console.error(e); process.exitCode=1; if(child)child.kill();});

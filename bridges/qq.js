@@ -692,7 +692,14 @@ async function connect() {
     }
   });
   ws.addEventListener('error',()=>console.error('Gateway connection error'));
-  ws.addEventListener('close',e=>{clearInterval(heartbeat);ack=true;console.error('Gateway closed');scheduleConnect(0);});
+  // The close frame is the only place that says why the socket ended: 1000/1012 is
+  // the server rotating the connection, 1006 is a drop with no frame at all. A bare
+  // "Gateway closed" left an operator unable to tell the two apart.
+  ws.addEventListener('close',e=>{
+    clearInterval(heartbeat); ack=true;
+    console.error(`Gateway closed: code=${e.code} wasClean=${e.wasClean} reason=${String(e.reason||'').slice(0,80)}`);
+    scheduleConnect(0);
+  });
 }
 // Startup and reconnect failures are retried with bounded backoff: a transient
 // network error must not leave the bot offline until systemd notices.
