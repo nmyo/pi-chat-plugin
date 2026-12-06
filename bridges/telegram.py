@@ -66,6 +66,11 @@ APPROVAL_TITLE = APPROVAL['title']
 APPROVAL_LABEL = APPROVAL['label']
 APPROVAL_TTL = APPROVAL['ttl_seconds']
 MAX_APPROVAL_CHARS = APPROVAL['max_details']['telegram']
+# The only requests that wait for a human. Pi sends setWidget, setStatus, setTitle
+# and set_editor_text too, but those are fire-and-forget decorations for a TUI this
+# channel does not have; cancelling them produced a "a request was skipped" message
+# on every web-search status update.
+INTERACTIVE_METHODS = set(APPROVAL['interactive_methods'])
 approvals = Approvals(ttl=APPROVAL_TTL)
 pending_ui = {}
 pending_lock = threading.Lock()
@@ -231,10 +236,15 @@ class Pi:
                         approvals.decide('telegram', str(USER_ID), req.code, False)
                     self.process.stdin.write(json.dumps({'type': 'extension_ui_response', 'id': event['id'], 'confirmed': result['approved']}) + '\n')
                     self.process.stdin.flush()
-                elif event.get('method') in ('confirm', 'select', 'input', 'editor'):
+                elif event.get('method') in INTERACTIVE_METHODS:
                     # A prompt this channel cannot show (no buttons, no free-text box)
                     # is cancelled so the turn does not wait forever, and saying so is
-                    # what keeps the silence from reading as a crash.
+                    # what keeps the silence from reading as a crash. The method and
+                    # title are logged so an operator can find which extension asked;
+                    # the body is not, because it can carry paths and command lines.
+                    logging.warning('UI request not shown: method=%s title=%s',
+                                    event.get('method'),
+                                    str(event.get('title') or '')[:120])
                     self.process.stdin.write(json.dumps({'type': 'extension_ui_response', 'id': event['id'], 'cancelled': True}) + '\n')
                     self.process.stdin.flush()
                     texts.append(reply('request_not_shown'))

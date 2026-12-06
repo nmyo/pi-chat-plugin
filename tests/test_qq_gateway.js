@@ -81,7 +81,12 @@ function execFile(file, args, options, callback) {
   if (String(args[0] || '').endsWith('update.py')) stdout = JSON.stringify(updateVerdict) + '\n';
   callback(null, {stdout, stderr: ''});
 }
-const context = {__dirname: require('node:path').join(__dirname, '..', 'bridges'), require(name) { if(name==='fs') return fakeFs; if(name==='child_process') return {spawn,execFile}; if(name==='https') return https; if(name.startsWith('.')) return realRequire(require('node:path').resolve(context.__dirname, name)); return realRequire(name); }, console, WebSocket:FakeWebSocket, AbortSignal, URL, Buffer, setTimeout, clearTimeout, setInterval, clearInterval, process};
+// The bridge logs a refused UI request to stderr; capture it so a test can assert
+// what an operator would actually see in the journal. It forwards to the real
+// console.error, because a later block swaps that out to check log redaction.
+const rejectedLogs = [];
+const capturingConsole = {...console, error: (...args) => { rejectedLogs.push(args.map(String).join(' ')); console.error(...args); }};
+const context = {__dirname: require('node:path').join(__dirname, '..', 'bridges'), require(name) { if(name==='fs') return fakeFs; if(name==='child_process') return {spawn,execFile}; if(name==='https') return https; if(name.startsWith('.')) return realRequire(require('node:path').resolve(context.__dirname, name)); return realRequire(name); }, console:capturingConsole, WebSocket:FakeWebSocket, AbortSignal, URL, Buffer, setTimeout, clearTimeout, setInterval, clearInterval, process};
 // The bridge resolves its config through lib/config.js, which reads the real
 // environment. Point it at the fake platform record so the test never touches
 // the host's credentials.
@@ -167,6 +172,23 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   // a request that arrives after the turn settled belongs to no one.
   child.stdout.write(JSON.stringify({type:'extension_ui_request',method:'input',id:'ui-input',title:'type something'})+String.fromCharCode(10));
   await tick();
+  // Refusing a request silently leaves an operator with "a request was skipped"
+  // and no way to find which extension asked. The method and title go to stderr;
+  // no input payload, because a prompt can carry file paths and command lines.
+  assert.ok(rejectedLogs.some(line=>line.includes('input') && line.includes('type something')),
+    'a refused request names its method and title: ' + JSON.stringify(rejectedLogs));
+  assert.ok(!rejectedLogs.some(line=>line.includes('SECRET')), 'a refused request does not log its body');
+  // A one-way notification asks no question, so refusing it and telling the user
+  // "a request was skipped" is noise about something that never happened. These
+  // four are fire-and-forget in Pi's RPC mode: no response is expected.
+  const shownBefore = replies.filter(r=>r.content.includes(REPLIES.request_not_shown)).length;
+  for (const method of ['setWidget','setStatus','setTitle','set_editor_text']) {
+    child.stdout.write(JSON.stringify({type:'extension_ui_request',method,id:'ui-'+method,widgetKey:'web-activity',widgetLines:['searching']})+String.fromCharCode(10));
+  }
+  await tick();
+  assert.equal(replies.filter(r=>r.content.includes(REPLIES.request_not_shown)).length, shownBefore,
+    'a one-way notification is not reported to the user: ' + JSON.stringify(replies.filter(r=>r.content.includes(REPLIES.request_not_shown))));
+  assert.ok(!child.written.includes('ui-setWidget'), 'a one-way notification gets no reply');
   child.stdout.write(JSON.stringify({type:'agent_settled'})+String.fromCharCode(10)); await tick();
   // Same sentences as the Telegram bridge: the shared file is the one home for them.
   assert.ok(replies.some(r=>r.content.includes(REPLIES.approval_too_long)),

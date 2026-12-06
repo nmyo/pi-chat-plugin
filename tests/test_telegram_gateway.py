@@ -580,6 +580,46 @@ class TelegramGatewayTests(unittest.TestCase):
         self.assertTrue(process.responses, 'the cancelled request never reached Pi')
         self.assertTrue(process.responses[0].get('cancelled'),
                         'a prompt this channel cannot show must be cancelled, not left waiting')
+        # "A request was skipped" without naming it leaves an operator guessing
+        # which extension asked. The method and title reach the log; the prompt body
+        # does not, because it can carry file paths and command lines.
+        # The cancelled response is the sync point: the log is written before it, so
+        # waiting for a second response means the log for this request has landed.
+        # (wait_text cannot be used: the first request already produced that sentence.)
+        with self.assertLogs(level='WARNING') as logs:
+            gateway.emit_next({'type': 'extension_ui_request', 'method': 'select',
+                               'id': 'ui-select', 'title': 'Stored Search Results',
+                               'options': ['SECRET_OPTION']})
+            gateway.message(2, 'again')
+            deadline = time.time() + 5
+            while time.time() < deadline and len(process.responses) < 2:
+                time.sleep(0.02)
+            self.assertEqual(len(process.responses), 2, 'the second prompt was never cancelled')
+        joined = '\n'.join(logs.output)
+        self.assertIn('select', joined, 'a refused request names its method')
+        self.assertIn('Stored Search Results', joined, 'a refused request names its title')
+        self.assertNotIn('SECRET_OPTION', joined, 'a refused request does not log its body')
+
+    def test_a_one_way_notification_is_not_reported_as_skipped(self):
+        gateway = self.gateway()
+        # setWidget/setStatus/setTitle/set_editor_text are fire-and-forget in Pi's
+        # RPC mode: they ask no question. Treating them as undisplayable prompts told
+        # the user "a request was skipped" on every web-search status update, about a
+        # request that never needed an answer.
+        for method in ('setWidget', 'setStatus', 'setTitle', 'set_editor_text'):
+            gateway.emit_next({'type': 'extension_ui_request', 'method': method,
+                               'id': 'ui-' + method, 'widgetKey': 'web-activity',
+                               'widgetLines': ['searching'], 'title': 'x', 'text': 'y'})
+        gateway.message(1, 'do it')
+        deadline = time.time() + 3
+        while time.time() < deadline and not gateway.sent:
+            time.sleep(0.02)
+        time.sleep(0.3)
+        self.assertNotIn(REPLIES['request_not_shown'], '\n'.join(gateway.sent),
+                         'a one-way notification must not be reported as skipped')
+        process = gateway.process()
+        self.assertFalse([r for r in process.responses if str(r.get('id', '')).startswith('ui-set')],
+                         'a one-way notification gets no reply')
 
     def test_an_approval_too_large_to_show_is_refused_with_the_reason(self):
         gateway = self.gateway()

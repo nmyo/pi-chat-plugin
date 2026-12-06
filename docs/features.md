@@ -110,10 +110,11 @@
 - **一次审批只生效一次**：连点两次按钮，第二次得到「已经处理过」而不是把同一次决定送两遍。
 - 超长操作内容**自动拒绝**而不是截断显示——不能让用户批准看不全的东西。两端都会说明「没法完整显示，已自动拒绝，请拆成几步再来一次」；只拒绝不说话，用户看到的是一个凭空消失的任务。
 - 桥接显示不了的交互请求（自由输入框、选择框）**自动跳过并说明**，不让那一轮无限等下去。
+- 但**只有真的要人回答的四种请求**（`confirm`、`select`、`input`、`editor`）才算这一类。Pi 还会发 `setWidget`、`setStatus`、`setTitle`、`set_editor_text`，那是不需要回答的双向装饰——按「跳过」处理会在每次网页搜索更新状态栏时提醒用户「有个请求没法显示」，而事实上什么都没被跳过。这份清单在 `shared/approval-protocol.json` 的 `interactive_methods`，两个桥接都读它。
 - 5 分钟有效。
 - 这是应用层控制，**不是系统级隔离**。
 
-**数据源**：`shared/approval-protocol.json`（标题、有效期、同意/拒绝词、各平台字数上限）。兜底文案在 `extensions/approval-gate.ts`，必须与文件一致。
+**数据源**：`shared/approval-protocol.json`（标题、有效期、同意/拒绝词、各平台字数上限、`interactive_methods`：需要人回答的请求方法）。兜底文案在 `extensions/approval-gate.ts`，必须与文件一致。
 
 **测试**：`tests/test_approval_gate.mjs`（调函数，不匹配源码）、`tests/test_approval_protocol.py`（三方读同一文件）、`tests/test_approval.py`；桥接侧的行为在 `tests/test_telegram_gateway.py`（连点两次只批准一次、超长自动拒绝并说明、失效按钮有回应）与 `tests/test_qq_gateway.js`（同样三条）。
 
@@ -272,7 +273,7 @@
 
 ## 测试能覆盖到哪，覆盖不到哪
 
-不要看到「281 项通过」就以为线上路径被验过。真实的边界是：
+不要看到「283 项通过」就以为线上路径被验过。真实的边界是：
 
 | 层次 | 怎么验 | 在 `check.sh` 里吗 |
 | --- | --- | --- |

@@ -70,6 +70,26 @@ class ApprovalProtocolTests(unittest.TestCase):
         self.assertIn('APPROVAL.ttl_seconds * 1000', qq)
         self.assertIn('Approvals(ttl=APPROVAL_TTL)', telegram)
 
+    def test_both_bridges_agree_on_which_requests_wait_for_a_human(self):
+        """One list, two readers.
+
+        Pi sends notify and four fire-and-forget decorations besides the prompts
+        that ask a question. Treating a decoration as an undisplayable prompt told
+        the user "a request was skipped" on every web-search status update. The
+        list of prompts lives in the protocol file so a new RPC method cannot be
+        handled by only one bridge.
+        """
+        methods = self.data['interactive_methods']
+        self.assertEqual(set(methods), {'confirm', 'select', 'input', 'editor'})
+        qq = QQ.read_text(encoding='utf-8')
+        telegram = TELEGRAM.read_text(encoding='utf-8')
+        self.assertIn('new Set(APPROVAL.interactive_methods)', qq)
+        self.assertIn("set(APPROVAL['interactive_methods'])", telegram)
+        # Neither bridge may repeat today's list as a literal.
+        for source, name in ((qq, 'qq.js'), (telegram, 'telegram.py')):
+            for method in methods:
+                self.assertNotIn(f"('{method}'", source, f'{name} repeats the method list')
+
     def test_qq_checks_the_size_before_sending(self):
         """The old 1400 check sat behind a 2500 check and could never run."""
         qq = QQ.read_text(encoding='utf-8')

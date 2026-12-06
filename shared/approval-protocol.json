@@ -18,5 +18,11 @@
   "max_details": {
     "qq": 1400,
     "telegram": 2500
-  }
+  },
+  "interactive_methods": [
+    "confirm",
+    "select",
+    "input",
+    "editor"
+  ]
 }

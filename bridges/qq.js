@@ -168,6 +168,11 @@ const BUSY_TEXT = REPLIES.busy;
 // Environment overrides the launcher understands; anything else is not forwarded.
 const BRIDGE_ENV = ['PI_MODEL_ENDPOINTS', 'PI_DEFAULT_PROVIDER', 'PI_DEFAULT_MODEL', 'PI_MODEL_STATE_FILE', 'PI_MEMORY_FILE', 'PI_BRIDGE_CONFIG'];
 const APPROVAL_HINT = APPROVAL.label + '\n';
+// The only requests that wait for a human. Everything else Pi sends is either a
+// notify (shown as text) or a one-way decoration for a TUI this channel does not
+// have. Listing them means a new RPC method falls through to the visible refusal
+// instead of being silently answered with a fabricated response.
+const INTERACTIVE_METHODS = new Set(APPROVAL.interactive_methods);
 let activeMessage = null;
 // Replies are sent after the model finishes, which routinely takes longer than the
 // global fetch pool keeps an idle connection (measured: reuse stops at ~4s, and a
@@ -272,6 +277,13 @@ class Pi {
       const p=this.pending; if (!p) return;
       if(e.type==='extension_ui_request') {
         if(e.method==='notify') p.text.push(e.message || '');
+        // Fire-and-forget requests (setWidget, setStatus, setTitle, set_editor_text)
+        // ask no question: Pi sends them to decorate a TUI this channel does not
+        // have. Answering them told the user "a request was skipped" on every
+        // web-search status update, about a prompt that never needed an answer.
+        // Anything that is neither a notify nor waiting for a human is ignored the
+        // same way.
+        else if(!INTERACTIVE_METHODS.has(e.method)) {}
         // The title may carry a reason line; match the prefix, never the whole string.
         else if(e.method==='confirm' && typeof e.title==='string' && e.title.startsWith(APPROVAL_TITLE) && activeMessage && typeof e.message==='string') {
           // One QQ message, so the whole operation is visible before any decision.
@@ -296,6 +308,10 @@ class Pi {
         } else {
           // A request that cannot be presented is refused explicitly so the task
           // does not wait forever; the reason is surfaced in the task result.
+          // The method and title go to stderr so an operator can find which
+          // extension asked. The body is left out deliberately: a prompt can carry
+          // file paths or a command line, and this log lands in the journal.
+          console.error(`[qq] UI request not shown: method=${e.method} title=${String(e.title||'').slice(0,120)}`);
           proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:e.id,confirmed:false,cancelled:true})+'\n');
           p.text.push(REPLIES.request_not_shown);
         }
