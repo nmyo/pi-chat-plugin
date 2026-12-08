@@ -711,6 +711,12 @@ async function connect() {
   ws.addEventListener('close',e=>{
     clearInterval(heartbeat); ack=true;
     console.error(`Gateway closed: code=${e.code} wasClean=${e.wasClean} reason=${String(e.reason||'').slice(0,80)}`);
+    // QQ documents these codes as invalidating resume; the next Hello must identify.
+    if (e.code === 4006 || e.code === 4007 || (e.code >= 4900 && e.code <= 4913)) { session=null; seq=null; }
+    if ([4001, 4002, 4010, 4011, 4012, 4013, 4014, 4914, 4915].includes(e.code)) {
+      console.error('QQ 网关拒绝连接，请检查机器人配置和平台状态后重启服务。');
+      return;
+    }
     scheduleConnect(0);
   });
 }

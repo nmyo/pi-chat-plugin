@@ -10,6 +10,8 @@ session directory and the memory file all live in a temporary directory, and bot
 `urllib.request.urlopen` and `subprocess` are replaced.
 """
 import contextlib
+import io
+import urllib.error
 import json
 import os
 import queue
@@ -373,6 +375,33 @@ class UpdatePatch:
 
 
 class TelegramGatewayTests(unittest.TestCase):
+    def test_poll_rate_limit_waits_for_server_retry_after(self):
+        gateway = Gateway(self)
+        original = gateway.urlopen
+        waits = []
+        failed = threading.Event()
+
+        def urlopen(request, timeout=None):
+            if request.full_url.endswith('/getUpdates') and not failed.is_set():
+                failed.set()
+                body = io.BytesIO(json.dumps({'parameters': {'retry_after': 17}}).encode())
+                raise urllib.error.HTTPError(request.full_url, 429, 'limited', {}, body)
+            return original(request, timeout=timeout)
+
+        gateway.urlopen = urlopen
+        real_sleep = time.sleep
+        def sleep(seconds):
+            if threading.current_thread() is gateway._thread and seconds == 17:
+                waits.append(seconds)
+                return
+            real_sleep(seconds)
+        with patch('time.sleep', side_effect=sleep):
+            with gateway:
+                deadline = time.monotonic() + 5
+                while not waits and time.monotonic() < deadline:
+                    real_sleep(0.01)
+                self.assertEqual(waits, [17])
+
     def gateway(self):
         harness = Gateway(self)
         self.addCleanup(harness.stop)

@@ -9,6 +9,7 @@ import io
 import json
 import sys
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
@@ -69,6 +70,16 @@ class ApiTests(unittest.TestCase):
             with self.assertRaises(RuntimeError) as caught:
                 telegram_api.api('sendMessage', {})
         self.assertIn('chat not found', str(caught.exception))
+
+    def test_rate_limit_exposes_server_wait_without_token(self):
+        body = io.BytesIO(json.dumps({'ok': False, 'error_code': 429,
+                                      'parameters': {'retry_after': 17}}).encode())
+        error = urllib.error.HTTPError('https://example.invalid/botTESTTOKEN', 429, 'limited', {}, body)
+        with patch('urllib.request.urlopen', side_effect=error):
+            with self.assertRaises(telegram_api.RateLimited) as caught:
+                telegram_api.api('getUpdates', {})
+        self.assertEqual(caught.exception.retry_after, 17)
+        self.assertNotIn('TESTTOKEN', str(caught.exception))
 
     def test_the_bridge_does_not_carry_a_second_copy(self):
         # The point of the shared module is that the bridge and the scheduled

@@ -8,6 +8,7 @@ message cannot drift from an interactive reply.
 import json
 import sys
 import urllib.request
+import urllib.error
 from pathlib import Path
 
 # Resolve the shared config module from the package root, whichever directory this
@@ -40,14 +41,30 @@ def token():
     return _token
 
 
+class RateLimited(RuntimeError):
+    def __init__(self, seconds):
+        super().__init__('Telegram 请求过于频繁，请稍后重试。')
+        self.retry_after = seconds
+
+
 def api(method, data):
     request = urllib.request.Request(
         'https://api.telegram.org/bot' + token() + '/' + method,
         data=json.dumps(data).encode(),
         headers={'Content-Type': 'application/json'},
     )
-    with urllib.request.urlopen(request, timeout=45) as response:
-        result = json.load(response)
+    try:
+        with urllib.request.urlopen(request, timeout=45) as response:
+            result = json.load(response)
+    except urllib.error.HTTPError as error:
+        if error.code == 429:
+            try:
+                retry_after = json.load(error).get('parameters', {}).get('retry_after')
+            except (ValueError, OSError, AttributeError):
+                retry_after = None
+            if isinstance(retry_after, int) and not isinstance(retry_after, bool) and retry_after > 0:
+                raise RateLimited(retry_after) from None
+        raise
     if not result.get('ok'):
         raise RuntimeError('Telegram request failed: ' + str(result.get('description', 'unknown')))
     return result.get('result')

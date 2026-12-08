@@ -745,6 +745,9 @@ while True:
                         busy_notice = True
                 if busy_notice:
                     send(BUSY_TEXT)
+    except telegram_api.RateLimited as exc:
+        logging.warning('Telegram 限流，%s 秒后重试。', exc.retry_after)
+        time.sleep(exc.retry_after)
     except Exception as exc:
         # Never log URLs or exception text: HTTP errors may contain the bot token.
         logging.error('Request or Pi processing failed (%s); retrying', type(exc).__name__)
