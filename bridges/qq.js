@@ -87,8 +87,8 @@ const mediaKindOf = kind => {
 const mediaLabel = kind => MEDIA_PROMPTS.kinds[mediaKindOf(kind)].label;
 // One line naming a limit the user can act on, phrased identically to the Python
 // bridge so a photo refused on one platform is refused in the same words on the other.
-const mediaTooLargeReason = () => '这个文件超过了 ' + (MEDIA_PROMPTS.solver_image_mb || 20)
-  + 'MB，超过部分模型无法接收图片。请压缩后重发，或者直接发文字说明。';
+const mediaTooLargeReason = () => MEDIA_PROMPTS.solver_too_large
+  .replace('{mb}', String(MEDIA_PROMPTS.solver_image_mb || 20));
 function mediaPrompt(kind, filePath, caption, handling) {
   const k = mediaKindOf(kind);
   let text = MEDIA_PROMPTS.kinds[k].body.split('{path}').join(filePath);

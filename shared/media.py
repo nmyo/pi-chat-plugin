@@ -158,8 +158,7 @@ def image_mime(raw):
 
 def too_large_reason():
     """The refusal, in one line, naming a limit the user can act on."""
-    return ('这个文件超过了 %dMB，超过部分模型无法接收图片。请压缩后重发，或者直接发文字说明。'
-            % SOLVER_IMAGE_MB)
+    return PROMPTS['solver_too_large'].replace('{mb}', str(SOLVER_IMAGE_MB))
 
 
 AMBIGUOUS = 'ambiguous'

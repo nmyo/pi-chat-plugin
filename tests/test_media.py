@@ -97,6 +97,10 @@ class PromptWording(unittest.TestCase):
 
 
 class SolverLimit(unittest.TestCase):
+    def test_refusal_uses_shared_wording_and_actual_limit(self):
+        expected = PROMPTS['solver_too_large'].replace('{mb}', str(PROMPTS['solver_image_mb']))
+        self.assertEqual(media.too_large_reason(), expected)
+
     """The cap for an image handed to the model, not for an attachment on disk.
 
     QQ accepted attachments up to 5GB, which is the platform's own limit and fine

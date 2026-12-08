@@ -35,6 +35,11 @@ for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { cleanupUp
 // filesystem instead of the config stubs below.
 const fakeFs = {...fs, readFileSync(path, ...args) {
   if (path === '/etc/pi-telegram/platforms.json') return JSON.stringify({qq:{appid_file:'/fake/id',secret_file:'/fake/secret',user_openid_file:'/fake/owner',session_dir:'/tmp'}});
+  if (String(path).endsWith('/shared/media-prompts.json')) {
+    const prompts = JSON.parse(fs.readFileSync(path, 'utf8'));
+    prompts.solver_too_large = '图片超过 {mb}MB，请压缩后重发。';
+    return JSON.stringify(prompts);
+  }
   if (String(path).endsWith('/commands.json')) {
     const catalog = JSON.parse(fs.readFileSync(path, 'utf8'));
     catalog.schedule_pattern = catalog.schedule_pattern.replace('提醒我|', '叫我|提醒我|');
@@ -442,7 +447,7 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   while (Date.now() < refusedBy && !replies.some(r=>r.msg_id==='img-huge-go')) await new Promise(r=>setTimeout(r,20));
   const hugeInput = newInputFor(child).slice(beforeHuge);
   assert.ok(!/"images"/.test(hugeInput), 'an oversized image is never base64-encoded into the request');
-  assert.ok(replies.some(r=>r.msg_id==='img-huge-go' && /超过了 20MB/.test(r.content)),
+  assert.ok(replies.some(r=>r.msg_id==='img-huge-go' && r.content === '图片超过 20MB，请压缩后重发。'),
     'the refusal names the limit: ' + JSON.stringify(replies.filter(r=>r.msg_id==='img-huge-go')));
   oversizedImage = false;
 

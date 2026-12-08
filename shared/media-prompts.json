@@ -1,6 +1,7 @@
 {
   "_comment": "Wording for a received attachment, shared by both bridges. Two languages render this file; a copy in either bridge would drift, and the drift is silent (the model answers by guessing). {path} and {caption} are substituted; the caption block is appended whenever the user sent text with the media. {context} is what the user also sees in the confirmation: their own words and, when they replied to an earlier message, the quoted one.",
   "solver_image_mb": 20,
+  "solver_too_large": "这个文件超过了 {mb}MB，超过部分模型无法接收图片。请压缩后重发，或者直接发文字说明。",
   "caption_label": "你的附言：",
   "kinds": {
     "image": {
