@@ -15,7 +15,6 @@ const ROOT = new URL('..', import.meta.url).pathname;
 const dir = await mkdtemp(join(tmpdir(), 'identity-'));
 const modulePath = join(dir, 'session-manager.mts');
 await copyFile(join(ROOT, 'extensions/session-manager.ts'), modulePath);
-await copyFile(join(ROOT, 'extensions/memory.ts'), join(dir, 'memory.ts'));
 
 const {default: install} = await import(modulePath);
 

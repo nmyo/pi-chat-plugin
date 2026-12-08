@@ -17,7 +17,7 @@ class LaunchContractTests(unittest.TestCase):
         self.assertEqual(package['peerDependencies']['@earendil-works/pi-coding-agent'], '*')
         entries = package['pi']['extensions']
         self.assertEqual(set(entries), {'./extensions/session-manager.ts', './extensions/approval-gate.ts'})
-        for entry in entries + ['./extensions/memory.ts']:
+        for entry in entries:
             self.assertTrue((ROOT / entry).is_file(), entry)
 
     def test_launch_uses_common_pi_settings_and_platform_session(self):

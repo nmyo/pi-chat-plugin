@@ -163,6 +163,13 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   await tick(); assert.ok(replies.some(r=>r.msg_id==='first' && r.content.includes('回复“同意/是/y”')), 'approval displayed');
   send('second','second task'); await tick();
   assert.ok(replies.some(r=>r.msg_id==='second' && r.content.includes('上一个任务还没结束')), 'second task gets busy response');
+  const beforeSchedule = newInputFor(child);
+  send('busy-natural-schedule', '2分钟后提醒我喝水'); await tick();
+  assert.ok(replies.some(r=>r.msg_id==='busy-natural-schedule' && r.content === REPLIES.busy), 'a reminder during a task is refused as busy');
+  assert.equal(newInputFor(child), beforeSchedule, 'busy reminder does not interrupt the active task');
+  send('busy-command-schedule', '/schedule once 2m 测试'); await tick();
+  assert.ok(replies.some(r=>r.msg_id==='busy-command-schedule' && r.content === REPLIES.busy), 'a schedule command during a task is refused as busy');
+  assert.equal(newInputFor(child), beforeSchedule, 'busy command does not interrupt the active task');
   let input=''; child.stdin.on('data', b=>{ input += b; });
   // A word decision consumes the single pending approval, so each word needs its own request.
   for (const [id, word] of [['deny','n'], ['deny2','否']]) {
@@ -211,6 +218,17 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   // in a promise callback, so it is waited on rather than assumed after one tick.
   child.stdout.write(JSON.stringify({type:'agent_settled'})+String.fromCharCode(10));
   for (let i=0; i<40; i++) await tick();
+  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'busy-attachment',content:'',attachments:[{url:'https://example.invalid/download/a.png',size:PNG.length,content_type:'image'}],author:{user_openid:'owner'}}});
+  await tick();
+  assert.ok(replies.some(r=>r.msg_id==='busy-attachment'), 'attachment offer recorded');
+  send('busy-attachment-task', '另一个任务'); await tick();
+  send('busy-attachment-confirm', '处理'); await tick();
+  assert.ok(replies.some(r=>r.msg_id==='busy-attachment-confirm' && r.content === REPLIES.busy), 'busy attachment confirmation is refused');
+  child.stdout.write(JSON.stringify({type:'agent_settled'})+'\n'); await new Promise(r=>setTimeout(r,80));
+  const beforeRetry = newInputFor(child).length;
+  send('busy-attachment-retry', '处理'); await new Promise(r=>setTimeout(r,250));
+  assert.ok(newInputFor(child).slice(beforeRetry).includes('images'), 'the attachment is still available after a busy refusal');
+  child.stdout.write(JSON.stringify({type:'agent_settled'})+'\n'); await new Promise(r=>setTimeout(r,80));
   // The channel is idle now: /reload replaces the child, the service keeps running.
   const beforeReload = child;
   send('reload','/reload'); await tick(); await new Promise(r=>setTimeout(r,100));
@@ -423,12 +441,16 @@ const tick = () => new Promise(r=>setTimeout(r,20));
     'the refusal names the limit: ' + JSON.stringify(replies.filter(r=>r.msg_id==='img-huge-go')));
   oversizedImage = false;
 
-  send('remind','1分钟后提醒我喝水'); await tick();
-  assert.ok(!replies.some(r=>r.msg_id==='remind' && r.content === UNKNOWN), 'reminder is routed by the bridge');
+  // The refusal is sent before the media handler's finally clears busy. Wait for
+  // that handler to finish, then prove the reminder actually reaches Pi.
+  await new Promise(r=>setTimeout(r,100));
+  const beforeReminder = newInputFor(child).length;
+  send('remind','1分钟后提醒我喝水');
+  const reminderDeadline = Date.now() + 3000;
+  while (Date.now() < reminderDeadline && !newInputFor(child).slice(beforeReminder).includes('/schedule')) await new Promise(r=>setTimeout(r,20));
+  assert.ok(newInputFor(child).slice(beforeReminder).includes('/schedule'), 'reminder reaches Pi');
   send('sched','/schedule once 2m 测试'); await tick();
-  // A task is still running from the /schedule above and nothing has settled it,
-  // so the channel is busy. /reload must refuse: replacing the child would discard
-  // the running turn.
+  // The reminder is still running; /reload must not discard its turn.
   const busyChild = child;
   send('busyreload','/reload'); await tick();
   assert.strictEqual(child, busyChild, '/reload must not replace a busy child');

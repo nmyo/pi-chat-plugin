@@ -20,7 +20,6 @@ fi
 "$NODE" --check lib/config.js
 "$NODE" tests/test_qq_gateway.js
 "$NODE" tests/test_qq_startup.js
-"$NODE" tests/test_memory_commands.mjs
 "$NODE" tests/test_probe_endpoint.mjs
 "$NODE" tests/test_approval_gate.mjs
 "$NODE" tests/test_purge_projection.mjs

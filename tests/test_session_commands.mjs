@@ -22,7 +22,6 @@ process.env.PI_MODEL_STATE_FILE = join(dir, "model-state.json");
 process.env.PI_SCHEDULE_DIR = join(dir, "schedule");
 process.env.PI_BRIDGE_ROOT = join(dir, "root");
 process.env.PI_PLATFORM = "telegram";
-process.env.PI_MEMORY_FILE = join(dir, "memory.json");
 await mkdir(join(dir, "root", "bridges"), {recursive: true});
 await writeFile(join(dir, "root", "bridges", "notify.py"), "# stub\n");
 
@@ -36,7 +35,6 @@ const pi = {
 // A .mts copy loads as ESM even though the package itself has no "type": "module".
 const modulePath = join(dir, "session-manager.mts");
 await copyFile(join(ROOT, "extensions/session-manager.ts"), modulePath);
-await copyFile(join(ROOT, "extensions/memory.ts"), join(dir, "memory.ts"));
 const extension = await import(modulePath);
 extension.default(pi);
 
@@ -145,7 +143,7 @@ assert.match(await run("schedule", "once 5m"), /定时内容不能为空/, "an e
   const out = await run("new", "", ctx);
   assert.equal(received !== null, true, "a replacement session was requested");
   assert.match(nextUi.join("\n"), /已开始新会话/, "the confirmation comes from the new context");
-  assert.match(nextUi.join("\n"), /记忆不受影响/, "it says what survives, so /remember is findable");
+  assert.match(nextUi.join("\n"), /已开始新会话/, "the new session is acknowledged");
   assert.equal(out.includes("已开始新会话"), false, "the stale context is not used for the confirmation");
 }
 // A stray argument is refused with the usage line rather than starting a session
@@ -228,7 +226,6 @@ assert.match(await run("schedule", "once 5m"), /定时内容不能为空/, "an e
 
   const schedModule = join(sched, "session-manager.mts");
   await writeFile(schedModule, source);
-  await writeFile(join(sched, "memory.ts"), await readFile(join(ROOT, "extensions/memory.ts"), "utf-8"));
   const schedCommands = new Map();
   (await import(schedModule)).default({
     on() {}, registerCommand(name, def) { schedCommands.set(name, def); }, async setModel() { return true; },

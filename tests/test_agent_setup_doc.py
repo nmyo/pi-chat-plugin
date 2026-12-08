@@ -140,11 +140,8 @@ class PackageManifest(unittest.TestCase):
     def test_every_declared_extension_exports_a_factory(self):
         """A declared extension must be loadable on its own.
 
-        Pi loads each entry in `pi.extensions` as a factory. `memory.ts` is a
-        module that `session-manager.ts` imports and registers, so declaring it
-        made Pi fail with "does not export a valid factory function" and take the
-        whole extension set down. The rule is therefore about what is declared,
-        not about every .ts file in the directory.
+        Pi loads each entry in `pi.extensions` as a factory; internal modules
+        must not be declared as standalone extensions.
         """
         for entry in self.package['pi']['extensions']:
             with self.subTest(extension=entry):

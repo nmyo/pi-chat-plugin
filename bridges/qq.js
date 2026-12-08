@@ -166,7 +166,7 @@ const HELP_TEXT = COMMANDS.filter(c => c.help).map(c => `${c.name} ${c.help}`).j
 const REPLIES = JSON.parse(fs.readFileSync(path.join(ROOT, 'shared', 'replies.json'), 'utf8'));
 const BUSY_TEXT = REPLIES.busy;
 // Environment overrides the launcher understands; anything else is not forwarded.
-const BRIDGE_ENV = ['PI_MODEL_ENDPOINTS', 'PI_DEFAULT_PROVIDER', 'PI_DEFAULT_MODEL', 'PI_MODEL_STATE_FILE', 'PI_MEMORY_FILE', 'PI_BRIDGE_CONFIG'];
+const BRIDGE_ENV = ['PI_MODEL_ENDPOINTS', 'PI_DEFAULT_PROVIDER', 'PI_DEFAULT_MODEL', 'PI_MODEL_STATE_FILE', 'PI_BRIDGE_CONFIG'];
 const APPROVAL_HINT = APPROVAL.label + '\n';
 // The only requests that wait for a human. Everything else Pi sends is either a
 // notify (shown as text) or a one-way decoration for a TUI this channel does not
@@ -611,14 +611,14 @@ async function connect() {
             .catch(()=>console.error('Media reply failed'));
           return;
         }
+        if (taskBusy) {
+          reply(d, BUSY_TEXT).catch(()=>console.error('Busy reply failed'));
+          return;
+        }
         const entry = code ? takeMedia(code) : null;
         if (!entry) {
           reply(d, confirmation.code === null ? REPLIES.no_pending_media
             : REPLIES.stale_media).catch(()=>console.error('Media reply failed'));
-          return;
-        }
-        if (taskBusy) {
-          reply(d, BUSY_TEXT).catch(()=>console.error('Busy reply failed'));
           return;
         }
         taskBusy = true;
@@ -673,6 +673,7 @@ async function connect() {
       } else if (scheduleCommand) {
         // A short natural-language reminder is answered by the bridge itself, so it
         // does not depend on the model choosing to call /schedule.
+        if (taskBusy) { reply(d, BUSY_TEXT).catch(()=>console.error('Busy reply failed')); return; }
         taskBusy = true;
         handle({...d, content: scheduleCommand})
           .catch(()=>console.error('Schedule request failed'))
@@ -685,9 +686,16 @@ async function connect() {
         // Unknown slash commands are answered locally; they never reach Pi.
         reply(d, REPLIES.unknown_command).catch(()=>console.error('Command reply failed'));
       } else if (KNOWN_COMMANDS.includes(text.split(/\s+/)[0])) {
-        // Command words are handled by Pi (or by handle() above), never treated as a
-        // task, so they are also not blocked by a running task.
-        handle(d).catch(e=>console.error('Message processing failed'));
+        // Commands handled locally remain available; commands sent to Pi need the
+        // same exclusive task slot as ordinary messages.
+        if (['/start', '/status', '/reload', '/update', '/restart'].includes(text.split(/\s+/)[0])) {
+          handle(d).catch(()=>console.error('Message processing failed'));
+        } else if (taskBusy) {
+          reply(d, BUSY_TEXT).catch(()=>console.error('Busy reply failed'));
+        } else {
+          taskBusy = true;
+          handle(d).catch(()=>console.error('Message processing failed')).finally(()=>{ taskBusy = false; });
+        }
       } else if (taskBusy) {
         reply(d,BUSY_TEXT).catch(e=>console.error('Busy reply failed'));
       } else {

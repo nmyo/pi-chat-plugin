@@ -39,7 +39,6 @@ class Config:
         self.node = os.environ.get("PI_NODE", "node")
         self.python = os.environ.get("PI_PYTHON", "/usr/bin/python3")
         self.model_state_file = _env_path("PI_MODEL_STATE_FILE", self.state_dir / "model-state.json")
-        self.memory_file = _env_path("PI_MEMORY_FILE", self.state_dir / "memory.json")
         self.schedule_dir = _env_path("PI_SCHEDULE_DIR", self.state_dir / "schedule")
 
     def uploads_for(self, platform):

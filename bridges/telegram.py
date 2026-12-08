@@ -79,7 +79,7 @@ api = telegram_api.api
 
 # Environment overrides the launcher understands; anything else is not forwarded.
 BRIDGE_ENV = ('PI_MODEL_ENDPOINTS', 'PI_DEFAULT_PROVIDER',
-              'PI_DEFAULT_MODEL', 'PI_MODEL_STATE_FILE', 'PI_MEMORY_FILE', 'PI_BRIDGE_CONFIG')
+              'PI_DEFAULT_MODEL', 'PI_MODEL_STATE_FILE', 'PI_BRIDGE_CONFIG')
 
 # Every sentence both bridges can send in the same situation lives in one file, for
 # the same reason the command catalog does: two copies drift, and the drift is only

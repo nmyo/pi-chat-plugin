@@ -35,7 +35,7 @@ PYTHON_MODULES = [
     'lib/config.py',
 ]
 
-TS_MODULES = ['extensions/session-manager.ts', 'extensions/memory.ts', 'extensions/approval-gate.ts']
+TS_MODULES = ['extensions/session-manager.ts', 'extensions/approval-gate.ts']
 
 # The `node:fs` entry points the extensions use. An identifier from this list that
 # appears in the source without being imported is the bug described above.

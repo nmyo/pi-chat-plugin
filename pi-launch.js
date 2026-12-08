@@ -28,7 +28,6 @@ const args = [common.cli,'--mode','rpc'];
 const modelStateFile = config.modelStateFile;
 // Memories outlive sessions and /new; the extension reads and writes this one file
 // and injects its contents on every turn.
-const memoryFile = config.memoryFile;
 const selectedModel = (() => {
   try {
     const state = JSON.parse(fs.readFileSync(modelStateFile, 'utf8'));
@@ -76,7 +75,6 @@ if (process.argv[2] === '--describe') {
     PI_DEFAULT_MODEL: activeModel,
     PI_PLATFORM: platform,
     PI_MODEL_STATE_FILE: modelStateFile,
-    PI_MEMORY_FILE: memoryFile,
     PI_AGENT_DIR: config.agentDir,
     PI_SCHEDULE_DIR: config.scheduleDir,
     PI_BRIDGE_ROOT: __dirname,

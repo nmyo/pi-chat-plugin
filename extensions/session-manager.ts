@@ -4,7 +4,6 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 import { dirname, join, resolve, basename } from "node:path";
-import { memoryBlock, noteProblem, registerMemoryCommands } from "./memory.ts";
 import { connect } from "node:net";
 
 const execFileAsync = promisify(execFile);
@@ -167,29 +166,7 @@ export default function (pi: ExtensionAPI) {
     identity += sees
       ? `\n[能力] 该模型支持图片输入：收到的图片已随消息提供，可以直接查看，不要说看不到。`
       : `\n[能力] 该模型只接受文字输入：图片不会送达，看不到就说看不到，绝不猜测图片内容。`;
-    const {block: memory, problem, detail} = await memoryBlock();
-    // Tell the user once per process rather than every turn, and rather than
-    // not at all: a corrupt file otherwise looks identical to "never saved
-    // anything" while every memory is quietly missing.
-    // Deduplicate on the specific problem, not the summary: two different
-    // corruptions both read as "not valid JSON", and the second one deserves
-    // its own warning. A successful read resets it, so a file that is fixed
-    // and then broken again warns again.
-    if (noteProblem(problem, detail)) {
-      ctx.logger?.warn?.(`memory file unreadable: ${detail}`);
-      ctx.ui.notify(
-        `记忆文件无法读取（${problem}），本轮未注入任何记忆。修复或删除该文件后重试。`,
-        "warning",
-      );
-    }
-    // The system prompt is rebuilt for every request and never stored in the
-    // session, so a deleted memory disappears from the very next turn and no
-    // copies accumulate in the transcript. Returning the same text as a message
-    // would be stored in history: stale copies would survive /forget, and each
-    // turn would carry the previous turn's copy as well.
-    return {
-      systemPrompt: `${event.systemPrompt}\n\n${identity}${memory ? `\n\n${memory}` : ""}`,
-    };
+    return { systemPrompt: `${event.systemPrompt}\n\n${identity}` };
   });
   // Fired by /model, model cycling and pi.setModel(); restoring a session does not
   // fire it, so session_start records the starting point as well.
@@ -256,19 +233,18 @@ export default function (pi: ExtensionAPI) {
       return notify("用法：/schedule once 5m 内容，或 /schedule daily 09:30 内容。");
     },
   });
-  registerMemoryCommands(pi);
   pi.registerCommand("new", {
     description: "新建一个空会话：/new",
     handler: async (args, ctx) => {
       const notify = (text: string) => ctx.ui.notify(text, "info");
       if (args.trim() && args.trim() !== "confirm") return notify("用法：/new 直接开始新会话，无需参数。");
       try {
-        // A fresh session keeps the model and memory; only the conversation is new.
+        // A fresh session keeps the model; only the conversation is new.
         // The old ctx is stale once the switch happens, so the confirmation is sent
         // from the replacement session's context.
         await ctx.newSession({
           withSession: async (next) => {
-            next.ui.notify("已开始新会话。记忆不受影响：需要长期保留的内容请用 /remember 保存。", "info");
+            next.ui.notify("已开始新会话。", "info");
           },
         });
       } catch (e) { notify(`新建会话失败：${e instanceof Error ? e.message : String(e)}`); }

@@ -2,7 +2,7 @@
 
 把 Pi 接到 Telegram 和 QQ。两个平台各自运行独立的桥接进程、独立会话、独立凭据，共用同一套扩展、审批入口和命令目录。
 
-一个平台的故障不影响另一个；审批、模型切换和记忆是两平台共用的能力。
+一个平台的故障不影响另一个；审批和模型切换是两平台共用的能力。
 
 ```
 Telegram ─┬─> bridges/telegram.py ─┐
@@ -97,7 +97,7 @@ systemd 单元示例见 [docs/deployment.md](docs/deployment.md)。
 | --- | --- | --- |
 | `PI_PLATFORM_CONFIG` | `/etc/pi-chat-bridge/platforms.json` | 平台凭据与配置 |
 | `PI_BRIDGE_CONFIG` | — | 直接以 JSON 注入上述内容，不写文件 |
-| `PI_BRIDGE_STATE_DIR` | `/var/lib/pi-chat-bridge` | 模型状态、记忆、定时任务 |
+| `PI_BRIDGE_STATE_DIR` | `/var/lib/pi-chat-bridge` | 模型状态、定时任务 |
 | `PI_BRIDGE_UPLOADS_DIR` | `<state>/uploads` | 下载的附件 |
 | `PI_AGENT_DIR` | `/root/.pi/agent` | Pi agent 目录 |
 | `PI_DEFAULTS_FILE` | `./pi-defaults.json` | Pi 启动参数 |
@@ -113,16 +113,15 @@ systemd 单元示例见 [docs/deployment.md](docs/deployment.md)。
 | --- | --- |
 | `/status` | 系统与运行状态 |
 | `/aimodel` | 切换模型，写入共用的 `model-state.json` |
-| `/new` | 开始新会话，保留模型和记忆 |
+| `/new` | 开始新会话，保留模型 |
 | `/sessions` | 列出会话 |
-| `/remember` `/memory` `/forget` | 长期记忆，跨会话和 `/new` 保留（`extensions/memory.ts`） |
 | `/schedule` | 定时提醒，由 `extensions/session-manager.ts` 执行 |
 | `/restart` | 重启当前平台服务 |
 | `/reload` | 重建 Pi 子进程并重新读取会话，不重启服务 |
 
 模型选择双向同步：桥接里切换和 Pi 内切换写同一份 `model-state.json`，启动时据此选模型。
 
-记忆每轮注入而非写入历史，所以 `/forget` 下一轮即生效。
+旧版长期记忆文件保留，但不再读取或注入。
 
 ## 附件
 
@@ -178,8 +177,7 @@ bridges/      平台入口（telegram.py、qq.js、notify.py、cli.js）
 shared/       共用模块（状态、Telegram API、审批状态）与两平台共用的文案数据
               （replies.json 同一情景的句子、media-prompts.json 附件、approval-protocol.json 审批）
 lib/          路径与配置解析
-extensions/   Pi 扩展入口：session-manager（会话、模型、记忆）、approval-gate（审批）
-              memory.ts 是 session-manager 引用的内部模块，不单独加载
+extensions/   Pi 扩展入口：session-manager（会话、模型）、approval-gate（审批）
 prototypes/   未接入运行链路的原型（含 purge_stale_model_claims.py 会话清理脚本）
 tests/        全部测试
 ```
