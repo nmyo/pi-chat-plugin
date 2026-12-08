@@ -59,12 +59,15 @@ const PNG = Buffer.concat([
 // bytes. `oversizedImage` switches the response to a file above the solver cap
 // without actually allocating 20MB.
 let oversizedImage = false;
+let failUpdateNotice = false;
 const https = makeHttps((options, body) => {
   const path = options.path || '';
   if (path.includes('getAppAccessToken')) return {body:{access_token:'fake',expires_in:3600}};
   if (path === '/gateway') return {body:{url:'wss://fake'}};
   if (path.startsWith('/download')) return {body: oversizedImage ? Buffer.alloc(21 * 1024 * 1024) : PNG};
-  replies.push(JSON.parse(body));
+  const payload = JSON.parse(body);
+  if (failUpdateNotice && payload.msg_id === 'upd-notice-fail') return {status: 500, body: {}};
+  replies.push(payload);
   return {body:{}};
 });
 // qq.js resolves commands.json from its own directory, so the sandbox must
@@ -102,6 +105,14 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   // stale offers either; this keeps a failure here from being about leftovers.
   let clearN = 0;
   const clearPending = async () => { send('clear-' + (++clearN), '否'); await new Promise(r=>setTimeout(r,80)); };
+  // A failed start notice must not leave the bridge permanently busy.
+  failUpdateNotice = true;
+  send('upd-notice-fail', '/update keep'); await new Promise(r=>setTimeout(r,150));
+  failUpdateNotice = false;
+  execCalls.length = 0;
+  send('upd-after-fail', '/update keep'); await new Promise(r=>setTimeout(r,150));
+  assert.ok(execCalls.some(c=>String(c.args[0]||'').endsWith('update.py')), 'update must recover after start notice fails');
+
   // --- /update ----------------------------------------------------------
   // Two failures make this feature silently useless: updating a Pi the bridge does
   // not launch, and updating without restarting (the executable path is fixed at

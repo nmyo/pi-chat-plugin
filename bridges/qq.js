@@ -507,7 +507,12 @@ async function handle(d) {
     if (taskBusy) return reply(d, BUSY_TEXT);
     const keep = /(^|\s)(keep|--keep|--no-restart)(\s|$)/.test(text);
     taskBusy = true;
-    await reply(d, REPLIES.updating);
+    try {
+      await reply(d, REPLIES.updating);
+    } catch (err) {
+      taskBusy = false;
+      throw err;
+    }
     (async () => {
       try {
         const {stdout} = await execFileAsync(paths.python,

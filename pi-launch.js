@@ -61,7 +61,8 @@ const platformInstruction = [
 args.push('--append-system-prompt', SECRET_INSTRUCTION + replyTo + scheduleRule + timeRule + platformInstruction);
 // Built-in extensions stay loaded so settings' defaultTools (for example
 // codemode) take effect; the bridge extensions are added on top.
-args.push('-e',path.join(__dirname,'extensions/session-manager.ts'),'-e',path.join(__dirname,'extensions/approval-gate.ts'),'--no-mcp','--no-skills','--no-prompt-templates','--no-context-files','--agent-dir',common.agent_dir,'--session-dir',session,'--continue','--provider',activeProvider,'--model',activeModel);
+for (const extension of require('./package.json').pi.extensions) args.push('-e', path.resolve(__dirname, extension));
+args.push('--no-mcp','--no-skills','--no-prompt-templates','--no-context-files','--agent-dir',common.agent_dir,'--session-dir',session,'--continue','--provider',activeProvider,'--model',activeModel);
 if (process.argv[2] === '--describe') {
   console.log(JSON.stringify({executable:common.node,args,cwd:common.work_dir,model_switch:{platform,endpoints:{...modelEndpoints,...configuredEndpoints},provider:activeProvider,model:activeModel},model_state:{file:modelStateFile,used:!!selectedModel}}));
 } else {

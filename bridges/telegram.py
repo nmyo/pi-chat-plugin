@@ -562,9 +562,15 @@ def handle_update(keep):
 
 def handle_task(text, images=None):
     try:
-        send(ask_with_typing(text, images))
+        try:
+            answer = ask_with_typing(text, images)
+        except Exception as exc:
+            logging.error('Task failed (%s)', type(exc).__name__)
+            pi.discard()
+            answer = reply('backend_down')
+        send(answer)
     except Exception as exc:
-        logging.error('Task failed (%s)', type(exc).__name__)
+        logging.error('Task reply failed (%s)', type(exc).__name__)
     finally:
         busy.release()
 
@@ -613,7 +619,7 @@ while True:
                 code = remember_media(kind, value, context or None)
                 send(media.confirm_prompt(kind, size, code, context=context))
                 continue
-            if not text:
+            if not text or not text.strip():
                 # Neither a caption nor a quoted attachment: nothing to work on.
                 send(media.unsupported_prompt())
                 continue
@@ -712,8 +718,12 @@ while True:
                     send(BUSY_TEXT)
                 else:
                     busy.acquire()
-                    send(reply('updating'))
-                    threading.Thread(target=handle_update, args=(keep,), daemon=True).start()
+                    try:
+                        send(reply('updating'))
+                        threading.Thread(target=handle_update, args=(keep,), daemon=True).start()
+                    except Exception:
+                        busy.release()
+                        raise
             elif text == '/restart':
                 send(reply('restarting'))
                 # Acknowledge the restart update before restarting to prevent a loop.

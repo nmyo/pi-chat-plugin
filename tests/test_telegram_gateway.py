@@ -191,6 +191,7 @@ class Gateway:
         }}
         self.updates = queue.Queue()
         self.sent = []
+        self.fail_send_text = None
         self.calls = []
         self.runs = []
         self.downloads = []
@@ -228,6 +229,9 @@ class Gateway:
                 raise StopGateway()
             return Response({'ok': True, 'result': [item]})
         if method == 'sendMessage':
+            if self.fail_send_text and self.fail_send_text in body['text']:
+                self.fail_send_text = None
+                raise OSError('simulated send failure')
             self.sent.append(body['text'])
             return Response({'ok': True, 'result': {'message_id': len(self.sent)}})
         if method == 'getFile':
@@ -822,6 +826,31 @@ class TelegramGatewayTests(unittest.TestCase):
     @staticmethod
     def patch_update(outcome):
         return UpdatePatch(outcome)
+
+    def test_child_start_failure_reports_error_and_allows_next_task(self):
+        with Gateway(self) as gateway:
+            with patch('subprocess.Popen', side_effect=OSError('private details')):
+                gateway.message(1, '第一条任务')
+                gateway.wait_text(REPLIES['backend_down'], timeout=3)
+            gateway.message(2, '下一条任务')
+            self.assertEqual(gateway.wait_prompt(timeout=3), '下一条任务')
+            self.assertFalse(any('private details' in text for text in gateway.sent))
+
+    def test_whitespace_only_message_gets_a_useful_reply(self):
+        with Gateway(self) as gateway:
+            gateway.message(1, '  \n  ')
+            gateway.wait_text(UNSUPPORTED_TEXT, timeout=2)
+
+    def test_update_notification_failure_does_not_leave_bridge_busy(self):
+        with Gateway(self) as gateway:
+            gateway.fail_send_text = REPLIES['updating']
+            gateway.message(1, '/update keep')
+            deadline = time.monotonic() + 3
+            while gateway.fail_send_text is not None and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertIsNone(gateway.fail_send_text, 'update notification was attempted')
+            gateway.message(2, '下一条任务')
+            self.assertEqual(gateway.wait_prompt(timeout=9), '下一条任务')
 
     def test_update_runs_pi_update_then_restarts(self):
         """Updating without restarting is a no-op: the executable path is fixed at start."""

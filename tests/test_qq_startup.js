@@ -15,9 +15,10 @@ let attempts = 0;
 const sockets = [];
 class FakeWebSocket {
   static OPEN = 1;
-  constructor() { this.handlers = {}; this.readyState = 1; sockets.push(this); }
+  constructor() { this.handlers = {}; this.readyState = 1; this.sent = []; sockets.push(this); }
   addEventListener(n, f) { this.handlers[n] = f; }
-  send() {}
+  send(data) { this.sent.push(JSON.parse(data)); }
+  close() { this.readyState = 3; this.handlers.close({code:1000, wasClean:true, reason:''}); }
   ready() { this.handlers.message({data: JSON.stringify({op:10, d:{heartbeat_interval:60000}})}); this.handlers.message({data: JSON.stringify({t:'READY', d:{session_id:'s'}, s:1})}); }
 }
 function spawn() {
@@ -67,7 +68,21 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
   await wait(2500);
   assert.ok(sockets.length >= 1, 'gateway connects after recovery');
   sockets.at(-1).ready();
-  await wait(50);
-  console.log('QQ startup retry regression passed');
+  const first = sockets.at(-1);
+  first.handlers.message({data:JSON.stringify({s:42, t:'IGNORED'})});
+  first.close();
+  await wait(1300);
+  const resumed = sockets.at(-1);
+  assert.notEqual(resumed, first, 'a new connection is opened after close');
+  resumed.handlers.message({data:JSON.stringify({op:10, d:{heartbeat_interval:60000}})});
+  assert.equal(resumed.sent[0].op, 6, 'a known session is resumed');
+  assert.equal(resumed.sent[0].d.seq, 42, 'resume uses the latest sequence');
+  resumed.handlers.message({data:JSON.stringify({op:9})});
+  await wait(1300);
+  const fresh = sockets.at(-1);
+  assert.notEqual(fresh, resumed, 'invalid session reconnects');
+  fresh.handlers.message({data:JSON.stringify({op:10, d:{heartbeat_interval:60000}})});
+  assert.equal(fresh.sent[0].op, 2, 'an invalid session identifies afresh');
+  console.log('QQ startup retry and reconnect regression passed');
   process.exit(0);
 })().catch(e => { console.error(e); process.exit(1); });

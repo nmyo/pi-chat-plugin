@@ -12,6 +12,14 @@ NODE = os.environ.get('NODE') or shutil.which('node') or 'node'
 
 
 class LaunchContractTests(unittest.TestCase):
+    def test_package_host_dependency_and_resource_groups(self):
+        package = json.loads((ROOT / 'package.json').read_text(encoding='utf-8'))
+        self.assertEqual(package['peerDependencies']['@earendil-works/pi-coding-agent'], '*')
+        entries = package['pi']['extensions']
+        self.assertEqual(set(entries), {'./extensions/session-manager.ts', './extensions/approval-gate.ts'})
+        for entry in entries + ['./extensions/memory.ts']:
+            self.assertTrue((ROOT / entry).is_file(), entry)
+
     def test_launch_uses_common_pi_settings_and_platform_session(self):
         # A checkout has no pi-defaults.json (per-host, gitignored), so the test
         # writes a throwaway one instead of depending on the developer's host.
@@ -35,7 +43,9 @@ class LaunchContractTests(unittest.TestCase):
             self.assertEqual(spec['args'][0],'/test/cli')
             for name,value in [('--session-dir',session),('--agent-dir','/test/agent'),('--provider','test-provider'),('--model','test-model')]:
                 self.assertEqual(spec['args'][spec['args'].index(name)+1], value)
-            self.assertTrue(any(arg.endswith('/extensions/approval-gate.ts') for arg in spec['args']))
+            declared = json.loads((ROOT / 'package.json').read_text())['pi']['extensions']
+            loaded = [Path(spec['args'][i + 1]).resolve() for i, arg in enumerate(spec['args'][:-1]) if arg == '-e']
+            self.assertCountEqual(loaded, [(ROOT / entry).resolve() for entry in declared])
             instruction = spec['args'][spec['args'].index('--append-system-prompt')+1]
             self.assertIn('auth.json', instruction)
             self.assertIn('models.json', instruction)
