@@ -35,6 +35,11 @@ for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { cleanupUp
 // filesystem instead of the config stubs below.
 const fakeFs = {...fs, readFileSync(path, ...args) {
   if (path === '/etc/pi-telegram/platforms.json') return JSON.stringify({qq:{appid_file:'/fake/id',secret_file:'/fake/secret',user_openid_file:'/fake/owner',session_dir:'/tmp'}});
+  if (String(path).endsWith('/commands.json')) {
+    const catalog = JSON.parse(fs.readFileSync(path, 'utf8'));
+    catalog.schedule_pattern = catalog.schedule_pattern.replace('提醒我|', '叫我|提醒我|');
+    return JSON.stringify(catalog);
+  }
   if (path === '/fake/owner') return 'owner';
   if (path.startsWith('/fake/')) return 'dummy';
   return fs.readFileSync(path, ...args);
@@ -445,7 +450,7 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   // that handler to finish, then prove the reminder actually reaches Pi.
   await new Promise(r=>setTimeout(r,100));
   const beforeReminder = newInputFor(child).length;
-  send('remind','1分钟后提醒我喝水');
+  send('remind','1分钟后叫我喝水');
   const reminderDeadline = Date.now() + 3000;
   while (Date.now() < reminderDeadline && !newInputFor(child).slice(beforeReminder).includes('/schedule')) await new Promise(r=>setTimeout(r,20));
   assert.ok(newInputFor(child).slice(beforeReminder).includes('/schedule'), 'reminder reaches Pi');

@@ -66,7 +66,9 @@ const APPROVAL_TTL_MS = APPROVAL.ttl_seconds * 1000;
 // cannot fully read.
 const MAX_APPROVAL_CHARS = APPROVAL.max_details.qq;
 // The catalog is shared with the Telegram bridge so both list the same commands.
-const COMMANDS = JSON.parse(fs.readFileSync(path.join(ROOT, 'commands.json'), 'utf8')).commands;
+const CATALOG = JSON.parse(fs.readFileSync(path.join(ROOT, 'commands.json'), 'utf8'));
+const COMMANDS = CATALOG.commands;
+const SCHEDULE_HINT = new RegExp(CATALOG.schedule_pattern, 'i');
 // Attachment wording is shared with the Telegram bridge for the same reason: two
 // copies drift, and the drift is silent (the model answers by guessing).
 const MEDIA_PROMPTS = JSON.parse(fs.readFileSync(path.join(ROOT, 'shared', 'media-prompts.json'), 'utf8'));
@@ -465,7 +467,7 @@ async function receiveAttachment(att) {
 // "1 分钟后提醒我" is a scheduling request, not a task: route it to the bridge's
 // own /schedule command so it works even when the model does not call it.
 function scheduleFromText(text) {
-  const m = /^\s*(?:(?:请)?(?:帮我|给我)?(?:在)?\s*)?(\d+)\s*(秒|s|分钟?|m|小时|h)\s*(?:后|之后)?\s*(?:提醒我|提醒一下我?|通知我|告诉我)\s*[，,]?\s*(.*)$/i.exec(text);
+  const m = SCHEDULE_HINT.exec(text);
   if (!m) return null;
   const amount = Number(m[1]);
   const unit = m[2].toLowerCase();
