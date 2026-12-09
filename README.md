@@ -1,6 +1,6 @@
 # pi-chat-bridge
 
-把 Pi 接到 Telegram 和 QQ。两个平台各自运行独立的桥接进程、独立会话、独立凭据，共用同一套扩展、审批入口和命令目录。
+把 Pi 接到 Telegram、QQ 和实验性的微信。各平台运行独立桥接进程、独立会话和独立凭据；微信当前只支持绑定用户的私聊文本、审批和 `/status`，不支持附件或完整的平台命令。
 
 一个平台的故障不影响另一个；审批和模型切换是两平台共用的能力。
 
@@ -89,6 +89,20 @@ pi-chat-bridge qq
 
 systemd 单元示例见 [docs/deployment.md](docs/deployment.md)。
 
+### 本机终端设置凭据
+
+将 `extensions/credentials.ts` 加入 Pi 自动加载的扩展后，终端使用 `/tg`、`/qq` 输入凭据（输入不回显），或用 `/wx` 扫码绑定。命令拒绝 RPC 与非交互终端；凭据存放在 Pi agent 目录下 `chat-bridge/credentials/`，并在设置时自动创建私有目录。修改后重启相应桥接服务。扫码前须停止微信服务，重新扫码可能使旧绑定失效。
+
+### 微信（实验性）
+
+微信使用独立桥接进程、Pi RPC 和独立会话；当前仅支持绑定用户的私聊文本及审批，不支持附件或 chat 的全部平台命令。在 `platforms.json` 添加 `weixin`：
+
+```json
+{"weixin":{"account_file":"/root/.pi/agent/chat-bridge/credentials/weixin-account.json","session_dir":"/var/lib/pi-chat-bridge/weixin-sessions","state_dir":"/var/lib/pi-chat-bridge/weixin"}}
+```
+
+未绑定时先在终端运行 `pi-chat-bridge weixin-login` 扫码；已有账号文件不会被覆盖。重新绑定前须停止服务并自行备份、移走旧账号文件。创建独立会话与状态目录后，先运行 `pi-chat-bridge doctor --platform weixin` 检查配置，再运行 `pi-chat-bridge weixin`。微信私聊发送 `/status` 可查看系统状态，不经过模型。账号文件含凭据，不要复制到配置或日志。不要同时运行旧微信扩展和新桥接；两者会竞争消息。状态目录中的 `bridge.lock` 防止新桥接重复运行；启动时借助系统 `flock` 串行检查锁，PID 不存在时自动恢复，PID 仍存在或锁内容无效时须人工检查。不要删除 `bridge.lock.guard`。先保存游标再执行消息，崩溃时未处理消息可能丢失。微信暂不支持定时任务，不会改发其他平台。实际部署仍需分别验收 `/status`、普通消息和所需审批流程。
+
 ## 路径与覆盖
 
 所有路径都可用环境变量覆盖，默认值面向常规安装：
@@ -142,10 +156,10 @@ systemd 单元示例见 [docs/deployment.md](docs/deployment.md)。
 
 ## 安全边界
 
-- **凭据**：`agent_dir` 下的 `auth.json`、`models.json`、`models-store.json` 读取请求直接拒绝，不进入审批流程（`extensions/approval-gate.ts`）。
+- **凭据**：`agent_dir` 下的 `auth.json`、`models.json`、`models-store.json` 及 `chat-bridge/credentials/` 的直接读取和修改请求由审批门禁拒绝；这是应用层保护，不是系统权限隔离（`extensions/approval-gate.ts`）。
 - **审批**：`approval-gate.ts` 是应用层控制，防止误操作，**不是系统级隔离**。批准的命令及其子进程不受进一步限制。只审查会造成不可逆损失的操作：`rm`/`rmdir`/`shred`/`unlink`/`find -delete`/`truncate`/`git clean`/`DROP`，以及**覆盖一个已存在文件**的 `>` 重定向（新建文件不审）。
 - **子进程环境**：桥接只向 Pi 转发白名单环境变量，避免把无关凭据带进子进程。
-- **权限**：状态与凭据文件建议 0600。两个桥接通常需要 root（Pi agent 目录在 `/root` 下）。
+- **权限**：状态与凭据文件建议 0600。桥接通常需要 root（Pi agent 目录在 `/root` 下）。
 
 ## 文档
 

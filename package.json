@@ -12,6 +12,7 @@
   },
   "files": [
     "bridges/*.js",
+    "bridges/*.mjs",
     "bridges/*.py",
     "shared/*.py",
     "shared/*.json",
@@ -58,6 +59,7 @@
   "pi": {
     "extensions": [
       "./extensions/session-manager.ts",
+      "./extensions/credentials.ts",
       "./extensions/approval-gate.ts"
     ]
   },

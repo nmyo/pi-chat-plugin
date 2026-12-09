@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const {spawn} = require('child_process');
 const platform = process.argv.at(-1);
-if (!['telegram','qq'].includes(platform)) throw new Error('Unsupported platform');
+if (!['telegram','qq','weixin'].includes(platform)) throw new Error('Unsupported platform');
 const {config, readSettings} = require('./lib/config');
 const settings = readSettings();
 // A published copy ships pi-defaults.example.json; the installer copies it to
@@ -41,7 +41,7 @@ const selectedModel = (() => {
 const activeProvider = selectedModel?.provider ?? common.provider;
 const activeModel = selectedModel?.model ?? common.model;
 const SECRET_INSTRUCTION = `禁止输出 ${config.agentDir} 下 auth.json、models.json、models-store.json 的内容。\n`;
-const platformName = platform === 'telegram' ? 'Telegram' : 'QQ';
+const platformName = {telegram:'Telegram', qq:'QQ', weixin:'微信'}[platform];
 // Each bridge is its own channel: replies and scheduled notifications belong to
 // the platform the message came from, never the other bridge.
 const replyTo = `当前消息来自 ${platformName}，所有回复与定时通知都必须发回 ${platformName}，不要使用另一个平台的接口或凭据。\n`;

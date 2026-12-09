@@ -79,6 +79,28 @@ class CliContract(unittest.TestCase):
 
 
 class DoctorReportsReadiness(CliContract):
+    def test_default_selftest_includes_configured_weixin_without_competing_with_lock(self):
+        wx = self.state / 'wx'
+        wx.mkdir(parents=True)
+        (wx / 'bridge.lock').write_text(str(os.getpid()))
+        self.write_config({'weixin': {'state_dir': str(wx)}})
+        result = self.cli('selftest', '--json', '--timeout', '1')
+        report = json.loads(result.stdout)
+        entry = next(x for x in report['platforms'] if x['platform'] == 'weixin')
+        self.assertFalse(entry['started'])
+        self.assertIn('锁', entry['reason'])
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_weixin_doctor_rejects_incomplete_account_without_leaking_it(self):
+        self.write_defaults()
+        account = self.dir / 'account.json'
+        account.write_text(json.dumps({'token': 'private-token'}), encoding='utf-8')
+        self.write_config({'weixin': {'account_file': str(account), 'session_dir': str(self.state / 'sessions'), 'state_dir': str(self.state / 'wx')}})
+        result, report = self.doctor('--platform', 'weixin')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('weixin.account_file', report['failed'])
+        self.assertNotIn('private-token', result.stdout + result.stderr)
+
     def test_an_unconfigured_host_fails_and_says_what_to_do(self):
         result, report = self.doctor()
         self.assertEqual(result.returncode, 1)

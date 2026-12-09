@@ -16,7 +16,7 @@ class LaunchContractTests(unittest.TestCase):
         package = json.loads((ROOT / 'package.json').read_text(encoding='utf-8'))
         self.assertEqual(package['peerDependencies']['@earendil-works/pi-coding-agent'], '*')
         entries = package['pi']['extensions']
-        self.assertEqual(set(entries), {'./extensions/session-manager.ts', './extensions/approval-gate.ts'})
+        self.assertEqual(set(entries), {'./extensions/session-manager.ts', './extensions/approval-gate.ts', './extensions/credentials.ts'})
         for entry in entries:
             self.assertTrue((ROOT / entry).is_file(), entry)
 
@@ -34,8 +34,8 @@ class LaunchContractTests(unittest.TestCase):
 
     def _check_launch(self):
         # A leftover model-state file from a real session must not leak into this test.
-        env = dict(self.run_launch_env, PI_MODEL_STATE_FILE='/nonexistent/model-state.json', PI_BRIDGE_CONFIG=json.dumps({'common':{'node':'/test/node','cli':'/test/cli','work_dir':'/test/work','agent_dir':'/test/agent','provider':'test-provider','model':'test-model'},'telegram':{'session_dir':'/test/tg'},'qq':{'session_dir':'/test/qq'}}))
-        for platform, session in [('telegram','/test/tg'),('qq','/test/qq')]:
+        env = dict(self.run_launch_env, PI_MODEL_STATE_FILE='/nonexistent/model-state.json', PI_BRIDGE_CONFIG=json.dumps({'common':{'node':'/test/node','cli':'/test/cli','work_dir':'/test/work','agent_dir':'/test/agent','provider':'test-provider','model':'test-model'},'telegram':{'session_dir':'/test/tg'},'qq':{'session_dir':'/test/qq'},'weixin':{'session_dir':'/test/weixin'}}))
+        for platform, session in [('telegram','/test/tg'),('qq','/test/qq'),('weixin','/test/weixin')]:
             result = subprocess.run([NODE, str(ROOT / 'pi-launch.js'), '--describe', platform], env=env, capture_output=True, text=True, check=True)
             spec = json.loads(result.stdout)
             self.assertEqual(spec['executable'],'/test/node')

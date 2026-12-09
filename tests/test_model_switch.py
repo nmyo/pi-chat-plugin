@@ -83,7 +83,6 @@ class ModelSwitchTests(unittest.TestCase):
     def test_schedule_command_uses_the_calling_platform(self):
         source = (ROOT / "extensions" / "session-manager.ts").read_text(encoding="utf-8")
         self.assertIn('pi.registerCommand("schedule"', source)
-        self.assertIn('process.env.PI_PLATFORM === "qq" ? "qq" : "telegram"', source)
         self.assertIn("OnActiveSec=", source)
         self.assertIn("OnCalendar=", source)
         self.assertIn("notify.py", source)

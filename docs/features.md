@@ -10,6 +10,14 @@
 
 ---
 
+## 本机凭据设置
+
+凭据目录默认在 Pi agent 目录的 `chat-bridge/credentials/`，目录权限 700、文件权限 600；审批门禁拒绝直接读取或修改该目录中的凭据。`/qq`、`/tg`、`/wx` 扩展命令仅供交互式本机终端，不能通过 RPC 平台调用；更改后需重启对应桥接。测试：`tests/test_credentials.js`、`tests/test_credential_commands.js`、`tests/test_credentials_terminal.js`。首次安装需让 Pi 自动发现 `extensions/credentials.ts`；运行中的终端执行 `/reload` 后可使用。
+
+## 微信实验性桥接
+
+`pi-chat-bridge weixin` 通过独立进程、独立会话和 Pi RPC 接收绑定者的私聊文本；微信暂不支持定时任务，不能回退到其他平台发送；`/status` 使用共享系统状态实现，不调用模型。审批请求通过微信送达，授权回复只处理当前待审批请求。消息游标先于执行保存，崩溃可能丢失未处理消息；暂不支持附件及其他平台完整命令。`pi-chat-bridge weixin-login` 提供扫码绑定，拒绝覆盖已有账号。测试：`tests/test_weixin_bridge.js`、`tests/test_weixin_rpc.js`、`tests/test_weixin_login.js`；真实审批和扫码尚未验证。
+
 ## 1. 文字对话
 
 **触发**：直接发文字。
@@ -233,9 +241,9 @@
 |---|---|---|
 | `doctor --json` | 逐项报告就绪状态 | `ok` 表示没有任何失败；`blocking_ok` 表示能启动；`needs_human` 点名必须由人处理的项。不打印凭据内容 |
 | `init --json` | 探测本机路径写配置骨架 | 不覆盖已有文件（除非 `--force`）；不生成任何凭据值，`user_id` 写 0 当占位 |
-| `selftest --json` | 真启动一次桥接并观察几秒 | 只证明「进程能起来」，不证明端到端收发；跑完不留进程 |
+| `selftest --json` | 真启动桥接并观察几秒；默认包含已配置的微信 | 只证明「进程能起来」，不证明端到端收发；跑完不留进程。微信锁存在时不启动第二个实例并报告未验证；确认服务停止及锁状态后再测。桥接启动依赖系统 `flock`，可自动恢复 PID 不存在的残留锁，但 PID 存在或锁内容无效时保守拒绝启动 |
 
-`--platform telegram|qq` 可限定范围。**必须找人的三件事**：申请凭据（BotFather / QQ 开放平台）、填写凭据值、决定授权白名单——`needs_human` 会精确点名。
+`--platform telegram|qq|weixin` 可限定范围。**必须找人的三件事**：申请凭据（BotFather / QQ 开放平台）、填写凭据值、决定授权白名单——`needs_human` 会精确点名。
 
 对应测试：`tests/test_cli_agent.py`（19 项，驱动真实 CLI 子进程）、`tests/test_agent_setup_doc.py`（13 项，把 `docs/agent-setup.md` 的承诺与真实输出比对，含 `package.json` 的 `pi.extensions` 清单）、`tests/test_startup_config.py`（7 项，未配置主机给一行提示而不是栈追踪）。
 

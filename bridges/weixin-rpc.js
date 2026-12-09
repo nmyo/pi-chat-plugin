@@ -1,0 +1,49 @@
+'use strict';
+const readline = require('node:readline');
+const approval = require('../shared/approval-protocol.json');
+class WeixinPi {
+  constructor({spawn, sendApproval}) { this.spawn=spawn; this.sendApproval=sendApproval; this.proc=null; this.pending=null; this.approval=null; }
+  respond(id, confirmed) { if (this.proc?.stdin.writable) this.proc.stdin.write(JSON.stringify({type:'extension_ui_response',id,confirmed})+'\n'); }
+  decide(text) {
+    if (!this.approval) return false;
+    const value = text.trim().toLowerCase();
+    if (!approval.approve_words.includes(value) && !approval.deny_words.includes(value)) return false;
+    const {id,timer}=this.approval; clearTimeout(timer); this.approval=null;
+    this.respond(id, approval.approve_words.includes(value)); return true;
+  }
+  start() {
+    const proc=this.spawn(); this.proc=proc;
+    readline.createInterface({input:proc.stdout,crlfDelay:Infinity}).on('line', line => {
+      let event; try { event=JSON.parse(line); } catch { return; }
+      const p=this.pending; if (!p) return;
+      if (event.type==='extension_ui_request') {
+        if (event.method==='notify') { if (event.message) p.text.push(event.message); return; }
+        if (!approval.interactive_methods.includes(event.method)) return;
+        if (event.method!=='confirm' || !String(event.title||'').startsWith(approval.title) || typeof event.message!=='string' || this.approval || event.message.length>approval.max_details.qq) { this.respond(event.id,false); return; }
+        const id=event.id;
+        const timer=setTimeout(()=>{ if(this.approval?.id===id) {this.approval=null; this.respond(id,false);} },approval.ttl_seconds*1000);
+        this.approval={id,timer};
+        Promise.resolve().then(()=>this.sendApproval(`${approval.label}\n${event.message}\n\n回复“同意”或“拒绝”。`)).catch(()=>{if(this.approval?.id===id){clearTimeout(timer);this.approval=null;this.respond(id,false);}});
+      }
+      if (event.type==='response' && event.id==='weixin') {
+        if (!event.success) { this.finish('Pi 处理失败，请检查模型配置或会话。'); this.close(); return; }
+        if (event.data?.disposition==='handled') this.finish(p.text.join('\n'));
+      }
+      if (event.type==='message_end' && event.message?.role==='assistant') {
+        for (const part of event.message.content||[]) if(part.type==='text') p.text.push(part.text);
+        if(event.message.errorMessage) p.errors=true;
+      }
+      if (event.type==='agent_settled') this.finish(p.text.join('\n') || (p.errors ? '模型调用失败，请检查 Pi 模型配置。' : 'Pi 没有返回文本。'));
+    });
+    const died=()=>{ if(this.proc===proc){this.proc=null;this.finish('Pi 后端已退出，请重试。');} };
+    proc.on('error',died); proc.on('exit',died);
+  }
+  finish(text) { if(this.pending){const p=this.pending;this.pending=null;clearTimeout(p.timer);p.resolve(text);} }
+  ask(text) {
+    if(this.pending) return Promise.resolve('任务正在处理中，请稍后再试。');
+    if(!this.proc) this.start();
+    return new Promise(resolve=>{ const timer=setTimeout(()=>{this.finish('任务超时，已停止。');this.close();},1800000); this.pending={resolve,timer,text:[],errors:false}; this.proc.stdin.write(JSON.stringify({id:'weixin',type:'prompt',message:text})+'\n',err=>{if(err){this.finish('无法连接 Pi，请重试。');this.close();}}); });
+  }
+  close() { if(this.approval){clearTimeout(this.approval.timer);this.respond(this.approval.id,false);this.approval=null;} const p=this.proc;this.proc=null;if(p) p.kill('SIGTERM');this.finish('Pi 后端已停止。'); }
+}
+module.exports={WeixinPi};

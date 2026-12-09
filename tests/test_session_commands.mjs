@@ -250,6 +250,13 @@ assert.match(await run("schedule", "once 5m"), /定时内容不能为空/, "an e
   assert.match(service, /bridges.*notify\.py/, "the reminder is sent by this platform's own entry point");
   assert.match(timer, /OnActiveSec=5m|OnCalendar/, "the trigger is a real time expression");
 
+  process.env.PI_PLATFORM = 'weixin';
+  reply.length = 0;
+  await schedCommands.get('schedule').handler('once 5m 微信提醒', ctx);
+  assert.match(reply.join('\n'), /当前平台不支持定时任务/);
+  assert.deepEqual((await readdir(units)).sort(), written, '微信不得创建其他平台的提醒');
+  process.env.PI_PLATFORM = 'telegram';
+
   // A daily reminder uses a calendar expression instead of an offset.
   reply.length = 0;
   await schedCommands.get("schedule").handler("daily 09:30 提醒我喝水", ctx);

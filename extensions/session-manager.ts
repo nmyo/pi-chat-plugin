@@ -60,7 +60,7 @@ const PLATFORM_SENDER: Record<string, {file: string; args: string}> = {
 };
 
 function schedulePlatform(): string {
-  return process.env.PI_PLATFORM === "qq" ? "qq" : "telegram";
+  return process.env.PI_PLATFORM || "telegram";
 }
 
 function parseDelay(value: string): number | undefined {

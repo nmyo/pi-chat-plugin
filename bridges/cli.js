@@ -25,6 +25,8 @@ const USAGE = `pi-chat-bridge <command> [options]
 Run the bridges:
   telegram              Run the Telegram bridge
   qq                    Run the QQ bridge
+  weixin                Run the Weixin bridge
+  weixin-login          Bind Weixin with a QR code
   status                Print the system status report
 
 Set up and verify (safe to run repeatedly, never prompts):
@@ -35,7 +37,7 @@ Set up and verify (safe to run repeatedly, never prompts):
 
 Options:
   --json                Machine-readable output (doctor, init, selftest)
-  --platform <name>     Limit doctor/selftest to telegram or qq (repeatable)
+  --platform <name>     Limit doctor/selftest to telegram, qq or weixin (repeatable)
   --config <path>       Path to platforms.json (same as PI_PLATFORM_CONFIG)
   --defaults <path>     Path to pi-defaults.json (same as PI_DEFAULTS_FILE)
   --force               Overwrite existing files in init
@@ -194,16 +196,22 @@ function initCommand(options) {
 // because a token is rejected by the platform. Starting it for a few seconds and
 // watching for an early exit catches that class of failure without a real message.
 async function selftestCommand(options) {
-  const platforms = options.platforms.length ? options.platforms : ['telegram', 'qq'];
+  let settings;
+  try { settings = readSettings(); } catch { settings = {}; }
+  const platforms = options.platforms.length ? options.platforms : ['telegram', 'qq', ...(settings.weixin ? ['weixin'] : [])];
   const entries = [];
   for (const platform of platforms) {
-    if (platform !== 'telegram' && platform !== 'qq') {
+    if (!['telegram', 'qq', 'weixin'].includes(platform)) {
       entries.push({platform, started: false, reason: `未知平台 ${platform}`});
+      continue;
+    }
+    if (platform === 'weixin' && settings.weixin?.state_dir && fs.existsSync(path.join(settings.weixin.state_dir, 'bridge.lock'))) {
+      entries.push({platform, started: false, reason: '微信状态目录中存在桥接锁；请先确认服务已停止并检查残留锁，再运行自检'});
       continue;
     }
     const script = platform === 'telegram'
       ? [config.python, path.join(ROOT, 'bridges', 'telegram.py')]
-      : [config.node, path.join(ROOT, 'bridges', 'qq.js')];
+      : [config.node, path.join(ROOT, 'bridges', platform === 'weixin' ? 'weixin.js' : 'qq.js')];
     if (!fs.existsSync(script[1])) {
       entries.push({platform, started: false, reason: `缺少 ${script[1]}`});
       continue;
@@ -283,7 +291,8 @@ async function main() {
     case 'selftest': return selftestCommand(options);
     case 'check': return checkCommand(options);
     case 'status': return run(config.python, [path.join(ROOT, 'shared', 'status.py')]);
-    case 'telegram': case 'qq': {
+    case 'weixin-login': return run(config.node, [path.join(ROOT, 'bridges', 'weixin-login.js')]);
+    case 'telegram': case 'qq': case 'weixin': {
       // A published copy has no pi-defaults.json until the host is set up;
       // failing here explains what to do instead of letting the bridge fail later.
       const defaults = process.env.PI_DEFAULTS_FILE || path.join(ROOT, 'pi-defaults.json');
@@ -293,7 +302,7 @@ async function main() {
       }
       return command === 'telegram'
         ? run(config.python, [path.join(ROOT, 'bridges', 'telegram.py')])
-        : run(config.node, [path.join(ROOT, 'bridges', 'qq.js')]);
+        : run(config.node, [path.join(ROOT, 'bridges', command === 'weixin' ? 'weixin.js' : 'qq.js')]);
     }
     default:
       console.error(`Unknown command: ${command}`);

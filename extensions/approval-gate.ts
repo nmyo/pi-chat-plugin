@@ -9,7 +9,7 @@ import { join } from 'node:path';
 // fallback keeps the extension usable when loaded standalone.
 const AGENT_DIR = (process.env.PI_AGENT_DIR || '/root/.pi/agent').replace(/\\/g, '/');
 const SECRET_FILES = ['auth.json', 'models.json', 'models-store.json'];
-const SECRET_PATHS = SECRET_FILES.map((name) => AGENT_DIR + '/' + name);
+const SECRET_PATHS = [...SECRET_FILES.map((name) => AGENT_DIR + '/' + name), AGENT_DIR + '/chat-bridge/credentials'];
 // Names may be split or interpolated, so match the file name shape too.
 const SECRET_NAME = /(auth|models|models-store)["'\s+]*\.?["'\s+]*json|PI_CODING_AGENT_DIR/i;
 
@@ -53,6 +53,7 @@ export const AUTO_COMMANDS = ['pwd', 'id -u'];
 function mentionsSecret(command: string): boolean {
   return SECRET_PATHS.some((p) => command.includes(p)) ||
     SECRET_FILES.some((name) => command.includes(name)) ||
+    command.includes('chat-bridge/credentials') ||
     /PI_CODING_AGENT_DIR/.test(command) ||
     // A wildcard in the agent directory reaches the protected files without
     // naming any of them, so this gate has to see it too -- otherwise it returns

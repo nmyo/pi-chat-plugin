@@ -35,6 +35,12 @@ await check('reading a protected file is refused', () => {
   }
 });
 
+await check('platform credentials cannot be read or modified by tools', () => {
+  const path = '/root/.pi/agent/chat-bridge/credentials/qq-secret';
+  for (const tool of ['read','write','edit']) assert.equal(action(tool,{path}),'refuse');
+  assert.equal(action('bash',{command:`cat ${path}`}),'refuse');
+});
+
 await check('reading an ordinary file is allowed', () => {
   assert.equal(action('read', {path: '/etc/hosts'}), 'allow');
 });
