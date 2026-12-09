@@ -7,20 +7,19 @@ const platform = process.argv.at(-1);
 if (!['telegram','qq','weixin'].includes(platform)) throw new Error('Unsupported platform');
 const {config, readSettings} = require('./lib/config');
 const settings = readSettings();
-// A published copy ships pi-defaults.example.json; the installer copies it to
-// pi-defaults.json and edits the paths. Reading the example by mistake would hide
-// the fact that nothing was configured, so the file is required.
 const defaultsFile = process.env.PI_DEFAULTS_FILE || path.join(__dirname, 'pi-defaults.json');
-if (!fs.existsSync(defaultsFile)) {
-  throw new Error(`Missing ${defaultsFile}. Copy pi-defaults.example.json to pi-defaults.json and set node, cli, work_dir and agent_dir for this host.`);
-}
-const common = {...JSON.parse(fs.readFileSync(defaultsFile,'utf8')), ...(settings.common || {})};
+const overrides = fs.existsSync(defaultsFile) ? JSON.parse(fs.readFileSync(defaultsFile,'utf8')) : {};
+const findPi = () => (process.env.PATH || '').split(path.delimiter).filter(Boolean).map(dir=>path.resolve(dir,'pi')).find(file=>{try {fs.accessSync(file,fs.constants.X_OK); return fs.statSync(file).isFile();} catch {return false;}});
+const common = {node:process.execPath, cli:findPi(), work_dir:require('os').homedir(), agent_dir:config.agentDir, ...overrides, ...(settings.common || {})};
+const directPi = !overrides.cli && !settings.common?.cli;
 const session = settings[platform]?.session_dir;
-if (!session || !['node','cli','work_dir','agent_dir','provider','model'].every(k=>typeof common[k]==='string' && common[k])) throw new Error('Incomplete Pi configuration');
+if (!common.cli) {console.error('找不到 Pi，请先安装 Pi 并确保 pi 在服务的 PATH 中。'); process.exit(1);}
+if (!session || !['node','cli','work_dir','agent_dir'].every(k=>typeof common[k]==='string' && common[k])) {console.error('Pi 启动配置不完整，请检查平台会话目录和可选覆盖配置。'); process.exit(1);}
 // Explicit bridge configuration wins over the built-in defaults.
 const configuredEndpoints = (() => { try { return JSON.parse(process.env.PI_MODEL_ENDPOINTS || '{}'); } catch { return {}; } })();
 const modelEndpoints = Object.fromEntries(Object.entries(common.models || {}).filter(([, p]) => p?.baseUrl).map(([id, p]) => [id, p.baseUrl]));
-const args = [common.cli,'--mode','rpc'];
+const executable = directPi ? common.cli : common.node;
+const args = directPi ? ['--mode','rpc'] : [common.cli,'--mode','rpc'];
 // Both bridges share one model record: Pi writes it on every switch and this
 // launcher reads it on every start, so a switch made either side is visible to the
 // other. The file holds no credentials; a missing or unreadable record falls back
@@ -32,7 +31,7 @@ const selectedModel = (() => {
   try {
     const state = JSON.parse(fs.readFileSync(modelStateFile, 'utf8'));
     const provider = state?.provider, model = state?.model;
-    const known = provider === common.provider || (common.models && Object.hasOwn(common.models, provider));
+    const known = !common.provider || provider === common.provider || (common.models && Object.hasOwn(common.models, provider));
     // Only a record that names a provider and model can drive a launch.
     if (typeof provider !== 'string' || typeof model !== 'string' || !provider || !model || !known) return undefined;
     return {provider, model};
@@ -61,9 +60,10 @@ args.push('--append-system-prompt', SECRET_INSTRUCTION + replyTo + scheduleRule 
 // Built-in extensions stay loaded so settings' defaultTools (for example
 // codemode) take effect; the bridge extensions are added on top.
 for (const extension of require('./package.json').pi.extensions) args.push('-e', path.resolve(__dirname, extension));
-args.push('--no-mcp','--no-skills','--no-prompt-templates','--no-context-files','--agent-dir',common.agent_dir,'--session-dir',session,'--continue','--provider',activeProvider,'--model',activeModel);
+args.push('--no-mcp','--no-skills','--no-prompt-templates','--no-context-files','--agent-dir',common.agent_dir,'--session-dir',session,'--continue');
+if (activeProvider && activeModel) args.push('--provider',activeProvider,'--model',activeModel);
 if (process.argv[2] === '--describe') {
-  console.log(JSON.stringify({executable:common.node,args,cwd:common.work_dir,model_switch:{platform,endpoints:{...modelEndpoints,...configuredEndpoints},provider:activeProvider,model:activeModel},model_state:{file:modelStateFile,used:!!selectedModel}}));
+  console.log(JSON.stringify({executable,args,cwd:common.work_dir,model_switch:{platform,endpoints:{...modelEndpoints,...configuredEndpoints},provider:activeProvider,model:activeModel},model_state:{file:modelStateFile,used:!!selectedModel}}));
 } else {
     // The extensions read their locations from the environment, so the published
   // package does not depend on one host layout.
@@ -71,8 +71,7 @@ if (process.argv[2] === '--describe') {
     ...process.env,
     PI_APPROVAL_HOST_READY: '1',
     PI_MODEL_ENDPOINTS: JSON.stringify({...modelEndpoints, ...configuredEndpoints}),
-    PI_DEFAULT_PROVIDER: activeProvider,
-    PI_DEFAULT_MODEL: activeModel,
+    ...(activeProvider && activeModel ? {PI_DEFAULT_PROVIDER: activeProvider, PI_DEFAULT_MODEL: activeModel} : {}),
     PI_PLATFORM: platform,
     PI_MODEL_STATE_FILE: modelStateFile,
     PI_AGENT_DIR: config.agentDir,
@@ -81,7 +80,7 @@ if (process.argv[2] === '--describe') {
     PI_NODE: common.node,
     PI_PYTHON: config.python,
   };
-  const child = spawn(common.node,args,{cwd:common.work_dir,env:childEnv,stdio:'inherit'});
+  const child = spawn(executable,args,{cwd:common.work_dir,env:childEnv,stdio:'inherit'});
   child.on('error',()=>{console.error('Pi process failed to start');process.exitCode=1;});
   child.on('exit',(code,signal)=>{ if(signal) process.kill(process.pid,signal); else process.exitCode=code ?? 1; });
   for (const signal of ['SIGTERM','SIGINT','SIGHUP']) process.on(signal,()=>child.kill(signal));

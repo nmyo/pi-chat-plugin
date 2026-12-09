@@ -24,7 +24,7 @@ pi-chat-bridge selftest # 真的启动每个已配置的桥接，几秒内退出
 
 **agent 的工作流**（每一步都能自己判断成败）：
 
-1. `pi-chat-bridge init --json` —— 自动探测 `node`、Pi CLI、`work_dir`、`agent_dir`，写出 `pi-defaults.json` 与 `platforms.json`（后者权限 0600，因为里面有用户 ID 和路径）。已存在的文件不覆盖，要覆盖得显式 `--force`。
+1. `pi-chat-bridge init --json` —— 写出空的可选启动覆盖配置和平台配置骨架（后者权限 0600）。启动参数运行时自动发现；已存在的文件不覆盖，要覆盖得显式 `--force`。
 2. `pi-chat-bridge doctor --json` —— 读 `failed` 数组逐条修。每条失败都带 `fix` 字段说明下一步。
 3. 改 `platforms.json`、装 systemd unit、`systemctl enable --now`。
 4. `pi-chat-bridge selftest --json` —— 这一步才真的验证「能跑」：它会启动桥接等几秒，如果几秒内就退出，说明配置或凭据有问题，`stderr` 字段里带着桥接自己说的原因。
@@ -66,42 +66,7 @@ npm install
 
 ## 2. Pi 启动参数
 
-包内不带 `pi-defaults.json`——每台机器的 Node、Pi CLI 和 agent 目录都不同。从示例复制：
-
-```bash
-cp "$BRIDGE/pi-defaults.example.json" "$BRIDGE/pi-defaults.json"
-```
-
-编辑 `pi-defaults.json`：
-
-```json
-{
-  "node": "/usr/bin/node",
-  "cli": "/usr/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js",
-  "work_dir": "/home/you",
-  "agent_dir": "/root/.pi/agent",
-  "provider": "anthropic",
-  "model": "claude-sonnet-4-5",
-  "models": {}
-}
-```
-
-| 键 | 说明 |
-| --- | --- |
-| `node` | 运行 Pi 的 Node 可执行文件，建议绝对路径 |
-| `cli` | Pi 的 `dist/cli.js` 绝对路径 |
-| `work_dir` | Pi 进程工作目录，模型读写文件以此为根 |
-| `agent_dir` | Pi 的 agent 目录，含 `auth.json` 等凭据 |
-| `provider` / `model` | 默认模型，之后可用 `/aimodel` 切换 |
-| `models` | 各 provider 的 `baseUrl` 覆盖，留空表示用 Pi 自带配置 |
-
-确认路径存在：
-
-```bash
-test -x "$(node -p "require('$BRIDGE/pi-defaults.json').node")" && echo node ok
-test -f "$(node -p "require('$BRIDGE/pi-defaults.json').cli")" && echo cli ok
-test -d "$(node -p "require('$BRIDGE/pi-defaults.json').agent_dir")" && echo agent ok
-```
+桥接启动时从服务环境的 `PATH` 查找 `pi`，使用当前用户主目录和 Pi agent 目录，默认模型由 Pi 选择，无需手动设置启动参数。若使用 systemd，确保该服务的 `PATH` 能找到 `pi`。高级部署可用 `pi-defaults.json` 或平台配置的 `common` 覆盖自动值。
 
 ## 3. 平台凭据
 

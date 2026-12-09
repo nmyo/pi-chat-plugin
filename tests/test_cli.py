@@ -42,14 +42,15 @@ class CliTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn('Unknown command', result.stderr)
 
-    def test_a_missing_defaults_file_is_reported_before_anything_starts(self):
-        # The published package has no pi-defaults.json until the installer writes
-        # one, so this is the first thing a fresh user sees.
-        missing = '/tmp/definitely-not-here/pi-defaults.json'
-        result = run('telegram', env={'PI_DEFAULTS_FILE': missing})
+    def test_missing_defaults_reaches_isolated_platform_config_check(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            result = run('telegram', env={'PI_DEFAULTS_FILE': tmp + '/missing-defaults',
+                                         'PI_PLATFORM_CONFIG': tmp + '/missing-platform',
+                                         'PI_AGENT_DIR': tmp, 'PI_BRIDGE_STATE_DIR': tmp})
         self.assertEqual(result.returncode, 1)
-        self.assertIn('Missing', result.stderr)
-        self.assertIn('pi-defaults.example.json', result.stderr)
+        self.assertIn('missing-platform', result.stderr)
+        self.assertNotIn('missing-defaults', result.stderr)
 
     def test_status_does_not_need_a_defaults_file(self):
         # `status` reports on the host, so requiring platform config first would make

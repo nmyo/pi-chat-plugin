@@ -20,6 +20,25 @@ class LaunchContractTests(unittest.TestCase):
         for entry in entries:
             self.assertTrue((ROOT / entry).is_file(), entry)
 
+    def test_launch_discovers_pi_without_defaults_or_forcing_a_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cli = root / 'pi'
+            cli.write_text('#!/usr/bin/env node\n', encoding='utf-8')
+            cli.chmod(0o755)
+            env = dict(os.environ, PATH=tmp, HOME=tmp, PI_AGENT_DIR=tmp,
+                       PI_DEFAULTS_FILE=str(root / 'missing.json'),
+                       PI_MODEL_STATE_FILE=str(root / 'missing-state'),
+                       PI_BRIDGE_CONFIG=json.dumps({'telegram': {'session_dir': str(root / 'session')}}))
+            result = subprocess.run([NODE, str(ROOT / 'pi-launch.js'), '--describe', 'telegram'], env=env, capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            spec = json.loads(result.stdout)
+            self.assertEqual(spec['executable'], str(cli))
+            self.assertEqual(spec['args'][:2], ['--mode', 'rpc'])
+            self.assertEqual(spec['args'][spec['args'].index('--agent-dir')+1], tmp)
+            self.assertNotIn('--provider', spec['args'])
+            self.assertNotIn('--model', spec['args'])
+
     def test_launch_uses_common_pi_settings_and_platform_session(self):
         # A checkout has no pi-defaults.json (per-host, gitignored), so the test
         # writes a throwaway one instead of depending on the developer's host.

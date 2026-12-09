@@ -35,7 +35,7 @@ class Config:
         # Derived from state_dir, so an overridden state directory never leaves
         # uploads behind in the legacy location.
         self.uploads_dir = _env_path("PI_BRIDGE_UPLOADS_DIR", self.state_dir / "uploads")
-        self.agent_dir = _env_path("PI_AGENT_DIR", "/root/.pi/agent")
+        self.agent_dir = _env_path("PI_AGENT_DIR", _env_path("PI_CODING_AGENT_DIR", Path.home() / ".pi" / "agent"))
         self.node = os.environ.get("PI_NODE", "node")
         self.python = os.environ.get("PI_PYTHON", "/usr/bin/python3")
         self.model_state_file = _env_path("PI_MODEL_STATE_FILE", self.state_dir / "model-state.json")

@@ -116,7 +116,7 @@ class DoctorReportsReadiness(CliContract):
         result, report = self.doctor()
         self.assertEqual(result.returncode, 1)
         self.assertFalse(report['ok'])
-        self.assertIn('defaults', report['failed'])
+        self.assertNotIn('defaults', report['failed'])
         self.assertIn('platform-config', report['failed'])
         # Every failing item must carry a next step; "it is broken" alone is not
         # actionable for an agent.
@@ -229,12 +229,10 @@ class InitWritesSkeletons(CliContract):
         self.assertIn('telegram', settings)
         self.assertIn('token_file', settings['telegram'])
 
-    def test_init_detects_interpreters_instead_of_guessing(self):
+    def test_init_leaves_launch_settings_to_automatic_discovery(self):
         self.cli('init', '--json')
         defaults = json.loads(self.defaults.read_text(encoding='utf-8'))
-        self.assertEqual(defaults['node'], subprocess.run(
-            ['node', '-e', 'process.stdout.write(process.execPath)'],
-            capture_output=True, text=True).stdout)
+        self.assertEqual(defaults, {})
 
     def test_init_never_overwrites_without_force(self):
         self.write_config({'telegram': {'user_id': 424242, 'token_file': '/x', 'session_dir': '/y'}})
@@ -319,9 +317,10 @@ class UsageErrors(CliContract):
     def test_options_are_read_before_the_command_uses_them(self):
         """--defaults must affect the run; read too late it silently does nothing."""
         alt = self.dir / 'other-defaults.json'
+        alt.write_text('{}', encoding='utf-8')
         result = self.cli('doctor', '--json', '--defaults', str(alt))
         report = json.loads(result.stdout)
-        self.assertIn('defaults', report['failed'])
+        self.assertNotIn('defaults', report['failed'])
         details = [item['detail'] for item in report['items'] if item['id'] == 'defaults']
         self.assertTrue(any(str(alt) in detail for detail in details), details)
 

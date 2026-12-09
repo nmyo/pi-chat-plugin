@@ -32,34 +32,11 @@ pi install .
 
 ### 1. Pi 启动参数
 
-安装包不带 `pi-defaults.json`（其中是本机路径）。从示例复制并改成你的机器：
-
-```bash
-cp pi-defaults.example.json pi-defaults.json
-```
-
-```json
-{
-  "node": "/usr/bin/node",
-  "cli": "/usr/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js",
-  "work_dir": "/home/you",
-  "agent_dir": "/root/.pi/agent",
-  "provider": "your-provider",
-  "model": "your-model"
-}
-```
-
-| 键 | 含义 |
-| --- | --- |
-| `node` | 运行 Pi 的 Node 可执行文件 |
-| `cli` | Pi 的 `cli.js` 路径 |
-| `work_dir` | Pi 进程的工作目录 |
-| `agent_dir` | Pi 的 agent 目录（含受保护的凭据文件） |
-| `provider` / `model` | 默认模型；可被 `/aimodel` 或 Pi 内切换覆盖 |
+桥接自动从运行环境的 `PATH` 查找 `pi`，使用当前用户的主目录、Pi agent 目录和 Pi 默认模型；普通用户无需填写 Pi 启动参数。服务环境也必须能在 `PATH` 中找到 `pi`。已有 `pi-defaults.json` 或平台配置的 `common` 仍作为高级覆盖配置使用。
 
 ### 2. 平台凭据
 
-`platforms.json`（默认 `/etc/pi-chat-bridge/platforms.json`，权限 0600）：
+平台配置文件 `platforms.json`（默认 `/etc/pi-chat-bridge/platforms.json`，权限 0600）只保存配置和路径，**不是凭据存放目录**：
 
 ```json
 {

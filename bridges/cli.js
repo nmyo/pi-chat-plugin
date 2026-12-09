@@ -135,21 +135,11 @@ function initCommand(options) {
   const defaultsPath = process.env.PI_DEFAULTS_FILE || path.join(ROOT, 'pi-defaults.json');
   const platformPath = config.platformConfig;
 
-  const piCli = ['/root/.pi/agent/bin/pi', '/usr/local/bin/pi', '/usr/bin/pi']
-    .find((candidate) => { try { return fs.statSync(candidate).isFile(); } catch { return false; } });
-  const defaults = {
-    node: process.execPath,
-    cli: piCli || '',
-    work_dir: os.homedir(),
-    agent_dir: process.env.PI_AGENT_DIR || path.join(os.homedir(), '.pi', 'agent'),
-    provider: '',
-    model: '',
-    models: {},
-  };
+  const defaults = {};
   const platforms = {
     telegram: {
       user_id: 0,
-      token_file: path.join(defaults.agent_dir, 'chat-bridge', 'credentials', 'telegram-token'),
+      token_file: path.join(config.agentDir, 'chat-bridge', 'credentials', 'telegram-token'),
       session_dir: path.join(config.stateDir, 'sessions'),
     },
   };
@@ -182,9 +172,7 @@ function initCommand(options) {
       console.log(`${item.written ? '写入' : '跳过'}  ${item.path}${item.reason ? `（${item.reason}）` : ''}`);
     }
     const todo = [];
-    if (!defaults.cli) todo.push('在 pi-defaults.json 里填 cli（Pi 的可执行文件路径）');
-    todo.push('在 Pi 本机终端使用 /tg 设置 Telegram 凭据');
-    todo.push('把 telegram.user_id 改成你的数字用户 ID');
+    todo.push('在 Pi 本机终端使用 /tg 设置 Telegram 凭据和授权用户 ID');
     console.log('\n接下来：\n- ' + todo.join('\n- '));
     console.log('\n完成后运行：pi-chat-bridge doctor --json');
   }
@@ -293,13 +281,6 @@ async function main() {
     case 'status': return run(config.python, [path.join(ROOT, 'shared', 'status.py')]);
     case 'weixin-login': console.error('请在 Pi 本机终端使用 /wx 设置微信凭据。'); return 1;
     case 'telegram': case 'qq': case 'weixin': {
-      // A published copy has no pi-defaults.json until the host is set up;
-      // failing here explains what to do instead of letting the bridge fail later.
-      const defaults = process.env.PI_DEFAULTS_FILE || path.join(ROOT, 'pi-defaults.json');
-      if (!fs.existsSync(defaults)) {
-        console.error(`Missing ${defaults}. Run pi-chat-bridge init, or copy pi-defaults.example.json and edit it for this host.`);
-        return 1;
-      }
       return command === 'telegram'
         ? run(config.python, [path.join(ROOT, 'bridges', 'telegram.py')])
         : run(config.node, [path.join(ROOT, 'bridges', command === 'weixin' ? 'weixin.js' : 'qq.js')]);
