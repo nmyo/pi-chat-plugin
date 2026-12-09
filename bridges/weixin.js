@@ -8,11 +8,12 @@ const {config,readSettings}=require('../lib/config');
 const {createHandler}=require('./weixin-core');
 const {WeixinPi}=require('./weixin-rpc');
 const {acquire}=require('./weixin-lock');
+const {validateCredentialPath}=require('../lib/credentials');
 const ROOT=path.join(__dirname,'..');
 async function main() {
   const settings=readSettings(), platform=settings.weixin;
   if(!platform?.account_file || !platform?.session_dir || !platform?.state_dir) throw Error('微信配置缺少 account_file、session_dir 或 state_dir，请查阅 README。');
-  const account=JSON.parse(fs.readFileSync(platform.account_file,'utf8'));
+  const account=JSON.parse(fs.readFileSync(validateCredentialPath(config.agentDir,platform.account_file),'utf8'));
   if(!account.owner || !account.token || !account.baseUrl) throw Error('微信账号文件不完整，请先扫码绑定。');
   fs.mkdirSync(platform.state_dir,{recursive:true,mode:0o700});
   const cursorPath=path.join(platform.state_dir,'cursor.json');

@@ -42,10 +42,14 @@ class StartupProblemsAreReadable(unittest.TestCase):
         self.dir = Path(self.tmp.name)
         self.state = self.dir / 'state'
         self.state.mkdir()
+        self.credentials = self.dir / 'chat-bridge' / 'credentials'
+        self.credentials.mkdir(parents=True, mode=0o700)
+        self.credentials.parent.chmod(0o700)
 
     def base_env(self, config_path):
         return {
             'PI_PLATFORM_CONFIG': str(config_path),
+            'PI_AGENT_DIR': str(self.dir),
             'PI_BRIDGE_STATE_DIR': str(self.state),
             'PI_MODEL_STATE_FILE': str(self.state / 'model-state.json'),
             'PI_MEMORY_FILE': str(self.state / 'memory.json'),
@@ -103,15 +107,16 @@ class StartupProblemsAreReadable(unittest.TestCase):
         path = self.dir / 'platforms.json'
         path.write_text(json.dumps({'telegram': {
             'user_id': 1,
-            'token_file': str(self.dir / 'absent-token'),
+            'token_file': str(self.credentials / 'absent-token'),
             'session_dir': str(self.state),
         }}), encoding='utf-8')
         result = run_bridge('telegram', self.base_env(path))
         self.assert_readable_failure(result, mentions='absent-token')
 
     def test_empty_credential_file_is_not_accepted(self):
-        token = self.dir / 'token'
+        token = self.credentials / 'token'
         token.write_text('', encoding='utf-8')
+        token.chmod(0o600)
         path = self.dir / 'platforms.json'
         path.write_text(json.dumps({'telegram': {
             'user_id': 1,
@@ -126,7 +131,7 @@ class StartupProblemsAreReadable(unittest.TestCase):
         env = self.base_env(self.dir / 'unused.json')
         env['PI_BRIDGE_CONFIG'] = json.dumps({'telegram': {
             'user_id': 1,
-            'token_file': str(self.dir / 'absent-inline'),
+            'token_file': str(self.credentials / 'absent-inline'),
             'session_dir': str(self.state),
         }})
         result = run_bridge('telegram', env)

@@ -12,11 +12,11 @@
 
 ## 本机凭据设置
 
-凭据目录默认在 Pi agent 目录的 `chat-bridge/credentials/`，目录权限 700、文件权限 600；审批门禁拒绝直接读取或修改该目录中的凭据。`/qq`、`/tg`、`/wx` 扩展命令仅供交互式本机终端，不能通过 RPC 平台调用；更改后需重启对应桥接。测试：`tests/test_credentials.js`、`tests/test_credential_commands.js`、`tests/test_credentials_terminal.js`。首次安装需让 Pi 自动发现 `extensions/credentials.ts`；运行中的终端执行 `/reload` 后可使用。
+凭据目录默认在 Pi agent 目录的 `chat-bridge/credentials/`，目录权限 700、文件权限 600；审批门禁拒绝直接读取或修改该目录中的凭据。`/qq`、`/tg`、`/wx` 扩展命令仅供交互式本机终端，不能通过 RPC 平台调用；QQ 和 Telegram 各用一个文件原子替换凭据；从旧格式切换后，仅清理统一目录内未被其他平台引用的旧普通文件。更改后需重启对应桥接。测试：`tests/test_credentials.js`、`tests/test_credential_commands.js`、`tests/test_credentials_terminal.js`。用 `pi install` 安装后自动发现扩展；运行中的终端执行 `/reload` 后可使用。隔离安装和 RPC 命令发现测试：`tests/test_pi_package_install.py`。
 
 ## 微信实验性桥接
 
-`pi-chat-bridge weixin` 通过独立进程、独立会话和 Pi RPC 接收绑定者的私聊文本；微信暂不支持定时任务，不能回退到其他平台发送；`/status` 使用共享系统状态实现，不调用模型。审批请求通过微信送达，授权回复只处理当前待审批请求。消息游标先于执行保存，崩溃可能丢失未处理消息；暂不支持附件及其他平台完整命令。`pi-chat-bridge weixin-login` 提供扫码绑定，拒绝覆盖已有账号。测试：`tests/test_weixin_bridge.js`、`tests/test_weixin_rpc.js`、`tests/test_weixin_login.js`；真实审批和扫码尚未验证。
+`pi-chat-bridge weixin` 通过独立进程、独立会话和 Pi RPC 接收绑定者的私聊文本；微信暂不支持定时任务，不能回退到其他平台发送；`/status` 使用共享系统状态实现，不调用模型。审批请求通过微信送达，授权回复只处理当前待审批请求。消息游标先于执行保存，崩溃可能丢失未处理消息；暂不支持附件及其他平台完整命令。通过 Pi 本机终端的 `/wx` 扫码绑定或重新绑定；重新绑定在扫码成功后原子替换现有账号文件，失败时保留原文件，但微信侧可能已使旧绑定失效。旧的独立扫码入口已停用。测试：`tests/test_weixin_bridge.js`、`tests/test_weixin_rpc.js`、`tests/test_weixin_login.js`。
 
 ## 1. 文字对话
 

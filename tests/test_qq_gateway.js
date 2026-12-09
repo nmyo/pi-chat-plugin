@@ -25,6 +25,12 @@ class FakeWebSocket {
 // temp directory, never the host's state dir.
 const uploadsRoot = fs.mkdtempSync(require('node:os').tmpdir() + '/qqgw-');
 process.env.PI_BRIDGE_UPLOADS_DIR = uploadsRoot;
+const path = require('node:path');
+const credentials = path.join(uploadsRoot,'chat-bridge','credentials');
+fs.mkdirSync(credentials,{recursive:true,mode:0o700});
+for (const [name,value] of [['id','dummy'],['secret','dummy'],['owner','owner']]) fs.writeFileSync(path.join(credentials,name),value,{mode:0o600});
+process.env.PI_AGENT_DIR = uploadsRoot;
+const qqConfig = {qq:{appid_file:path.join(credentials,'id'),secret_file:path.join(credentials,'secret'),user_openid_file:path.join(credentials,'owner'),session_dir:uploadsRoot}};
 // The oversized-image case writes a 21MB file, and /tmp is a small tmpfs here, so a
 // run that left it behind made the next run fail with ENOSPC. Removed on every exit
 // path, including a failed assertion.
@@ -103,7 +109,7 @@ const context = {__dirname: require('node:path').join(__dirname, '..', 'bridges'
 // The bridge resolves its config through lib/config.js, which reads the real
 // environment. Point it at the fake platform record so the test never touches
 // the host's credentials.
-process.env.PI_BRIDGE_CONFIG = JSON.stringify({qq:{appid_file:'/fake/id',secret_file:'/fake/secret',user_openid_file:'/fake/owner',session_dir:'/tmp'}});
+process.env.PI_BRIDGE_CONFIG = JSON.stringify(qqConfig);
 vm.runInNewContext(fs.readFileSync(__dirname+'/../bridges/qq.js','utf8'),context,{filename:'qq.js'});
 const tick = () => new Promise(r=>setTimeout(r,20));
 (async()=>{

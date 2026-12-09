@@ -15,6 +15,7 @@ from pathlib import Path
 # file is imported from.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from lib.config import read_settings
+from lib.credential_path import validate_credential_path
 # Telegram rejects messages longer than 4096 characters; chunk below that.
 CHUNK = 3500
 # The same sentence the QQ bridge sends when a turn produced nothing: an empty
@@ -29,15 +30,26 @@ _token = None
 def load_config():
     global _settings
     if _settings is None:
-        _settings = read_settings()['telegram']
+        _settings = dict(read_settings()['telegram'])
+        if _settings.get('credentials_file'):
+            with open(validate_credential_path(_settings['credentials_file']), encoding='utf-8') as handle:
+                credentials = json.load(handle)
+            if not isinstance(credentials.get('token'), str) or not credentials['token'].strip() or not isinstance(credentials.get('userId'), int) or isinstance(credentials['userId'], bool) or credentials['userId'] <= 0:
+                raise ValueError('Telegram 凭据无效，请在 Pi 本机终端使用 /tg 设置')
+            _settings['user_id'] = credentials['userId']
+            _settings['_managed_token'] = credentials['token']
     return _settings
 
 
 def token():
     global _token
     if _token is None:
-        with open(load_config()['token_file'], encoding='utf-8') as handle:
-            _token = handle.read().strip()
+        settings = load_config()
+        if '_managed_token' in settings:
+            _token = settings['_managed_token'].strip()
+        else:
+            with open(validate_credential_path(settings['token_file']), encoding='utf-8') as handle:
+                _token = handle.read().strip()
     return _token
 
 

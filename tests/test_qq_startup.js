@@ -7,6 +7,13 @@ const {PassThrough} = require('node:stream');
 const vm = require('node:vm');
 const fs = require('node:fs');
 const realRequire = require;
+const path = require('node:path');
+const agent = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'qq-agent-'));
+const credentials = path.join(agent, 'chat-bridge', 'credentials');
+fs.mkdirSync(credentials, {recursive:true, mode:0o700});
+for (const name of ['id','secret','owner']) fs.writeFileSync(path.join(credentials,name),'owner',{mode:0o600});
+process.env.PI_AGENT_DIR = agent;
+const qqConfig = {qq:{appid_file:path.join(credentials,'id'),secret_file:path.join(credentials,'secret'),user_openid_file:path.join(credentials,'owner'),session_dir:path.join(agent,'sessions')}};
 const {makeHttps} = require('./fake_https.js');
 
 const logs = [];
@@ -56,7 +63,7 @@ process:{...process, exit(code){ exits++; throw new Error('exit:'+code); }}};
 // The bridge resolves its config through lib/config.js, which reads the real
 // environment. Point it at the fake platform record so the test never touches
 // the host's credentials.
-process.env.PI_BRIDGE_CONFIG = JSON.stringify({qq:{appid_file:'/fake/id',secret_file:'/fake/secret',user_openid_file:'/fake/owner',session_dir:'/tmp'}});
+process.env.PI_BRIDGE_CONFIG = JSON.stringify(qqConfig);
 vm.runInNewContext(fs.readFileSync(__dirname+'/../bridges/qq.js','utf8'), context, {filename:'qq.js'});
 const wait = ms => new Promise(r => setTimeout(r, ms));
 (async () => {

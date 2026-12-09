@@ -32,10 +32,13 @@ export default function(pi: ExtensionAPI) {
   try {
    const agentDir=process.env.PI_AGENT_DIR || process.env.PI_CODING_AGENT_DIR || join(homedir(),'.pi','agent');
    const dir=preflightWeixin({agentDir,config:config.platformConfig});
-   file=join(dir,`weixin-${require('node:crypto').randomBytes(8).toString('hex')}.json`);
+   const settings=JSON.parse(require('node:fs').readFileSync(config.platformConfig,'utf8'));
+   const current=settings.weixin?.account_file;
+   if(current && join(dir,require('node:path').basename(current))!==current) throw Error('现有微信账号不在统一凭据目录');
+   file=current || join(dir,`weixin-${require('node:crypto').randomBytes(8).toString('hex')}.json`);
    const api=await import('../bridges/weixin-api.mjs');
    const {login}=require('../bridges/weixin-login.js');
-   await login({file,api,print:(message:string)=>ctx.ui.notify(message,'info'),input:async(prompt:string)=>await secret(ctx,prompt)});
+   await login({file,api,replace:!!current,print:(message:string)=>ctx.ui.notify(message,'info'),input:async(prompt:string)=>await secret(ctx,prompt)});
    registerWeixin({agentDir,config:config.platformConfig,file});
    ctx.ui.notify('微信绑定已保存；请启动微信桥接服务。','info');
   } catch(e) {console.error('[credentials] 微信绑定失败:',e instanceof Error ? e.name : '未知错误');ctx.ui.notify(file && require('node:fs').existsSync(file) ? `扫码账号已保存但配置更新失败；请将微信 account_file 指向 ${file}，然后启动服务。` : '微信绑定失败，请检查网络及平台配置。','error');}

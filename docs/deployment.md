@@ -33,7 +33,7 @@ pi-chat-bridge selftest # 真的启动每个已配置的桥接，几秒内退出
 **必须停下来找人的三件事**，`doctor --json` 的 `needs_human` 字段会精确点名：
 
 - **拿凭据**：Telegram 要找 @BotFather 建 bot 拿 token；QQ 要去官方开放平台建应用拿 AppID/Secret，还要拿到自己的 openid。涉及账号登录、平台审核、有时要实名，agent 无法代劳。
-- **填凭据本身**：应该由人直接写进文件（`sudo sh -c 'printf %s "…" > /etc/pi-chat-bridge/telegram-token'`），权限 600。不要让 token 经过对话——聊天记录会留存。
+- **填凭据本身**：由人在 Pi 本机终端使用 `/tg`、`/qq` 或 `/wx` 设置；不要将凭据放进对话、命令行参数或日志。
 - **定授权白名单**：`user_id` / owner openid 决定谁能用这个机器人。填错等于开放给陌生人，这是安全决定，要人确认。
 
 **`sudo`**：如果 agent 不是 root 且没有免密 sudo，写 `/etc` 和装 unit 会失败。这不是它能绕过的，需要人给权限或代跑。
@@ -47,6 +47,8 @@ pi-chat-bridge selftest # 真的启动每个已配置的桥接，几秒内退出
 `selftest` 补的是另一类缺口：文件检查全过、但 token 被平台拒绝。那种情况只有真启动才能发现。
 
 ## 1. 安装包
+
+先按 README 使用 `pi install` 安装插件以注册本机凭据命令。桥接 CLI 如需独立使用，也可安装 npm 包：
 
 ```bash
 npm install -g pi-chat-bridge
@@ -103,24 +105,7 @@ test -d "$(node -p "require('$BRIDGE/pi-defaults.json').agent_dir")" && echo age
 
 ## 3. 平台凭据
 
-凭据单独存放，`platforms.json` 只记录路径。这样配置文件可以打日志、可以分享，密钥不会跟着走。
-
-```bash
-sudo install -d -m 700 /etc/pi-chat-bridge
-sudo install -m 600 /dev/null /etc/pi-chat-bridge/telegram-token
-sudo install -m 600 /dev/null /etc/pi-chat-bridge/qq-appid
-sudo install -m 600 /dev/null /etc/pi-chat-bridge/qq-secret
-sudo install -m 600 /dev/null /etc/pi-chat-bridge/qq-owner
-```
-
-写入各自的真实值：
-
-```bash
-sudo sh -c 'printf %s "你的bot token" > /etc/pi-chat-bridge/telegram-token'
-sudo sh -c 'printf %s "你的AppID" > /etc/pi-chat-bridge/qq-appid'
-sudo sh -c 'printf %s "你的AppSecret" > /etc/pi-chat-bridge/qq-secret'
-sudo sh -c 'printf %s "你的openid" > /etc/pi-chat-bridge/qq-owner'
-```
+凭据由 Pi 本机终端命令存放在 agent 目录的 `chat-bridge/credentials/`，`platforms.json` 只记录路径。先配置平台会话目录，再用 `/tg`、`/qq` 输入凭据或 `/wx` 扫码；输入不会显示。修改后重启相应桥接。重新扫码前停止微信服务，旧绑定可能失效。
 
 `platforms.json`：
 
@@ -131,21 +116,18 @@ sudo install -m 600 /dev/null /etc/pi-chat-bridge/platforms.json
 ```json
 {
   "telegram": {
-    "user_id": 123456789,
-    "token_file": "/etc/pi-chat-bridge/telegram-token",
+    "credentials_file": "/root/.pi/agent/chat-bridge/credentials/telegram-credentials.json",
     "session_dir": "/var/lib/pi-chat-bridge/sessions"
   },
   "qq": {
-    "appid_file": "/etc/pi-chat-bridge/qq-appid",
-    "secret_file": "/etc/pi-chat-bridge/qq-secret",
-    "user_openid_file": "/etc/pi-chat-bridge/qq-owner",
+    "credentials_file": "/root/.pi/agent/chat-bridge/credentials/qq-credentials.json",
     "session_dir": "/var/lib/pi-chat-bridge/qq-sessions"
   },
   "common": {}
 }
 ```
 
-- `user_id` / `user_openid_file` 是**授权身份**：只有这个账号的私聊会被处理，其他消息一律忽略。这是唯一的身份验证，务必填对。
+- `/tg` 和 `/qq` 要求输入**授权身份**：只有该账号的私聊会被处理，其他消息一律忽略，务必填对。
 - `session_dir` 两个平台必须不同，否则会共用一个会话历史。
 - `common` 可覆盖 `pi-defaults.json` 的同名键，用于按部署调整而不改文件。
 

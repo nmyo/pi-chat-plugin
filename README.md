@@ -64,21 +64,18 @@ cp pi-defaults.example.json pi-defaults.json
 ```json
 {
   "telegram": {
-    "user_id": 123456789,
-    "token_file": "/root/.pi/agent/chat-bridge/credentials/telegram-token",
+    "credentials_file": "/root/.pi/agent/chat-bridge/credentials/telegram-credentials.json",
     "session_dir": "/var/lib/pi-chat-bridge/sessions"
   },
   "qq": {
-    "appid_file": "/root/.pi/agent/chat-bridge/credentials/qq-appid",
-    "secret_file": "/root/.pi/agent/chat-bridge/credentials/qq-secret",
-    "user_openid_file": "/root/.pi/agent/chat-bridge/credentials/qq-owner",
+    "credentials_file": "/root/.pi/agent/chat-bridge/credentials/qq-credentials.json",
     "session_dir": "/var/lib/pi-chat-bridge/qq-sessions"
   },
   "common": {}
 }
 ```
 
-凭据单独存放在受限文件中，`platforms.json` 只记录路径。`common` 可覆盖 `pi-defaults.json` 的同名键。
+凭据由 Pi 本机终端命令写入受限文件，`platforms.json` 只记录路径；首次设置无需手写 `credentials_file`。`common` 可覆盖 `pi-defaults.json` 的同名键。
 
 ### 3. 启动
 
@@ -91,7 +88,7 @@ systemd 单元示例见 [docs/deployment.md](docs/deployment.md)。
 
 ### 本机终端设置凭据
 
-使用 Pi 的 `pi install` 安装本包后扩展会自动加载；运行中的 Pi 执行 `/reload`。终端使用 `/tg`、`/qq` 输入凭据（输入不回显），或用 `/wx` 扫码绑定。命令拒绝 RPC 与非交互终端；凭据存放在 Pi agent 目录下 `chat-bridge/credentials/`，并在设置时自动创建私有目录。修改后重启相应桥接服务。扫码前须停止微信服务，重新扫码可能使旧绑定失效。
+使用 Pi 的 `pi install` 安装本包后扩展会自动加载；运行中的 Pi 执行 `/reload`。终端使用 `/tg`、`/qq` 输入凭据（输入不回显），或用 `/wx` 扫码绑定。命令拒绝 RPC 与非交互终端；凭据存放在 Pi agent 目录下 `chat-bridge/credentials/`，并在设置时自动创建私有目录。修改后重启相应桥接服务。QQ 和 Telegram 更新会原子替换各自的凭据文件；首次从旧格式切换后，仅删除统一目录内不再被其他平台引用的旧普通文件。扫码前须停止微信服务，重新扫码可能使旧绑定失效。
 
 ### 微信（实验性）
 

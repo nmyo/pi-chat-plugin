@@ -51,7 +51,7 @@ def _credential(read, what, hint):
     return value
 
 
-USER_ID = _credential(lambda: CONFIG['user_id'], 'user_id',
+USER_ID = _credential(lambda: telegram_api.load_config()['user_id'] if CONFIG.get('credentials_file') else CONFIG['user_id'], 'user_id',
                       '填你的数字用户 ID，不是用户名。')
 # Credential lookup, request shape and chunking live in one module shared with the
 # scheduled sender; TOKEN is only needed to build file download URLs.

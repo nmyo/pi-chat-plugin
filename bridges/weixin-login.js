@@ -6,8 +6,9 @@ function trustedBase(value) {
  if(u.protocol!=='https:' || u.username || u.password || u.port || !(u.hostname==='weixin.qq.com' || u.hostname.endsWith('.weixin.qq.com'))) throw Error('微信服务地址不可信');
  return u.origin;
 }
-async function login({file,api,print,input,sleep=ms=>new Promise(r=>setTimeout(r,ms)),now=()=>Date.now()}) {
- if(fs.existsSync(file)) throw Error('微信账号文件已存在；请先停止桥接并自行备份、移走账号文件');
+async function login({file,api,print,input,replace=false,sleep=ms=>new Promise(r=>setTimeout(r,ms)),now=()=>Date.now()}) {
+ if(fs.existsSync(file) && !replace) throw Error('微信账号文件已存在；请先停止桥接并自行备份、移走账号文件');
+ if(replace && fs.existsSync(file)) {const st=fs.lstatSync(file);if(!st.isFile() || st.uid!==process.getuid() || (st.mode&0o077)!==0) throw Error('微信账号文件不安全');}
  fs.mkdirSync(path.dirname(file),{recursive:true,mode:0o700});
  const qr=await api.beginLogin(); if(!qr.qrcode || !qr.qrcode_img_content) throw Error('服务未返回登录二维码');
  print(`请用微信打开并扫描：${qr.qrcode_img_content}`);
@@ -20,7 +21,13 @@ async function login({file,api,print,input,sleep=ms=>new Promise(r=>setTimeout(r
   if(result.status==='confirmed'){
    if(!result.bot_token || !result.ilink_user_id || !result.ilink_bot_id) throw Error('登录响应缺少账号或扫码用户');
    const account={token:result.bot_token,owner:result.ilink_user_id,baseUrl:trustedBase(result.baseurl||base)};
-   try {fs.writeFileSync(file,JSON.stringify(account),{mode:0o600,flag:'wx'});} catch(e) {if(e.code==='EEXIST') throw Error('微信账号文件已存在，未覆盖');throw e;}
+   if(replace) {
+    const temp=path.join(path.dirname(file),`.weixin-${require('node:crypto').randomBytes(8).toString('hex')}.tmp`);
+    fs.writeFileSync(temp,JSON.stringify(account),{mode:0o600,flag:'wx'});
+    try {fs.renameSync(temp,file);} catch(e) {try {fs.unlinkSync(temp);} catch {} throw e;}
+   } else {
+    try {fs.writeFileSync(file,JSON.stringify(account),{mode:0o600,flag:'wx'});} catch(e) {if(e.code==='EEXIST') throw Error('微信账号文件已存在，未覆盖');throw e;}
+   }
    print('微信绑定成功；请启动微信桥接。');return;
   }
   await sleep(500);

@@ -183,9 +183,13 @@ class Gateway:
     def __init__(self, case):
         self.case = case
         self.dir = tempfile.mkdtemp(prefix='tg-gateway-')
-        token_file = os.path.join(self.dir, 'token')
+        self.credentials = os.path.join(self.dir, 'chat-bridge', 'credentials')
+        os.makedirs(self.credentials, mode=0o700)
+        os.chmod(os.path.dirname(self.credentials), 0o700)
+        token_file = os.path.join(self.credentials, 'token')
         with open(token_file, 'w', encoding='utf-8') as handle:
             handle.write('fake-token')
+        os.chmod(token_file, 0o600)
         self.config = {'telegram': {
             'user_id': 42,
             'token_file': token_file,
@@ -202,6 +206,7 @@ class Gateway:
         self.getfile_size = 100
         self._thread = None
         self._patches = []
+        self._workers = []
 
     # -- Telegram and subprocess stubs -------------------------------------
     def urlopen(self, request, timeout=None):
@@ -262,6 +267,7 @@ class Gateway:
             patch('urllib.request.urlopen', side_effect=self.urlopen),
             patch('subprocess.run', side_effect=self.subprocess_run),
             patch('subprocess.Popen', FakeProcess),
+            patch('lib.credential_path.config.agent_dir', Path(self.dir)),
         ]
         for item in self._patches:
             item.start()
@@ -272,7 +278,13 @@ class Gateway:
             except StopGateway:
                 pass
 
+        original_start = threading.Thread.start
+        def track_start(thread):
+            self._workers.append(thread)
+            return original_start(thread)
         self._thread = threading.Thread(target=run, daemon=True)
+        self._patches.append(patch.object(threading.Thread, 'start', track_start))
+        self._patches[-1].start()
         self._thread.start()
         self.wait_text(STARTUP_TEXT, 10)
 
@@ -280,6 +292,17 @@ class Gateway:
         self.updates.put(None)
         if self._thread is not None:
             self._thread.join(5)
+        FakeProcess.hold = False
+        for process in FakeProcess.instances:
+            process.alive = False
+            process.emit({'type': 'agent_settled'})
+        deadline = time.monotonic() + 5
+        for worker in self._workers:
+            if worker is not threading.current_thread():
+                worker.join(max(0, deadline - time.monotonic()))
+        alive = [worker.name for worker in self._workers if worker.is_alive()]
+        if alive:
+            raise AssertionError(f'后台线程未退出，保留网络打桩: {alive}')
         for item in reversed(self._patches):
             item.stop()
         shutil.rmtree(self.dir, ignore_errors=True)
@@ -807,6 +830,19 @@ class TelegramGatewayTests(unittest.TestCase):
         self.assertIn('已经处理过', answers[-1])
         self.assertEqual(len([r for r in process.responses if r.get('confirmed')]), 1,
                          'one approval must reach Pi exactly once')
+
+    def test_managed_credentials_drive_real_gateway_authorization(self):
+        gateway = Gateway(self)
+        file = os.path.join(gateway.credentials, 'credentials.json')
+        with open(file, 'w', encoding='utf-8') as handle:
+            json.dump({'token': 'managed-fake', 'userId': 42}, handle)
+        os.chmod(file, 0o600)
+        gateway.config['telegram'] = {'credentials_file': file, 'session_dir': os.path.join(gateway.dir, 'sessions')}
+        gateway.start()
+        self.addCleanup(gateway.stop)
+        gateway.message(1, '/status')
+        gateway.wait_text('CPU')
+        self.assertIn(42, [body.get('chat_id') for body in gateway.body_of('sendMessage')])
 
     def test_the_typing_indicator_is_sent_while_a_task_runs(self):
         with self.subTest('typing'):

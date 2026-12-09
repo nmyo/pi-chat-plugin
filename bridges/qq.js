@@ -10,6 +10,7 @@ const path = require('path');
 // The bridge lives in bridges/; shared modules and data files sit at the repo root.
 const ROOT = path.join(__dirname, '..');
 const {config: paths, readSettings} = require(path.join(ROOT, 'lib', 'config.js'));
+const {validateCredentialPath} = require(path.join(ROOT, 'lib', 'credentials.js'));
 // Everything below assumes the host is configured. When it is not, say which
 // file is wrong and how to fix it, then stop: a stack trace on stderr reads as a
 // crash to a person and gives an agent nothing to act on.
@@ -22,13 +23,20 @@ function loadStartupConfig() {
   const readCredential = (file, what) => {
     if (!file) throw new Error(`qq 配置缺 ${what} 文件路径。`);
     try {
-      const value = fs.readFileSync(file, 'utf8').trim();
+      const value = fs.readFileSync(validateCredentialPath(paths.agentDir,file), 'utf8').trim();
       if (!value) throw new Error(`文件是空的`);
       return value;
     } catch (error) {
       throw new Error(`读不了 qq 的 ${what}（${file}）：${error.message}。请把真实值写进这个文件，权限设成 600。`);
     }
   };
+  if (platform.credentials_file) {
+    let credentials;
+    try { credentials = JSON.parse(fs.readFileSync(validateCredentialPath(paths.agentDir,platform.credentials_file), 'utf8')); }
+    catch { throw new Error('QQ 凭据文件无法读取，请在 Pi 本机终端重新运行 /qq。'); }
+    if (![credentials.appid, credentials.secret, credentials.owner].every(v => typeof v === 'string' && v.trim())) throw new Error('QQ 凭据不完整，请在 Pi 本机终端重新运行 /qq。');
+    return {config:platform, appId:credentials.appid.trim(), secret:credentials.secret.trim(), owner:credentials.owner.trim()};
+  }
   return {
     config: platform,
     appId: readCredential(platform.appid_file, 'AppID'),

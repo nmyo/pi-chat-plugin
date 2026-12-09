@@ -24,12 +24,7 @@
 
 ## 1. 安装
 
-```sh
-npm install -g pi-chat-bridge
-BRIDGE=$(npm root -g)/pi-chat-bridge
-```
-
-源码安装时改用 clone 目录，`BRIDGE` 指向它。
+按 `README.md` 使用 `pi install` 安装插件；`BRIDGE` 指向源码或已安装包目录。
 
 **完成判据**
 
@@ -73,39 +68,7 @@ console.log("ok", c.provider, c.model);
 
 ## 3. 凭据与平台配置
 
-先建目录和空的凭据文件。**已存在的文件不要覆盖**——重跑时人可能已经填好了：
-
-```sh
-install -d -m 700 /etc/pi-chat-bridge
-for f in telegram-token qq-appid qq-secret qq-owner; do
-  test -e "/etc/pi-chat-bridge/$f" || install -m 600 /dev/null "/etc/pi-chat-bridge/$f"
-done
-```
-
-逐个写入人给的值。用 `read -r -s` 读取，`printf %s` 写入，不要回显：
-
-```sh
-read -r -s -p 'telegram token: ' v; printf %s "$v" > /etc/pi-chat-bridge/telegram-token; unset v
-```
-
-`platforms.json`：只填所选平台，未使用的平台整段删除。`user_id` 是**数字**，不要写成字符串。
-
-```json
-{
-  "telegram": {
-    "user_id": 123456789,
-    "token_file": "/etc/pi-chat-bridge/telegram-token",
-    "session_dir": "/var/lib/pi-chat-bridge/sessions"
-  },
-  "qq": {
-    "appid_file": "/etc/pi-chat-bridge/qq-appid",
-    "secret_file": "/etc/pi-chat-bridge/qq-secret",
-    "user_openid_file": "/etc/pi-chat-bridge/qq-owner",
-    "session_dir": "/var/lib/pi-chat-bridge/qq-sessions"
-  },
-  "common": {}
-}
-```
+按 `docs/deployment.md` 配置所选平台的独立会话目录，由用户在本机 Pi 终端执行 `/tg`、`/qq` 或 `/wx` 设置凭据。不要通过聊天接收凭据。
 
 两个平台的 `session_dir` 必须不同。状态目录：
 
@@ -117,28 +80,7 @@ install -d -m 700 /var/lib/pi-chat-bridge \
 
 **完成判据**
 
-```sh
-node -e '
-const fs=require("fs"),p="/etc/pi-chat-bridge/platforms.json";
-const c=JSON.parse(fs.readFileSync(p,"utf8"));
-const bad=[];
-for(const [k,v] of Object.entries(c)){
-  if(k==="common") continue;
-  const userKey = k==="telegram" ? "user_id" : "user_openid_file";
-  if(typeof v.user_id==="string") bad.push(k+": user_id 是字符串");
-  for(const f of ["token_file","appid_file","secret_file","user_openid_file"]){
-    if(!v[f]) continue;
-    if(!fs.existsSync(v[f])) bad.push(k+": 缺 "+v[f]);
-    else if(!fs.readFileSync(v[f],"utf8").trim()) bad.push(k+": 空 "+v[f]);
-  }
-  if(!v.session_dir) bad.push(k+": 缺 session_dir");
-}
-const dirs=Object.values(c).filter(v=>v&&v.session_dir).map(v=>v.session_dir);
-if(new Set(dirs).size!==dirs.length) bad.push("session_dir 重复");
-if(bad.length){console.error(bad.join("\n"));process.exit(1)}
-console.log("ok", Object.keys(c).filter(k=>k!=="common").join(","));
-' && stat -c '%a %n' /etc/pi-chat-bridge/*
-```
+运行 `pi-chat-bridge doctor`，检查所选平台的凭据和会话目录；在线验证须另行获得用户同意。
 
 必须输出 `ok <平台名>`，且权限全部是 `600`（目录 `700`）。凭据文件为空说明人没填，回去问，不要继续。
 
