@@ -75,7 +75,9 @@ cp pi-defaults.example.json pi-defaults.json
 }
 ```
 
-凭据由 Pi 本机终端命令写入受限文件，`platforms.json` 只记录路径；首次设置无需手写 `credentials_file`。`common` 可覆盖 `pi-defaults.json` 的同名键。
+桥接用户凭据由 Pi 本机终端命令写入 Pi agent 目录下的 `chat-bridge/credentials/`；例如 agent 目录为 `/root/.pi/agent` 时，凭据目录是 `/root/.pi/agent/chat-bridge/credentials/`。目录权限为 `700`，文件权限为 `600`。Telegram 和 QQ 分别使用单个 JSON 凭据文件；微信使用扫码账号 JSON。已有部署可能仍使用统一目录中的旧格式文件，首次重新设置时会切换格式。`platforms.json` 只记录路径；首次设置无需手写 `credentials_file`。`common` 可覆盖 `pi-defaults.json` 的同名键。
+
+Pi 模型服务的 API key 不属于桥接用户凭据，通常由 Pi 保存在 agent 目录下的 `auth.json`，也可能由环境变量或其他认证方式提供。不要将凭据或 API key 放入仓库、聊天消息或日志。
 
 ### 3. 启动
 
