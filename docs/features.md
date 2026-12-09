@@ -12,7 +12,7 @@
 
 ## 本机凭据设置
 
-凭据目录默认在 Pi agent 目录的 `chat-bridge/credentials/`，目录权限 700、文件权限 600；审批门禁拒绝直接读取或修改该目录中的凭据。`/qq`、`/tg`、`/wx` 扩展命令仅供交互式本机终端，不能通过 RPC 平台调用；QQ 和 Telegram 各用一个文件原子替换凭据；从旧格式切换后，仅清理统一目录内未被其他平台引用的旧普通文件。更改后需重启对应桥接。测试：`tests/test_credentials.js`、`tests/test_credential_commands.js`、`tests/test_credentials_terminal.js`。用 `pi install` 安装后自动发现扩展；运行中的终端执行 `/reload` 后可使用。隔离安装和 RPC 命令发现测试：`tests/test_pi_package_install.py`。
+本机终端输入凭据时以 `*` 遮蔽显示。凭据目录默认在 Pi agent 目录的 `chat-bridge/credentials/`，目录权限 700、文件权限 600；审批门禁拒绝直接读取或修改该目录中的凭据。`/qq`、`/tg`、`/wx` 扩展命令仅供交互式本机终端，不能通过 RPC 平台调用；QQ 和 Telegram 各用一个文件原子替换凭据；从旧格式切换后，仅清理统一目录内未被其他平台引用的旧普通文件。更改后需重启对应桥接。测试：`tests/test_credentials.js`、`tests/test_credential_commands.js`、`tests/test_credentials_terminal.js`。用 `pi install` 安装后自动发现扩展；运行中的终端执行 `/reload` 后可使用。隔离安装和 RPC 命令发现测试：`tests/test_pi_package_install.py`。
 
 ## 微信桥接
 

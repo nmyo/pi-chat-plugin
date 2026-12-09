@@ -6,21 +6,11 @@ import { homedir } from 'node:os';
 const require = createRequire(import.meta.url);
 const { saveCredentials, terminalAllowed, preflightWeixin, registerWeixin } = require('../lib/credentials.js');
 const { config } = require('../lib/config.js');
+const { secretInput } = require('../lib/secret-input.js');
 
 async function secret(ctx: any, label: string): Promise<string | undefined> {
   return ctx.ui.custom((tui: any, theme: any, keys: any, done: (value?: string) => void) => {
-    let value = '';
-    return {
-      render: () => [theme.fg('accent', `${label}（输入不显示；回车确认，Esc 取消）`), '•'.repeat(Math.min(value.length, 40))],
-      handleInput: (data: string) => {
-        if (keys.matches(data, 'tui.select.cancel')) return done();
-        if (keys.matches(data, 'tui.select.confirm')) return done(value);
-        if (data === '\x7f' || data === '\b') value = Array.from(value).slice(0, -1).join('');
-        else if (!/[\x00-\x1f\x7f]/.test(data)) value += data;
-        tui.requestRender();
-      },
-      invalidate() {},
-    };
+    return secretInput(tui, theme, keys, done, label);
   });
 }
 export default function(pi: ExtensionAPI) {
