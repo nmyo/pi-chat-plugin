@@ -15,7 +15,7 @@ QQ ───────┴─> bridges/qq.js ───────┘
 交给 agent 自动完成，见 [docs/agent-setup.md](docs/agent-setup.md)（命令契约）和 [HANDOFF.md](HANDOFF.md)（给人看怎么交）。手动安装见 [docs/deployment.md](docs/deployment.md)。
 
 ```bash
-npm install -g pi-chat-bridge
+pi install npm:pi-chat-bridge
 ```
 
 或从源码：
@@ -23,7 +23,7 @@ npm install -g pi-chat-bridge
 ```bash
 git clone https://github.com/nmyo/pi-chat-plugin.git
 cd pi-chat-bridge
-npm install
+pi install .
 ```
 
 需要 Node.js >= 20、Python 3，以及一个可用的 Pi 安装（`@earendil-works/pi-coding-agent`）。
@@ -65,13 +65,13 @@ cp pi-defaults.example.json pi-defaults.json
 {
   "telegram": {
     "user_id": 123456789,
-    "token_file": "/etc/pi-chat-bridge/telegram-token",
+    "token_file": "/root/.pi/agent/chat-bridge/credentials/telegram-token",
     "session_dir": "/var/lib/pi-chat-bridge/sessions"
   },
   "qq": {
-    "appid_file": "/etc/pi-chat-bridge/qq-appid",
-    "secret_file": "/etc/pi-chat-bridge/qq-secret",
-    "user_openid_file": "/etc/pi-chat-bridge/qq-owner",
+    "appid_file": "/root/.pi/agent/chat-bridge/credentials/qq-appid",
+    "secret_file": "/root/.pi/agent/chat-bridge/credentials/qq-secret",
+    "user_openid_file": "/root/.pi/agent/chat-bridge/credentials/qq-owner",
     "session_dir": "/var/lib/pi-chat-bridge/qq-sessions"
   },
   "common": {}
@@ -91,7 +91,7 @@ systemd 单元示例见 [docs/deployment.md](docs/deployment.md)。
 
 ### 本机终端设置凭据
 
-将 `extensions/credentials.ts` 加入 Pi 自动加载的扩展后，终端使用 `/tg`、`/qq` 输入凭据（输入不回显），或用 `/wx` 扫码绑定。命令拒绝 RPC 与非交互终端；凭据存放在 Pi agent 目录下 `chat-bridge/credentials/`，并在设置时自动创建私有目录。修改后重启相应桥接服务。扫码前须停止微信服务，重新扫码可能使旧绑定失效。
+使用 Pi 的 `pi install` 安装本包后扩展会自动加载；运行中的 Pi 执行 `/reload`。终端使用 `/tg`、`/qq` 输入凭据（输入不回显），或用 `/wx` 扫码绑定。命令拒绝 RPC 与非交互终端；凭据存放在 Pi agent 目录下 `chat-bridge/credentials/`，并在设置时自动创建私有目录。修改后重启相应桥接服务。扫码前须停止微信服务，重新扫码可能使旧绑定失效。
 
 ### 微信（实验性）
 
@@ -101,7 +101,7 @@ systemd 单元示例见 [docs/deployment.md](docs/deployment.md)。
 {"weixin":{"account_file":"/root/.pi/agent/chat-bridge/credentials/weixin-account.json","session_dir":"/var/lib/pi-chat-bridge/weixin-sessions","state_dir":"/var/lib/pi-chat-bridge/weixin"}}
 ```
 
-未绑定时先在终端运行 `pi-chat-bridge weixin-login` 扫码；已有账号文件不会被覆盖。重新绑定前须停止服务并自行备份、移走旧账号文件。创建独立会话与状态目录后，先运行 `pi-chat-bridge doctor --platform weixin` 检查配置，再运行 `pi-chat-bridge weixin`。微信私聊发送 `/status` 可查看系统状态，不经过模型。账号文件含凭据，不要复制到配置或日志。不要同时运行旧微信扩展和新桥接；两者会竞争消息。状态目录中的 `bridge.lock` 防止新桥接重复运行；启动时借助系统 `flock` 串行检查锁，PID 不存在时自动恢复，PID 仍存在或锁内容无效时须人工检查。不要删除 `bridge.lock.guard`。先保存游标再执行消息，崩溃时未处理消息可能丢失。微信暂不支持定时任务，不会改发其他平台。实际部署仍需分别验收 `/status`、普通消息和所需审批流程。
+未绑定时在 Pi 本机终端使用 `/wx` 扫码；重新绑定前须停止微信服务。创建独立会话与状态目录后，先运行 `pi-chat-bridge doctor --platform weixin` 检查配置，再运行 `pi-chat-bridge weixin`。微信私聊发送 `/status` 可查看系统状态，不经过模型。账号文件含凭据，不要复制到配置或日志。不要同时运行旧微信扩展和新桥接；两者会竞争消息。状态目录中的 `bridge.lock` 防止新桥接重复运行；启动时借助系统 `flock` 串行检查锁，PID 不存在时自动恢复，PID 仍存在或锁内容无效时须人工检查。不要删除 `bridge.lock.guard`。先保存游标再执行消息，崩溃时未处理消息可能丢失。微信暂不支持定时任务，不会改发其他平台。实际部署仍需分别验收 `/status`、普通消息和所需审批流程。
 
 ## 路径与覆盖
 

@@ -91,6 +91,17 @@ class DoctorReportsReadiness(CliContract):
         self.assertIn('锁', entry['reason'])
         self.assertNotEqual(result.returncode, 0)
 
+    def test_init_uses_pi_credential_directory(self):
+        result = self.cli('init', '--json', env={'PI_AGENT_DIR': str(self.dir)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        settings = json.loads(self.config.read_text())
+        self.assertEqual(settings['telegram']['token_file'], str(self.dir / 'chat-bridge' / 'credentials' / 'telegram-token'))
+
+    def test_weixin_login_requires_pi_terminal_command(self):
+        result = self.cli('weixin-login')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('/wx', result.stdout + result.stderr)
+
     def test_weixin_doctor_rejects_incomplete_account_without_leaking_it(self):
         self.write_defaults()
         account = self.dir / 'account.json'

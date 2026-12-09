@@ -26,7 +26,7 @@ Run the bridges:
   telegram              Run the Telegram bridge
   qq                    Run the QQ bridge
   weixin                Run the Weixin bridge
-  weixin-login          Bind Weixin with a QR code
+  weixin-login          已停用；请在 Pi 本机终端使用 /wx
   status                Print the system status report
 
 Set up and verify (safe to run repeatedly, never prompts):
@@ -149,7 +149,7 @@ function initCommand(options) {
   const platforms = {
     telegram: {
       user_id: 0,
-      token_file: path.join(path.dirname(platformPath), 'telegram-token'),
+      token_file: path.join(defaults.agent_dir, 'chat-bridge', 'credentials', 'telegram-token'),
       session_dir: path.join(config.stateDir, 'sessions'),
     },
   };
@@ -183,7 +183,7 @@ function initCommand(options) {
     }
     const todo = [];
     if (!defaults.cli) todo.push('在 pi-defaults.json 里填 cli（Pi 的可执行文件路径）');
-    todo.push('把 bot token 写进 platforms.json 指向的 token_file，权限 600');
+    todo.push('在 Pi 本机终端使用 /tg 设置 Telegram 凭据');
     todo.push('把 telegram.user_id 改成你的数字用户 ID');
     console.log('\n接下来：\n- ' + todo.join('\n- '));
     console.log('\n完成后运行：pi-chat-bridge doctor --json');
@@ -291,7 +291,7 @@ async function main() {
     case 'selftest': return selftestCommand(options);
     case 'check': return checkCommand(options);
     case 'status': return run(config.python, [path.join(ROOT, 'shared', 'status.py')]);
-    case 'weixin-login': return run(config.node, [path.join(ROOT, 'bridges', 'weixin-login.js')]);
+    case 'weixin-login': console.error('请在 Pi 本机终端使用 /wx 设置微信凭据。'); return 1;
     case 'telegram': case 'qq': case 'weixin': {
       // A published copy has no pi-defaults.json until the host is set up;
       // failing here explains what to do instead of letting the bridge fail later.

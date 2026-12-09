@@ -27,12 +27,5 @@ async function login({file,api,print,input,sleep=ms=>new Promise(r=>setTimeout(r
  }
  throw Error('扫码等待超时');
 }
-async function main(){
- const {readSettings}=require('../lib/config');const file=readSettings().weixin?.account_file;
- if(!file) throw Error('微信配置缺少 account_file，请先配置 platforms.json');
- const api=await import('./weixin-api.mjs');
- const rl=require('node:readline/promises').createInterface({input:process.stdin,output:process.stdout});
- try {await login({file,api,print:console.log,input:q=>rl.question(q)});} finally {rl.close();}
-}
-if(require.main===module)main().catch(e=>{console.error(e.message?.includes('账号文件已存在') ? '微信账号文件已存在；请先停止桥接并自行备份、移走账号文件。' : '微信登录失败：请检查账号文件、扫码状态及网络后重试');process.exitCode=1;});
+if(require.main===module){console.error('请在 Pi 本机终端使用 /wx 设置微信凭据。');process.exitCode=1;}
 module.exports={login};
