@@ -15,7 +15,7 @@
 
 开工前拿到这两组值。一次问清，避免中途反复打断：
 
-1. **平台**：只要 Telegram、只要 QQ、还是两个都要。
+1. **平台**：确认需要 Telegram、QQ、微信中的哪些平台；微信仅支持绑定用户私聊文本、审批和 `/status`。
 2. **凭据**（按所选平台）：
    - Telegram：bot token（`123456789:AA...`）、允许使用的 Telegram user_id（数字）
    - QQ：AppID、AppSecret、允许使用的用户 openid
@@ -95,7 +95,7 @@ systemctl is-active <单元> && die "先 systemctl stop <单元>"
 首次安装时服务还不存在，这步通常无事可做；重装或改配置时必须做。
 
 ```sh
-timeout 25 pi-chat-bridge telegram    # 或 qq
+timeout 25 pi-chat-bridge telegram    # 或 qq、weixin；须先确认不会与现有服务重复运行
 ```
 
 **完成判据**

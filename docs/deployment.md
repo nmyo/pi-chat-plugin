@@ -8,7 +8,7 @@
 - Python 3.9+
 - Node.js 20+
 - 一个可用的 Pi 安装（`@earendil-works/pi-coding-agent`），且已配置好模型和凭据
-- 两个平台分别需要：Telegram bot token，或 QQ 官方机器人的 AppID/Secret
+- 按所选平台准备：Telegram bot token，QQ 官方机器人的 AppID/Secret，或可扫码绑定的微信账号。
 
 Pi 的模型凭据由 Pi 自己管理，桥接不读取也不保存，只传递路径。
 
@@ -32,7 +32,7 @@ pi-chat-bridge selftest # 真的启动每个已配置的桥接，几秒内退出
 
 **必须停下来找人的三件事**，`doctor --json` 的 `needs_human` 字段会精确点名：
 
-- **拿凭据**：Telegram 要找 @BotFather 建 bot 拿 token；QQ 要去官方开放平台建应用拿 AppID/Secret，还要拿到自己的 openid。涉及账号登录、平台审核、有时要实名，agent 无法代劳。
+- **拿凭据**：Telegram 要找 @BotFather 建 bot 拿 token；QQ 要去官方开放平台建应用拿 AppID/Secret，还要拿到自己的 openid；微信由用户在本机 Pi 终端用 `/wx` 扫码绑定。
 - **填凭据本身**：由人在 Pi 本机终端使用 `/tg`、`/qq` 或 `/wx` 设置；不要将凭据放进对话、命令行参数或日志。
 - **定授权白名单**：`user_id` / owner openid 决定谁能用这个机器人。填错等于开放给陌生人，这是安全决定，要人确认。
 
@@ -88,12 +88,17 @@ sudo install -m 600 /dev/null /etc/pi-chat-bridge/platforms.json
     "credentials_file": "/root/.pi/agent/chat-bridge/credentials/qq-credentials.json",
     "session_dir": "/var/lib/pi-chat-bridge/qq-sessions"
   },
+  "weixin": {
+    "account_file": "/root/.pi/agent/chat-bridge/credentials/weixin-account.json",
+    "session_dir": "/var/lib/pi-chat-bridge/weixin-sessions",
+    "state_dir": "/var/lib/pi-chat-bridge/weixin"
+  },
   "common": {}
 }
 ```
 
 - `/tg` 和 `/qq` 要求输入**授权身份**：只有该账号的私聊会被处理，其他消息一律忽略，务必填对。
-- `session_dir` 两个平台必须不同，否则会共用一个会话历史。
+- 各平台的 `session_dir` 必须不同，否则会共用一个会话历史。微信的 `account_file` 由 `/wx` 扫码后写入配置；示例文件名不要求手工创建。
 - `common` 可覆盖 `pi-defaults.json` 的同名键，用于按部署调整而不改文件。
 
 创建状态目录：
@@ -179,7 +184,7 @@ WantedBy=multi-user.target
 ```ini
 [Unit]
 # 凭据缺失时直接不启动，而不是每 5 秒崩一次、日志刷满
-ConditionPathExists=/etc/pi-chat-bridge/token      # QQ 换成 qq-user-openid
+# 如需 ConditionPathExists，使用该平台配置里实际的凭据文件路径
 
 [Service]
 # 子进程默认 022，会把会话文件写成组/其他可读；0077 保证只本人可读
@@ -200,6 +205,7 @@ RestartSec=5
 ```ini
 ExecStart=/usr/bin/python3 -u /opt/pi-chat-bridge/bridges/telegram.py
 ExecStart=/usr/bin/node /opt/pi-chat-bridge/bridges/qq.js
+ExecStart=/usr/bin/node /opt/pi-chat-bridge/bridges/weixin.js
 ```
 
 `-u` 让 Python 不缓冲，`journalctl` 才能及时看到输出。这种做法少一层进程，
@@ -221,7 +227,7 @@ systemctl is-active pi-telegram pi-qq
 journalctl -u pi-telegram -n 20 --no-pager
 ```
 
-两个服务都要用真实平台各发一条消息确认，看到回复才算通过。
+所部署的平台都要实际发送消息并确认回复，不能用服务 active 代替消息往返验证。微信还应验证 `/status` 与所需审批；扫码前停止微信服务，避免重复轮询。
 
 离线检查（不联网、不动服务）：
 

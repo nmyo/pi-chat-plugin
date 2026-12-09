@@ -1,6 +1,6 @@
 # pi-chat-bridge
 
-把 Pi 接到 Telegram、QQ 和实验性的微信。各平台运行独立桥接进程、独立会话和独立凭据；微信当前只支持绑定用户的私聊文本、审批和 `/status`，不支持附件或完整的平台命令。
+把 Pi 接到 Telegram、QQ 和微信。各平台运行独立桥接进程、独立会话和独立凭据；微信当前只支持绑定用户的私聊文本、审批和 `/status`，不支持附件或完整的平台命令。
 
 一个平台的故障不影响另一个；审批和模型切换是两平台共用的能力。
 
@@ -73,7 +73,7 @@ systemd 单元示例见 [docs/deployment.md](docs/deployment.md)。
 
 使用 Pi 的 `pi install` 安装本包后扩展会自动加载；运行中的 Pi 执行 `/reload`。终端使用 `/tg`、`/qq` 输入凭据（输入不回显），或用 `/wx` 扫码绑定。命令拒绝 RPC 与非交互终端；凭据存放在 Pi agent 目录下 `chat-bridge/credentials/`，并在设置时自动创建私有目录。修改后重启相应桥接服务。QQ 和 Telegram 更新会原子替换各自的凭据文件；首次从旧格式切换后，仅删除统一目录内不再被其他平台引用的旧普通文件。扫码前须停止微信服务，重新扫码可能使旧绑定失效。
 
-### 微信（实验性）
+### 微信
 
 微信使用独立桥接进程、Pi RPC 和独立会话；当前仅支持绑定用户的私聊文本及审批，不支持附件或 chat 的全部平台命令。在 `platforms.json` 添加 `weixin`：
 
@@ -167,7 +167,7 @@ python3 -m unittest tests.test_rpc_gate      # 真实 RPC 审批冒烟测试，�
 目录约定：
 
 ```
-bridges/      平台入口（telegram.py、qq.js、notify.py、cli.js）
+bridges/      平台入口（telegram.py、qq.js、weixin.js、notify.py、cli.js）
 shared/       共用模块（状态、Telegram API、审批状态）与两平台共用的文案数据
               （replies.json 同一情景的句子、media-prompts.json 附件、approval-protocol.json 审批）
 lib/          路径与配置解析
