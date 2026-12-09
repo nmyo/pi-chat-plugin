@@ -54,10 +54,9 @@ pi install .
 
 桥接用户凭据由 Pi 本机终端命令写入 Pi agent 目录下的 `chat-bridge/credentials/`；例如 agent 目录为 `/root/.pi/agent` 时，凭据目录是 `/root/.pi/agent/chat-bridge/credentials/`。目录权限为 `700`，文件权限为 `600`。
 
-- 新设置的 Telegram 和 QQ 凭据分别保存在该目录的 `telegram-credentials.json` 和 `qq-credentials.json`；微信使用 `weixin-*.json` 扫码账号文件，具体文件名以平台配置为准。
-- 从旧格式迁移前，Telegram 可能仍使用 `telegram-token`，QQ 可能仍使用 `qq-appid`、`qq-secret`、`qq-owner`；这些文件也在同一凭据目录内。首次重新设置时会切换到上述 JSON 格式。
+Telegram 和 QQ 凭据分别保存在该目录的 `telegram-credentials.json` 和 `qq-credentials.json`；微信使用 `weixin-*.json` 扫码账号文件，具体文件名以平台配置为准。
 
-`platforms.json` 只记录路径；首次设置无需手写 `credentials_file`。默认配置文件为 `/etc/pi-chat-bridge/platforms.json`，已有旧部署可能继续使用 `/etc/pi-telegram/platforms.json`；它们都不是凭据目录。`common` 可覆盖 `pi-defaults.json` 的同名键。
+`platforms.json` 只记录路径；首次设置无需手写 `credentials_file`。默认配置文件为 `/etc/pi-chat-bridge/platforms.json`，它不是凭据目录。`common` 可覆盖 `pi-defaults.json` 的同名键。
 
 Pi 模型服务的 API key 不属于桥接用户凭据，通常由 Pi 保存在 agent 目录下的 `auth.json`，也可能由环境变量或其他认证方式提供。不要将凭据或 API key 放入仓库、聊天消息或日志。
 
