@@ -95,7 +95,7 @@ systemctl is-active <单元> && die "先 systemctl stop <单元>"
 首次安装时服务还不存在，这步通常无事可做；重装或改配置时必须做。
 
 ```sh
-timeout 25 pi-chat-bridge telegram    # 或 qq、weixin；须先确认不会与现有服务重复运行
+timeout 25 python3 "$BRIDGE/bridges/telegram.py"    # 或 node "$BRIDGE/bridges/qq.js"、weixin.js；须先确认不会与现有服务重复运行
 ```
 
 **完成判据**
@@ -105,7 +105,7 @@ timeout 25 pi-chat-bridge telegram    # 或 qq、weixin；须先确认不会与�
 
 ```sh
 # Telegram 用这个：进程存活到 timeout 结束，且日志无 traceback
-timeout 25 pi-chat-bridge telegram; echo "exit=$?"
+timeout 25 python3 "$BRIDGE/bridges/telegram.py"; echo "exit=$?"
 ```
 
 `exit=124` 表示被 timeout 正常终止，即进程一直活着——这是期望结果。出现 `exit=1` 或 traceback 就是失败，按「失败处理」排查。
@@ -114,7 +114,7 @@ timeout 25 pi-chat-bridge telegram; echo "exit=$?"
 
 ## 5. systemd
 
-写 `/etc/systemd/system/pi-telegram.service` 和 `pi-qq.service`，模板见 `docs/deployment.md`。`ExecStart` 用 `command -v pi-chat-bridge` 的实际路径。
+写 `/etc/systemd/system/pi-telegram.service` 和 `pi-qq.service`，模板见 `docs/deployment.md`。`ExecStart` 使用本机解释器和插件桥接脚本的绝对路径。
 
 ```sh
 systemctl daemon-reload

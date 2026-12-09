@@ -20,7 +20,7 @@ fi
 "$NODE" --check lib/config.js
 "$NODE" tests/test_qq_gateway.js
 "$NODE" tests/test_qq_startup.js
-"$NODE" --test tests/test_credential_paths.js tests/test_weixin_lock.js tests/test_weixin_bridge.js tests/test_weixin_rpc.js tests/test_weixin_login.js tests/test_credentials.js tests/test_credential_commands.js tests/test_credentials_terminal.js
+"$NODE" --test tests/test_credential_paths.js tests/test_weixin_lock.js tests/test_weixin_bridge.js tests/test_weixin_rpc.js tests/test_weixin_login.js tests/test_credentials.js tests/test_credential_commands.js tests/test_credentials_terminal.js tests/test_service_manager.js
 "$NODE" tests/test_probe_endpoint.mjs
 "$NODE" tests/test_approval_gate.mjs
 "$NODE" tests/test_purge_projection.mjs

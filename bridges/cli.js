@@ -23,9 +23,6 @@ const ROOT = path.join(__dirname, '..');
 const USAGE = `pi-chat-bridge <command> [options]
 
 Run the bridges:
-  telegram              Run the Telegram bridge
-  qq                    Run the QQ bridge
-  weixin                Run the Weixin bridge
   weixin-login          已停用；请在 Pi 本机终端使用 /wx
   status                Print the system status report
 
@@ -280,11 +277,6 @@ async function main() {
     case 'check': return checkCommand(options);
     case 'status': return run(config.python, [path.join(ROOT, 'shared', 'status.py')]);
     case 'weixin-login': console.error('请在 Pi 本机终端使用 /wx 设置微信凭据。'); return 1;
-    case 'telegram': case 'qq': case 'weixin': {
-      return command === 'telegram'
-        ? run(config.python, [path.join(ROOT, 'bridges', 'telegram.py')])
-        : run(config.node, [path.join(ROOT, 'bridges', command === 'weixin' ? 'weixin.js' : 'qq.js')]);
-    }
     default:
       console.error(`Unknown command: ${command}`);
       console.error('\n' + USAGE);

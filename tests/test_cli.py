@@ -42,15 +42,11 @@ class CliTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn('Unknown command', result.stderr)
 
-    def test_missing_defaults_reaches_isolated_platform_config_check(self):
-        import tempfile
-        with tempfile.TemporaryDirectory() as tmp:
-            result = run('telegram', env={'PI_DEFAULTS_FILE': tmp + '/missing-defaults',
-                                         'PI_PLATFORM_CONFIG': tmp + '/missing-platform',
-                                         'PI_AGENT_DIR': tmp, 'PI_BRIDGE_STATE_DIR': tmp})
-        self.assertEqual(result.returncode, 1)
-        self.assertIn('missing-platform', result.stderr)
-        self.assertNotIn('missing-defaults', result.stderr)
+    def test_removed_bridge_commands_do_not_start_processes(self):
+        for platform in ('telegram', 'qq', 'weixin'):
+            result = run(platform)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('Unknown command', result.stderr)
 
     def test_status_does_not_need_a_defaults_file(self):
         # `status` reports on the host, so requiring platform config first would make
@@ -59,10 +55,6 @@ class CliTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('系统负载', result.stdout)
 
-    def test_each_platform_has_its_own_entry(self):
-        source = CLI.read_text(encoding='utf-8')
-        for command in ('telegram', 'qq', 'status', 'check'):
-            self.assertIn(f'case \'{command}\':', source)
 
 
 if __name__ == '__main__':

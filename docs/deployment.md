@@ -70,7 +70,7 @@ npm install
 
 ## 3. 平台凭据
 
-凭据由 Pi 本机终端命令存放在 agent 目录的 `chat-bridge/credentials/`，`platforms.json` 只记录路径。先配置平台会话目录，再用 `/tg`、`/qq` 输入凭据或 `/wx` 扫码；输入不会显示。修改后重启相应桥接。重新扫码前停止微信服务，旧绑定可能失效。
+凭据由 Pi 本机终端命令存放在 agent 目录的 `chat-bridge/credentials/`，`platforms.json` 只记录路径。用 `/tg`、`/qq` 输入凭据或 `/wx` 扫码；输入以星号遮蔽。保存后尝试准备配置并启动或重启对应桥接。重新扫码前停止微信服务，旧绑定可能失效。
 
 `platforms.json`：
 
@@ -114,7 +114,7 @@ sudo install -d -m 700 /var/lib/pi-chat-bridge/qq-sessions
 先前台跑一次，确认能看到日志再交给 systemd：
 
 ```bash
-sudo pi-chat-bridge telegram
+sudo python3 "$BRIDGE/bridges/telegram.py"
 ```
 
 正常输出类似：
@@ -128,7 +128,7 @@ sudo pi-chat-bridge telegram
 然后 Ctrl-C，用同样方式验证 QQ：
 
 ```bash
-sudo pi-chat-bridge qq
+sudo node "$BRIDGE/bridges/qq.js"
 ```
 
 看到 `QQ gateway ready` 即连接成功。
@@ -148,7 +148,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=/home/you
-ExecStart=/usr/local/bin/pi-chat-bridge telegram
+ExecStart=/usr/bin/python3 /path/to/pi-chat-bridge/bridges/telegram.py
 Restart=on-failure
 RestartSec=10
 
@@ -167,7 +167,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=/home/you
-ExecStart=/usr/local/bin/pi-chat-bridge qq
+ExecStart=/usr/bin/node /path/to/pi-chat-bridge/bridges/qq.js
 Restart=always
 RestartSec=10
 
@@ -175,7 +175,7 @@ RestartSec=10
 WantedBy=multi-user.target
 ```
 
-`ExecStart` 用 `command -v pi-chat-bridge` 的实际路径替换。源码安装时改成 `ExecStart=/usr/bin/node /path/to/pi-chat-bridge/bridges/cli.js telegram`。
+将 `ExecStart` 中的路径替换为本机解释器和插件的实际路径。
 
 ### 建议再加的加固项
 
@@ -334,7 +334,7 @@ sudo systemctl restart pi-telegram pi-qq
 **启动即退出**
 
 ```bash
-sudo pi-chat-bridge telegram    # 前台跑，直接看报错
+sudo python3 "$BRIDGE/bridges/telegram.py"    # 前台跑，直接看报错
 ```
 
 常见原因：`pi-defaults.json` 缺失或路径错、凭据文件权限不足、`platforms.json` 里 `user_id` 类型写成字符串。

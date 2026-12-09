@@ -62,16 +62,11 @@ Pi 模型服务的 API key 不属于桥接用户凭据，通常由 Pi 保存在 
 
 ### 3. 启动
 
-```bash
-pi-chat-bridge telegram   # 前景运行，或交给 systemd
-pi-chat-bridge qq
-```
-
-systemd 单元示例见 [docs/deployment.md](docs/deployment.md)。
+三端桥接各自运行独立进程。首次设置凭据后自动准备并启动对应 systemd 服务（需要管理员权限）；之后在本机 Pi 终端使用 `/tg start`、`/qq start`、`/wx start` 启动，或将 `start` 改为 `stop` 停止并取消开机启动。服务配置见 [docs/deployment.md](docs/deployment.md)。
 
 ### 本机终端设置凭据
 
-使用 Pi 的 `pi install` 安装本包后扩展会自动加载；运行中的 Pi 执行 `/reload`。终端使用 `/tg`、`/qq` 输入凭据（以 `*` 遮蔽显示），或用 `/wx` 扫码绑定。命令拒绝 RPC 与非交互终端；凭据存放在 Pi agent 目录下 `chat-bridge/credentials/`，并在设置时自动创建私有目录。修改后重启相应桥接服务。QQ 和 Telegram 更新会原子替换各自的凭据文件；首次从旧格式切换后，仅删除统一目录内不再被其他平台引用的旧普通文件。扫码前须停止微信服务，重新扫码可能使旧绑定失效。
+使用 Pi 的 `pi install` 安装本包后扩展会自动加载；运行中的 Pi 执行 `/reload`。终端使用 `/tg`、`/qq` 输入凭据（以 `*` 遮蔽显示），或用 `/wx` 扫码绑定。命令拒绝 RPC 与非交互终端；凭据存放在 Pi agent 目录下 `chat-bridge/credentials/`，并在设置时自动创建私有目录。保存后会尝试启动或重启相应桥接服务。QQ 和 Telegram 更新会原子替换各自的凭据文件；首次从旧格式切换后，仅删除统一目录内不再被其他平台引用的旧普通文件。扫码前须停止微信服务，重新扫码可能使旧绑定失效。
 
 ### 微信
 
@@ -81,7 +76,7 @@ systemd 单元示例见 [docs/deployment.md](docs/deployment.md)。
 {"weixin":{"account_file":"/root/.pi/agent/chat-bridge/credentials/weixin-account.json","session_dir":"/var/lib/pi-chat-bridge/weixin-sessions","state_dir":"/var/lib/pi-chat-bridge/weixin"}}
 ```
 
-未绑定时在 Pi 本机终端使用 `/wx` 扫码；重新绑定前须停止微信服务。创建独立会话与状态目录后，先运行 `pi-chat-bridge doctor --platform weixin` 检查配置，再运行 `pi-chat-bridge weixin`。微信私聊发送 `/status` 可查看系统状态，不经过模型。账号文件含凭据，不要复制到配置或日志。不要同时运行旧微信扩展和新桥接；两者会竞争消息。状态目录中的 `bridge.lock` 防止新桥接重复运行；启动时借助系统 `flock` 串行检查锁，PID 不存在时自动恢复，PID 仍存在或锁内容无效时须人工检查。不要删除 `bridge.lock.guard`。先保存游标再执行消息，崩溃时未处理消息可能丢失。微信暂不支持定时任务，不会改发其他平台。实际部署仍需分别验收 `/status`、普通消息和所需审批流程。
+未绑定时在 Pi 本机终端使用 `/wx` 扫码；重新绑定前须停止微信服务。扫码完成后自动准备并启动微信桥接服务；也可用 `/wx start` 启动。微信私聊发送 `/status` 可查看系统状态，不经过模型。账号文件含凭据，不要复制到配置或日志。不要同时运行旧微信扩展和新桥接；两者会竞争消息。状态目录中的 `bridge.lock` 防止新桥接重复运行；启动时借助系统 `flock` 串行检查锁，PID 不存在时自动恢复，PID 仍存在或锁内容无效时须人工检查。不要删除 `bridge.lock.guard`。先保存游标再执行消息，崩溃时未处理消息可能丢失。微信暂不支持定时任务，不会改发其他平台。实际部署仍需分别验收 `/status`、普通消息和所需审批流程。
 
 ## 路径与覆盖
 
