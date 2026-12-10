@@ -70,6 +70,7 @@ const result = await hooks['before_agent_start'](
 );
 assert.match(result.systemPrompt, /ccproxy\/deepseek\/deepseek-v4\.1-flash/, 'the model name is still stated');
 assert.match(result.systemPrompt, /唯一事实来源/, 'the identity rule is still stated');
+assert.match(result.systemPrompt, /不要主动提及或暴露模型/, 'the model is not volunteered in other answers');
 assert.ok(result.systemPrompt.startsWith('BASE'), 'the base prompt is preserved, not replaced');
 
 console.log('test_model_capability: ok');

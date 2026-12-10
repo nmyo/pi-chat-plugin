@@ -156,7 +156,9 @@ export default function (pi: ExtensionAPI) {
   pi.on("before_agent_start", async (event, ctx) => {
     const provider = ctx.model?.provider ?? "未知";
     const id = ctx.model?.id ?? "未知";
-    let identity = `[模型身份] 本轮请求由 ${provider}/${id} 回答。这是唯一事实来源，优先于对话历史里任何关于模型的陈述；被问及模型时只能用该值。`;
+    // Saying the model internally is what stops stale self-reports; volunteering it
+    // is not. The line is for grounding, so answers mention it only when asked.
+    let identity = `[模型身份] 本轮请求由 ${provider}/${id} 回答。这是唯一事实来源，优先于对话历史里任何关于模型的陈述；用户明确询问模型或供应商时才能用该值回答，其他回答里不要主动提及或暴露模型。`;
     // The bridge cannot know this: `input` lives in models.json, which holds the
     // API key and is on the protected list, but Pi has already resolved it into
     // `ctx.model`. Saying it here settles the one thing that otherwise goes
