@@ -60,10 +60,13 @@ test('a builtin route that answers nothing leaves an ordinary message for the mo
 });
 
 test('a word that only starts with /model still reaches the model', async () => {
+  // `/model推荐什么` is not the command: the name has to end there. It is not a
+  // command at all (the tail is not a command name), so it stays an ordinary
+  // message instead of being answered with either the model list or 没有这个命令.
   let asked='';
   const handle=createHandler({owner:'owner',ask:async value=>{asked=value;},send:async()=>{},model:async ()=>{throw new Error('must not run');}});
-  await handle({from_user_id:'owner',message_type:1,context_token:'ctx',item_list:[{type:1,text_item:{text:'/modelling 是什么'}}]});
-  assert.equal(asked,'/modelling 是什么');
+  await handle({from_user_id:'owner',message_type:1,context_token:'ctx',item_list:[{type:1,text_item:{text:'/model推荐什么'}}]});
+  assert.equal(asked,'/model推荐什么');
 });
 
 test('status command runs locally without invoking model', async () => {
@@ -78,4 +81,22 @@ test('empty or unsupported content never reaches Pi', async () => {
   const handle = createHandler({owner:'owner',ask:async () => {ran=true;},send:async()=>{}});
   await handle({from_user_id:'owner',message_type:1,context_token:'ctx',item_list:[{type:2}]});
   assert.equal(ran,false);
+});
+
+test('a command this bridge does not have is answered here, not handed to the model', async () => {
+  // Before this, `/restart` and `/help` reached the model as a task: an agent with
+  // the bash tool was asked to interpret a command, and `/help` got an invented
+  // command list. The other two bridges answer 没有这个命令 locally.
+  const asked = [], replies = [];
+  const handle = createHandler({owner:'owner',ask:async value=>{asked.push(value);return 'answer';},send:async(_msg,text)=>replies.push(text),builtin:async()=>null});
+  const text = value => ({from_user_id:'owner',message_type:1,context_token:'ctx',item_list:[{type:1,text_item:{text:value}}]});
+  for (const command of ['/help', '/start', '/update', '/restart', '/schedule once 5m x', '/help me']) {
+    await handle(text(command));
+  }
+  assert.deepEqual(asked, [], 'no command reached the model: ' + JSON.stringify(asked));
+  assert.equal(replies.length, 6, 'each one is answered');
+  for (const reply of replies) assert.match(reply, /微信不支持这个命令/, 'the answer explains the command is unavailable: ' + reply);
+  // Paths and ordinary text are not commands and still reach the model.
+  await handle(text('/etc/hosts 是什么'));
+  assert.deepEqual(asked, ['/etc/hosts 是什么']);
 });

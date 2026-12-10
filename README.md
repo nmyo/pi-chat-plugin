@@ -118,7 +118,7 @@ Telegram 和 QQ 支持以下命令，完整清单来自 `commands.json`：
 
 Pi 其余内置命令（`/session`、`/clone`、`/export`、`/compact`、`/tree`、`/fork`、`/resume`、`/copy`、`/quit` 等）只能在主机上的 Pi 终端使用，在聊天里发会直接收到这句话，不会被当成任务送给模型。
 
-微信支持授权用户的私聊文本、审批回复和 `/status`，不支持上述完整命令或定时任务。平台私聊的 `/reload` 与本机 Pi 终端的扩展重载含义不同。
+微信支持授权用户的私聊文本、审批回复及 `/status`、`/new`、`/model`、`/thinking`、`/name`；其他斜杠命令直接提示不支持，不支持定时任务。平台私聊的 `/reload` 与本机 Pi 终端的扩展重载含义不同。
 
 模型选择双向同步：桥接里切换和 Pi 内切换写同一份 `model-state.json`，启动时据此选模型。
 

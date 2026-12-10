@@ -62,6 +62,14 @@ function schedulePlatform(): string {
   return process.env.PI_PLATFORM || "telegram";
 }
 
+// systemd expands unit specifiers (%n, %d, %t ...) in ExecStart's arguments, so a
+// reminder that contains a percent sign would be rewritten: measured on this host,
+// `100%done` reaches the sender as `/run/credentials/<unit>.servicedone`. Doubling
+// every % is the documented escape. Environment= values are not expanded (measured
+// the same way), which is why the QQ path below needs no escaping -- the two
+// platforms compose their unit differently.
+const escapeSpecifiers = (text: string) => text.replace(/%/g, "%%");
+
 function parseDelay(value: string): number | undefined {
   const match = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/.exec(value);
   if (!match || (!match[1] && !match[2] && !match[3])) return undefined;
@@ -94,7 +102,7 @@ async function createSchedule(kind: "once" | "daily", when: string, text: string
     "[Unit]", `Description=Pi scheduled ${kind} message`, "", "[Service]", "Type=oneshot",
     platform === "qq"
       ? `Environment=PI_NOTIFY_TEXT=${JSON.stringify(text)}\nExecStart=${sender.args} ${sender.file} --notify`
-      : `ExecStart=${sender.args} ${sender.file} ${JSON.stringify(text)}`,
+      : `ExecStart=${sender.args} ${sender.file} ${JSON.stringify(escapeSpecifiers(text))}`,
     selfClean, "", "",
   ].filter((line, i, all) => !(line === "" && all[i - 1] === "" && all[i - 2] === "")).join("\n");
   const timer = kind === "once"

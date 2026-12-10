@@ -565,6 +565,24 @@ const tick = () => new Promise(r=>setTimeout(r,20));
     '/update is refused while a task runs: ' + JSON.stringify(replies.filter(r=>r.msg_id==='upd-busy')));
   assert.deepStrictEqual(execCalls, [], 'a refused update runs nothing');
 
+  // A long answer is split at 1500 characters and capped at four messages. The
+  // truncation notice used to be appended *after* the split, which made the fourth
+  // message 1511 characters -- past the limit the split exists to respect, so the
+  // rejected message would have been the one saying the answer was cut.
+  child.stdout.write(JSON.stringify({type:'agent_settled'})+String.fromCharCode(10));
+  for (let i=0; i<20; i++) await tick();
+  const longAnswer = '字'.repeat(7000);
+  send('long-reply','讲个长故事'); await tick();
+  child.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:longAnswer}]}})+'\n');
+  child.stdout.write(JSON.stringify({type:'agent_settled'})+String.fromCharCode(10));
+  for (let i=0; i<20; i++) await tick();
+  const longChunks = replies.filter(r=>r.msg_id==='long-reply').map(r=>r.content);
+  assert.equal(longChunks.length, 4, 'four messages at most: ' + longChunks.length);
+  for (const chunk of longChunks) assert.ok([...chunk].length <= 1500, 'every message fits the platform limit: ' + [...chunk].length);
+  assert.match(longChunks[3], /（内容过长，已截断）$/, 'the lost tail is announced inside the last message');
+  const delivered = longChunks.slice(0,3).join('') + longChunks[3].replace(/\n（内容过长，已截断）$/, '');
+  assert.ok(longAnswer.startsWith(delivered), 'the kept part is the beginning of the answer, in order');
+
   child.kill(); console.log('QQ gateway busy/approval regression passed');
   const errorLogs=[]; const originalError=console.error; console.error=(...args)=>errorLogs.push(args.map(String).join(' '));
   context.process={...process, exit(){}};

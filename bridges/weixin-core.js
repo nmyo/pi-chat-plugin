@@ -1,4 +1,13 @@
 'use strict';
+// The slash commands this bridge answers are a short list: everything else is
+// wanted by the terminal or by another platform. Handing an unhandled command to
+// the model turned `/restart` into a task for an agent that holds the bash tool,
+// and `/help` into a made-up list -- the other two bridges never do that. The
+// wording is here, not in shared/replies.json, because no other platform can
+// produce this situation (that file is for cross-platform sentences only).
+const NOT_HERE = '微信不支持这个命令；可用命令有 /status、/new、/model、/thinking、/name。';
+// A command is a slash followed by letters; "/etc/hosts" is a path.
+const isCommand = text => /^\/[A-Za-z][A-Za-z0-9_-]*(\s|$)/.test(text);
 function createHandler({owner, ask, send, status, newSession, model, builtin, decide = () => false}) {
   return async msg => {
     if (!owner || msg.from_user_id !== owner || msg.group_id || msg.message_type !== 1 || !msg.context_token) return;
@@ -16,6 +25,9 @@ function createHandler({owner, ask, send, status, newSession, model, builtin, de
       // the bridge asks the child for the list and the switch over RPC.
       : /^\/model(\s|$)/.test(text) && model ? await model(text.replace(/^\/model\s*/, '').trim())
       : answered !== null && answered !== undefined ? answered
+      // Anything left that looks like a command is not one this bridge has: it is
+      // answered here so it never reaches the model as a task.
+      : isCommand(text) ? NOT_HERE
       : await ask(text, msg);
     if (answer) await send(msg, answer);
   };

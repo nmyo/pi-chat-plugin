@@ -74,6 +74,19 @@ const APPROVAL_TTL_MS = APPROVAL.ttl_seconds * 1000;
 // approval would reach the user truncated and they would approve what they
 // cannot fully read.
 const MAX_APPROVAL_CHARS = APPROVAL.max_details.qq;
+// One QQ message is capped at 1500 characters and a passive reply may send four.
+// The truncation notice has to fit inside that budget: a chunk past the limit is
+// rejected by the platform, and the rejected one would be the sentence telling the
+// user the answer was cut. Counted in code points, not UTF-16 units, so cutting
+// cannot split an emoji in half.
+const REPLY_LIMIT = 1500;
+const REPLY_MAX_CHUNKS = 4;
+const TRUNCATED = '\n（内容过长，已截断）';
+const fitOne = text => {
+  const chars = Array.from(String(text ?? ''));
+  const room = REPLY_LIMIT - Array.from(TRUNCATED).length;
+  return chars.length <= REPLY_LIMIT ? chars.join('') : chars.slice(0, room).join('') + TRUNCATED;
+};
 // The catalog is shared with the Telegram bridge so both list the same commands.
 const CATALOG = JSON.parse(fs.readFileSync(path.join(ROOT, 'commands.json'), 'utf8'));
 const COMMANDS = CATALOG.commands;
@@ -248,8 +261,17 @@ async function reply(msg, text) {
   // Last resort, as in the Telegram sender: an empty message is rejected by the API,
   // and the same sentence is what the other platform would have said.
   text = text || REPLIES.empty_answer;
-  const chunks = Array.from(text.matchAll(/[\s\S]{1,1500}/gu), m=>m[0]);
-  if (chunks.length > 4) { chunks.length = 4; chunks[3] += '\n（内容过长，已截断）'; }
+  const chars = Array.from(text);
+  const chunks = [];
+  for (let i = 0; i < chars.length; i += REPLY_LIMIT) chunks.push(chars.slice(i, i + REPLY_LIMIT).join(''));
+  // The last surviving chunk is trimmed to make room for the notice rather than
+  // appended to: it arrives at the limit already (fitOne would leave it alone), and
+  // a message past the limit is rejected -- taking the notice with it.
+  if (chunks.length > REPLY_MAX_CHUNKS) {
+    chunks.length = REPLY_MAX_CHUNKS;
+    chunks[REPLY_MAX_CHUNKS - 1] = Array.from(chunks[REPLY_MAX_CHUNKS - 1])
+      .slice(0, REPLY_LIMIT - Array.from(TRUNCATED).length).join('') + TRUNCATED;
+  }
   for (const chunk of chunks) {
     const seq = nextSeq(msg.id);
     try {
@@ -269,7 +291,9 @@ async function reply(msg, text) {
 async function notifyActive(text) {
   const auth = await getToken();
   const url = 'https://api.bot.qq.com/v2/users/' + encodeURIComponent(owner) + '/messages';
-  return http(url, {method:'POST',headers:{Authorization:'QQBot '+auth,'Content-Type':'application/json'},body:JSON.stringify({msg_type:0,content:String(text).slice(0,1500)})});
+  // An active message has no msg_id to answer with, so it stays a single message:
+  // the same clamp drops the tail and says so instead of cutting mid-sentence.
+  return http(url, {method:'POST',headers:{Authorization:'QQBot '+auth,'Content-Type':'application/json'},body:JSON.stringify({msg_type:0,content:fitOne(text)})});
 }
 
 class Pi {
