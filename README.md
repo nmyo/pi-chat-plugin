@@ -2,12 +2,12 @@
 
 把 Pi 接到 Telegram、QQ 和微信。各平台运行独立桥接进程、独立会话和独立凭据；微信当前只支持绑定用户的私聊文本、审批和 `/status`，不支持附件或完整的平台命令。
 
-一个平台的故障不影响另一个；审批和模型切换是两平台共用的能力。
+各平台的桥接进程独立运行；三端均支持审批，模型切换命令目前由 Telegram 和 QQ 支持。
 
 ```
-Telegram ─┬─> bridges/telegram.py ─┐
-          │                        ├─> pi-launch.js ─> Pi (RPC) ─> 模型
-QQ ───────┴─> bridges/qq.js ───────┘
+Telegram ──> bridges/telegram.py ─┐
+QQ ────────> bridges/qq.js ──────┼─> pi-launch.js ─> Pi (RPC) ─> 模型
+微信 ──────> bridges/weixin.js ──┘
 ```
 
 ## 安装
