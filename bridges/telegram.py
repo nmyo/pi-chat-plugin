@@ -660,208 +660,220 @@ def handle_task(text, images=None):
     finally:
         busy.release()
 
-while True:
-    try:
-        data = {'timeout': 30, 'limit': 1, 'allowed_updates': ['message', 'callback_query']}
-        if offset is not None:
-            data['offset'] = offset
-        for update in api('getUpdates', data):
-            offset = update['update_id'] + 1
-            callback = update.get('callback_query')
-            if callback:
-                handle_callback(callback)
-                continue
-            msg = update.get('message', {})
-            if msg.get('chat', {}).get('type') != 'private' or msg.get('from', {}).get('id') != USER_ID or msg.get('chat', {}).get('id') != USER_ID:
-                continue
-            text = msg.get('text')
-            # A reply to an attachment carries an attachment too: the quoted photo is
-            # what the question is about. Reading only the current message's `photo`
-            # meant that asking about a quoted image produced a text-only request, so
-            # the model was told an image existed and given none.
-            #
-            # Promoted here rather than handled in a new branch: then the confirm,
-            # download, ignore and timeout rules are the ones that already exist, and
-            # a quoted file cannot drift into a second, subtly different path.
-            promoted = False
-            if text and not media_ref(msg)[0]:
-                quoted_kind, quoted_value = media_ref(msg.get('reply_to_message') or {})
-                if quoted_kind:
-                    msg = dict(msg, **{quoted_kind: quoted_value})
-                    promoted = True
-            kind, value = media_ref(msg)
-            # `promoted` is the reply case: the attachment belongs to the quoted
-            # message and the user's text is the question about it. Without this
-            # condition the branch required an empty `text`, so a quoted photo asked
-            # about in words was never offered for download at all.
-            if kind and (not text or promoted):
-                size = file_size_of(kind, value)
-                if size > MAX_MEDIA_BYTES:
-                    send('这个文件超过了 %dMB，Telegram 不允许机器人下载。\n压缩后再发，或者只发关键部分。'
-                         % (MAX_MEDIA_BYTES // (1024 * 1024)))
+def main():
+    """Poll Telegram until the process is restarted.
+
+    Only the entry point calls this: importing the module must not start a second
+    poller. It once did, and Telegram answered 409 to both long polls until the
+    stray process was killed.
+    """
+    global offset
+    while True:
+        try:
+            data = {'timeout': 30, 'limit': 1, 'allowed_updates': ['message', 'callback_query']}
+            if offset is not None:
+                data['offset'] = offset
+            for update in api('getUpdates', data):
+                offset = update['update_id'] + 1
+                callback = update.get('callback_query')
+                if callback:
+                    handle_callback(callback)
                     continue
-                context = (text or '').strip() if promoted \
-                    else with_quote(text or caption_of(msg) or '', msg).strip()
-                code = remember_media(kind, value, context or None)
-                send(media.confirm_prompt(kind, size, code, context=context))
-                continue
-            if not text or not text.strip():
-                # Neither a caption nor a quoted attachment: nothing to work on.
-                send(media.unsupported_prompt())
-                continue
-            # A waiting attachment claims "处理" and the decline words before anything
-            # else looks at the message: "否" is also an approval denial word, and an
-            # approval branch placed first answered a declined photo with "现在没有
-            # 待处理的审批". Declining first means the words mean what the user is
-            # currently being asked.
-            # Parsed once: the branch test and the body must agree, and re-parsing
-            # in the body is how the two come to disagree after an edit.
-            confirmation = media.parse_confirmation(text)
-            declining = media.parse_decline(text)
-            if has_live_media() and (declining or confirmation):
-                if declining:
-                    # Declining has to *remove* the offers. Replying "已忽略" while the
-                    # entries stayed in pending_media meant the same files could still
-                    # be downloaded afterwards with a bare "处理" -- a decision that
-                    # does not take effect is worse than no decision. Every offer goes,
-                    # because "否" answers the question currently being asked and that
-                    # question is "do you want this download at all".
-                    for code in live_media_codes():
-                        take_media(code)
-                    send(media.declined_prompt())
-                else:
-                    # Anything after the code is the instruction for this file. Matching
-                    # the whole message as "处理 <code>" dropped every trailing sentence,
-                    # the message then fell through to the model as a plain task with no
-                    # image, and the model went looking for a file named after the code.
-                    code, handling = confirmation
-                    # No code means "the file I just sent": unambiguous only when exactly
-                    # one attachment is waiting. Guessing between two would download the
-                    # wrong one, so the ambiguity is answered rather than resolved.
-                    live = live_media_code(code)
-                    if live is _AMBIGUOUS:
-                        send(media.ambiguous_pending_prompt(live_media_labels()))
-                    elif live is None:
-                        send(media.no_pending_prompt() if code is None
-                             else reply('stale_media'))
-                    elif busy.locked():
+                msg = update.get('message', {})
+                if msg.get('chat', {}).get('type') != 'private' or msg.get('from', {}).get('id') != USER_ID or msg.get('chat', {}).get('id') != USER_ID:
+                    continue
+                text = msg.get('text')
+                # A reply to an attachment carries an attachment too: the quoted photo is
+                # what the question is about. Reading only the current message's `photo`
+                # meant that asking about a quoted image produced a text-only request, so
+                # the model was told an image existed and given none.
+                #
+                # Promoted here rather than handled in a new branch: then the confirm,
+                # download, ignore and timeout rules are the ones that already exist, and
+                # a quoted file cannot drift into a second, subtly different path.
+                promoted = False
+                if text and not media_ref(msg)[0]:
+                    quoted_kind, quoted_value = media_ref(msg.get('reply_to_message') or {})
+                    if quoted_kind:
+                        msg = dict(msg, **{quoted_kind: quoted_value})
+                        promoted = True
+                kind, value = media_ref(msg)
+                # `promoted` is the reply case: the attachment belongs to the quoted
+                # message and the user's text is the question about it. Without this
+                # condition the branch required an empty `text`, so a quoted photo asked
+                # about in words was never offered for download at all.
+                if kind and (not text or promoted):
+                    size = file_size_of(kind, value)
+                    if size > MAX_MEDIA_BYTES:
+                        send('这个文件超过了 %dMB，Telegram 不允许机器人下载。\n压缩后再发，或者只发关键部分。'
+                             % (MAX_MEDIA_BYTES // (1024 * 1024)))
+                        continue
+                    context = (text or '').strip() if promoted \
+                        else with_quote(text or caption_of(msg) or '', msg).strip()
+                    code = remember_media(kind, value, context or None)
+                    send(media.confirm_prompt(kind, size, code, context=context))
+                    continue
+                if not text or not text.strip():
+                    # Neither a caption nor a quoted attachment: nothing to work on.
+                    send(media.unsupported_prompt())
+                    continue
+                # A waiting attachment claims "处理" and the decline words before anything
+                # else looks at the message: "否" is also an approval denial word, and an
+                # approval branch placed first answered a declined photo with "现在没有
+                # 待处理的审批". Declining first means the words mean what the user is
+                # currently being asked.
+                # Parsed once: the branch test and the body must agree, and re-parsing
+                # in the body is how the two come to disagree after an edit.
+                confirmation = media.parse_confirmation(text)
+                declining = media.parse_decline(text)
+                if has_live_media() and (declining or confirmation):
+                    if declining:
+                        # Declining has to *remove* the offers. Replying "已忽略" while the
+                        # entries stayed in pending_media meant the same files could still
+                        # be downloaded afterwards with a bare "处理" -- a decision that
+                        # does not take effect is worse than no decision. Every offer goes,
+                        # because "否" answers the question currently being asked and that
+                        # question is "do you want this download at all".
+                        for code in live_media_codes():
+                            take_media(code)
+                        send(media.declined_prompt())
+                    else:
+                        # Anything after the code is the instruction for this file. Matching
+                        # the whole message as "处理 <code>" dropped every trailing sentence,
+                        # the message then fell through to the model as a plain task with no
+                        # image, and the model went looking for a file named after the code.
+                        code, handling = confirmation
+                        # No code means "the file I just sent": unambiguous only when exactly
+                        # one attachment is waiting. Guessing between two would download the
+                        # wrong one, so the ambiguity is answered rather than resolved.
+                        live = live_media_code(code)
+                        if live is _AMBIGUOUS:
+                            send(media.ambiguous_pending_prompt(live_media_labels()))
+                        elif live is None:
+                            send(media.no_pending_prompt() if code is None
+                                 else reply('stale_media'))
+                        elif busy.locked():
+                            send(BUSY_TEXT)
+                        else:
+                            busy.acquire()
+                            threading.Thread(target=handle_media,
+                                             args=(*take_media(live), handling or None),
+                                             daemon=True).start()
+                elif text == '忽略' or confirmation or declining:
+                    # Reached only when nothing is waiting: a waiting attachment claimed
+                    # these words above. Saying so is the point -- the alternative was
+                    # handing "处理" to the model as an ordinary task, which answers a
+                    # request to download a file nobody offered.
+                    send(media.no_pending_prompt())
+                elif (command := schedule_from_text(text)):
+                    # Answered by the bridge so it works even if the model does not call
+                    # /schedule itself. Parsed once: the helper is pure today, and calling
+                    # it in both the test and the body lets the two disagree later.
+                    busy_notice = False
+                    with busy_lock:
+                        if busy.acquire(blocking=False):
+                            threading.Thread(target=handle_task, args=(command,), daemon=True).start()
+                        else:
+                            busy_notice = True
+                    if busy_notice:
+                        send(BUSY_TEXT)
+                # Built-in commands are answered before anything is handed to the model,
+                # in the same order as the QQ bridge: media, reminders, built-ins, then
+                # the task. Keeping one order means the same message gets the same
+                # answer on both platforms.
+                elif text.split()[0] == '/help':
+                    send(HELP_TEXT)
+                elif text == '/start':
+                    send(reply('connected'))
+                elif text == '/status':
+                    send(system_status())
+                elif text == '/new':
+                    # A new conversation with the same child and model: only the session
+                    # is replaced. Refused while a turn runs, because the switch would
+                    # throw away the answer the user is still waiting for.
+                    if busy.locked():
+                        send(BUSY_TEXT)
+                    else:
+                        send(pi.new_session())
+                elif text.split()[0] == '/model':
+                    # Pi's own /model is an interactive selector, so the list and the
+                    # switch are asked for over RPC. Refused while a turn runs: the
+                    # answer being waited for would land under a different model.
+                    if busy.locked():
+                        send(BUSY_TEXT)
+                    else:
+                        send(model_answer(text))
+                elif text == '/reload':
+                    # Refresh only the Pi child: it reads its session once at start, so a
+                    # repaired or rotated session is invisible until it is replaced. The
+                    # service, its poll offset and the approval state all survive, which
+                    # is the difference from /restart.
+                    # Only when idle: replacing a child mid-turn would discard the answer
+                    # the user is still waiting for.
+                    if busy.locked():
+                        send(BUSY_TEXT)
+                    else:
+                        pi.discard()
+                        # Start the replacement now rather than on the next message: the
+                        # reply then means the session was actually re-read, not queued to.
+                        pi.start()
+                        send(reply('reloaded'))
+                elif text.split()[0] == '/update':
+                    # Updating without restarting is a no-op here: the bridge resolves its
+                    # Pi executable once at start, so the new files would sit unused. The
+                    # restart is therefore the default, and "keep" is for a turn that must
+                    # not be dropped. Acknowledge first: the restart ends this process.
+                    keep = len(text.split()) > 1 and text.split()[1] in ('keep', '--keep', '--no-restart')
+                    if busy.locked():
                         send(BUSY_TEXT)
                     else:
                         busy.acquire()
-                        threading.Thread(target=handle_media,
-                                         args=(*take_media(live), handling or None),
-                                         daemon=True).start()
-            elif text == '忽略' or confirmation or declining:
-                # Reached only when nothing is waiting: a waiting attachment claimed
-                # these words above. Saying so is the point -- the alternative was
-                # handing "处理" to the model as an ordinary task, which answers a
-                # request to download a file nobody offered.
-                send(media.no_pending_prompt())
-            elif (command := schedule_from_text(text)):
-                # Answered by the bridge so it works even if the model does not call
-                # /schedule itself. Parsed once: the helper is pure today, and calling
-                # it in both the test and the body lets the two disagree later.
-                busy_notice = False
-                with busy_lock:
-                    if busy.acquire(blocking=False):
-                        threading.Thread(target=handle_task, args=(command,), daemon=True).start()
+                        try:
+                            send(reply('updating'))
+                            threading.Thread(target=handle_update, args=(keep,), daemon=True).start()
+                        except Exception:
+                            busy.release()
+                            raise
+                elif text == '/restart':
+                    send(reply('restarting'))
+                    # Acknowledge the restart update before restarting to prevent a loop.
+                    api('getUpdates', {'offset': offset, 'timeout': 0, 'limit': 1, 'allowed_updates': ['message', 'callback_query']})
+                    subprocess.run(['/usr/bin/systemctl', '--no-block', 'restart', 'pi-telegram.service'], check=True)
+                    break
+                elif (route := builtin_command.route(text)) is not None:
+                    # Pi's own /session, /thinking, /name ... have no dispatcher over RPC.
+                    # The ones with an RPC equivalent are answered here and the rest say the
+                    # host terminal is needed, so none of them reaches the model as a task
+                    # ("/session" used to come back as 没有这个命令).
+                    # A route that needs the child waits its turn like /model: one command
+                    # per child at a time, or the two answers read each other's lines.
+                    if route['action'] and busy.locked():
+                        send(BUSY_TEXT)
                     else:
-                        busy_notice = True
-                if busy_notice:
-                    send(BUSY_TEXT)
-            # Built-in commands are answered before anything is handed to the model,
-            # in the same order as the QQ bridge: media, reminders, built-ins, then
-            # the task. Keeping one order means the same message gets the same
-            # answer on both platforms.
-            elif text.split()[0] == '/help':
-                send(HELP_TEXT)
-            elif text == '/start':
-                send(reply('connected'))
-            elif text == '/status':
-                send(system_status())
-            elif text == '/new':
-                # A new conversation with the same child and model: only the session
-                # is replaced. Refused while a turn runs, because the switch would
-                # throw away the answer the user is still waiting for.
-                if busy.locked():
-                    send(BUSY_TEXT)
+                        send(builtin_answer(route))
+                elif is_command(text) and text.split()[0] not in KNOWN_COMMANDS:
+                    # Only a bare command word is treated as a command; paths such as
+                    # /var/log are ordinary messages and reach the model.
+                    send(reply('unknown_command'))
                 else:
-                    send(pi.new_session())
-            elif text.split()[0] == '/model':
-                # Pi's own /model is an interactive selector, so the list and the
-                # switch are asked for over RPC. Refused while a turn runs: the
-                # answer being waited for would land under a different model.
-                if busy.locked():
-                    send(BUSY_TEXT)
-                else:
-                    send(model_answer(text))
-            elif text == '/reload':
-                # Refresh only the Pi child: it reads its session once at start, so a
-                # repaired or rotated session is invisible until it is replaced. The
-                # service, its poll offset and the approval state all survive, which
-                # is the difference from /restart.
-                # Only when idle: replacing a child mid-turn would discard the answer
-                # the user is still waiting for.
-                if busy.locked():
-                    send(BUSY_TEXT)
-                else:
-                    pi.discard()
-                    # Start the replacement now rather than on the next message: the
-                    # reply then means the session was actually re-read, not queued to.
-                    pi.start()
-                    send(reply('reloaded'))
-            elif text.split()[0] == '/update':
-                # Updating without restarting is a no-op here: the bridge resolves its
-                # Pi executable once at start, so the new files would sit unused. The
-                # restart is therefore the default, and "keep" is for a turn that must
-                # not be dropped. Acknowledge first: the restart ends this process.
-                keep = len(text.split()) > 1 and text.split()[1] in ('keep', '--keep', '--no-restart')
-                if busy.locked():
-                    send(BUSY_TEXT)
-                else:
-                    busy.acquire()
-                    try:
-                        send(reply('updating'))
-                        threading.Thread(target=handle_update, args=(keep,), daemon=True).start()
-                    except Exception:
-                        busy.release()
-                        raise
-            elif text == '/restart':
-                send(reply('restarting'))
-                # Acknowledge the restart update before restarting to prevent a loop.
-                api('getUpdates', {'offset': offset, 'timeout': 0, 'limit': 1, 'allowed_updates': ['message', 'callback_query']})
-                subprocess.run(['/usr/bin/systemctl', '--no-block', 'restart', 'pi-telegram.service'], check=True)
-                break
-            elif (route := builtin_command.route(text)) is not None:
-                # Pi's own /session, /thinking, /name ... have no dispatcher over RPC.
-                # The ones with an RPC equivalent are answered here and the rest say the
-                # host terminal is needed, so none of them reaches the model as a task
-                # ("/session" used to come back as 没有这个命令).
-                # A route that needs the child waits its turn like /model: one command
-                # per child at a time, or the two answers read each other's lines.
-                if route['action'] and busy.locked():
-                    send(BUSY_TEXT)
-                else:
-                    send(builtin_answer(route))
-            elif is_command(text) and text.split()[0] not in KNOWN_COMMANDS:
-                # Only a bare command word is treated as a command; paths such as
-                # /var/log are ordinary messages and reach the model.
-                send(reply('unknown_command'))
-            else:
-                busy_notice = False
-                with busy_lock:
-                    if busy.acquire(blocking=False):
-                        # A reply carries the message it answers; without it the request is
-                        # ambiguous and the model has to guess what was meant.
-                        threading.Thread(target=handle_task, args=(with_quote(text, msg),), daemon=True).start()
-                    else:
-                        busy_notice = True
-                if busy_notice:
-                    send(BUSY_TEXT)
-    except telegram_api.RateLimited as exc:
-        logging.warning('Telegram 限流，%s 秒后重试。', exc.retry_after)
-        time.sleep(exc.retry_after)
-    except Exception as exc:
-        # Never log URLs or exception text: HTTP errors may contain the bot token.
-        logging.error('Request or Pi processing failed (%s); retrying', type(exc).__name__)
-        time.sleep(5)
+                    busy_notice = False
+                    with busy_lock:
+                        if busy.acquire(blocking=False):
+                            # A reply carries the message it answers; without it the request is
+                            # ambiguous and the model has to guess what was meant.
+                            threading.Thread(target=handle_task, args=(with_quote(text, msg),), daemon=True).start()
+                        else:
+                            busy_notice = True
+                    if busy_notice:
+                        send(BUSY_TEXT)
+        except telegram_api.RateLimited as exc:
+            logging.warning('Telegram 限流，%s 秒后重试。', exc.retry_after)
+            time.sleep(exc.retry_after)
+        except Exception as exc:
+            # Never log URLs or exception text: HTTP errors may contain the bot token.
+            logging.error('Request or Pi processing failed (%s); retrying', type(exc).__name__)
+            time.sleep(5)
+
+
+if __name__ == '__main__':
+    main()

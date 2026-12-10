@@ -2,10 +2,12 @@ import builtins
 import io
 import json
 import logging
+import os
 import queue
 import runpy
+import shutil
+import tempfile
 import threading
-import os
 import unittest
 from unittest.mock import patch
 from pathlib import Path
@@ -34,23 +36,35 @@ class TelegramLogRedactionTests(unittest.TestCase):
                 if item is None: raise StopGateway()
                 return Response({'ok': True, 'result': [item]})
             return Response({'ok': True, 'result': True})
+        # A real token file in a real credential directory: the bridge validates both
+        # before it starts, and a faked path only passed when an earlier test had left
+        # a token cached in shared.telegram_api, which made this file pass alone or in
+        # the suite depending on what ran before it.
+        agent = tempfile.mkdtemp(prefix='tg-log-')
+        self.addCleanup(shutil.rmtree, agent, True)
+        credentials = os.path.join(agent, 'chat-bridge', 'credentials')
+        os.makedirs(credentials, mode=0o700)
+        os.chmod(os.path.dirname(credentials), 0o700)
+        token_file = os.path.join(credentials, 'token')
+        with open(token_file, 'w', encoding='utf-8') as handle: handle.write('fake')
+        os.chmod(token_file, 0o600)
         real_open = builtins.open
         def open_file(path, *args, **kwargs):
             if path == '/etc/pi-chat-bridge/platforms.json':
-                return io.StringIO(json.dumps({'telegram':{'user_id':42,'token_file':'/fake/token','session_dir':'/tmp'}}))
-            if path == '/fake/token': return io.StringIO('fake')
+                return io.StringIO(json.dumps({'telegram':{'user_id':42,'token_file':token_file,'session_dir':'/tmp'}}))
             return real_open(path, *args, **kwargs)
         def update(i, text): return {'update_id':i,'message':{'chat':{'type':'private','id':42},'from':{'id':42},'text':text}}
         def gateway():
-            try: runpy.run_path(str(TELEGRAM), run_name='__test_gateway__')
+            # __main__: the poller only starts under the entry-point guard.
+            try: runpy.run_path(str(TELEGRAM), run_name='__main__')
             except StopGateway: pass
         def no_sleep(_seconds):
             updates.put(None)
         handler = Handler()
         # Config comes from PI_BRIDGE_CONFIG, so the test never reads the host's
         # platforms.json.
-        inline = json.dumps({'telegram':{'user_id':42,'token_file':'/fake/token','session_dir':'/tmp'}})
-        env = patch.dict(os.environ, {'PI_BRIDGE_CONFIG': inline})
+        inline = json.dumps({'telegram':{'user_id':42,'token_file':token_file,'session_dir':'/tmp'}})
+        env = patch.dict(os.environ, {'PI_BRIDGE_CONFIG': inline, 'PI_AGENT_DIR': agent})
         env.start()
         with patch('builtins.open', side_effect=open_file), patch('urllib.request.urlopen', side_effect=urlopen), patch('time.sleep', no_sleep), patch('subprocess.Popen', side_effect=RuntimeError('SECRET_MARKER')):
             original = logging.getLogger()

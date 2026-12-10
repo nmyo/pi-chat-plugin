@@ -18,6 +18,8 @@ import queue
 import re
 import runpy
 import shutil
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -311,7 +313,9 @@ class Gateway:
 
         def run():
             try:
-                runpy.run_path(str(TELEGRAM), run_name='__test_gateway__')
+                # __main__, not a private name: the module starts its poller only under
+                # the entry-point guard, and importing it must stay side-effect free.
+                runpy.run_path(str(TELEGRAM), run_name='__main__')
             except StopGateway:
                 pass
 
@@ -461,6 +465,30 @@ class TelegramGatewayTests(unittest.TestCase):
                 while not waits and time.monotonic() < deadline:
                     real_sleep(0.01)
                 self.assertEqual(waits, [17])
+
+    def test_importing_the_bridge_starts_no_poller(self):
+        """Importing must stay side-effect free; only running it polls Telegram.
+
+        A probe once imported this module, which started a second long poll: Telegram
+        answered 409 to both until the stray process was killed, and the bot was
+        silent for about two minutes.
+        """
+        harness = Gateway(self)
+        self.addCleanup(harness.stop)
+        env = dict(os.environ, **{
+            'PI_BRIDGE_CONFIG': json.dumps(harness.config),
+            'PI_BRIDGE_STATE_DIR': harness.dir,
+            'PI_AGENT_DIR': harness.dir,
+            'PI_MEMORY_FILE': os.path.join(harness.dir, 'memory.json'),
+        })
+        # Import only. A module that still starts the loop under import never exits,
+        # so the subprocess times out and the test fails on the empty result.
+        result = subprocess.run(
+            [sys.executable, '-c', 'import bridges.telegram'],
+            cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '', 'the import prints nothing')
+        self.assertEqual(harness.calls, [], 'and nothing was asked of Telegram')
 
     def gateway(self):
         harness = Gateway(self)

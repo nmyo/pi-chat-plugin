@@ -338,6 +338,8 @@ pgrep -af "bridges/telegram.py"
 
 只应有一个。多出来的先停掉 systemd 单元再清理残留进程。
 
+`bridges/telegram.py` 只在作为入口运行时才启动轮询（`if __name__ == '__main__':`）。之前 import 这个模块就会起第二个轮询，一次探测把线上 bot 打断了约两分钟；现在 `tests/test_telegram_gateway.py::test_importing_the_bridge_starts_no_poller` 用一个子进程 `import bridges.telegram` 守住这条。
+
 **收不到回复但服务是 active**
 
 确认发消息的账号就是 `user_id` / `user_openid_file` 里配置的身份。其他账号的消息会被静默忽略，这是设计行为。
