@@ -235,6 +235,12 @@ export function decide(toolName: string, input: unknown, opts?: { hostReady?: bo
 }
 
 export default function (pi: ExtensionAPI) {
+  // The gate belongs to the bridges: they start Pi with PI_PLATFORM set and
+  // rely on it to hold risky operations for approval. An interactive Pi has no
+  // PI_PLATFORM, and a gate that refuses everything there (hostReady is off
+  // outside the bridges) would block the user's own tools. Stay out of the way
+  // instead of registering handlers that can only refuse.
+  if (!process.env.PI_PLATFORM) return;
   pi.on('tool_call', async (event, ctx) => {
     const decision = decide(event.toolName, event.input);
     if (decision.action === 'allow') return;

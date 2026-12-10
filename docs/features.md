@@ -16,6 +16,8 @@
 
 本机 Pi 终端可用 `/tg start|stop`、`/qq start|stop`、`/wx start|stop` 控制对应 systemd 服务；首次设置凭据后尝试创建并启动服务，要求系统管理员权限。测试：`tests/test_service_manager.js`。
 
+**审批门禁只在桥接里生效**：桥接启动 Pi 时会设置 `PI_PLATFORM`，门禁据此注册处理器；交互式终端没有该变量，门禁不注册任何处理器，否则在拿不到审批通道的情况下会拦下用户自己的每个工具调用。测试：`tests/test_approval_gate.mjs` 的「registers nothing outside a bridge」。
+
 ## 微信桥接
 
 微信桥接通过独立进程、独立会话和 Pi RPC 接收绑定者的私聊文本；微信暂不支持定时任务，不能回退到其他平台发送；`/status` 使用共享系统状态实现，不调用模型。审批请求通过微信送达，授权回复只处理当前待审批请求。消息游标先于执行保存，崩溃可能丢失未处理消息；暂不支持附件及其他平台完整命令。通过 Pi 本机终端的 `/wx` 扫码绑定或重新绑定；重新绑定在扫码成功后原子替换现有账号文件，失败时保留原文件，但微信侧可能已使旧绑定失效。旧的独立扫码入口已停用。测试：`tests/test_weixin_bridge.js`、`tests/test_weixin_rpc.js`、`tests/test_weixin_login.js`。

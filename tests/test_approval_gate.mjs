@@ -248,5 +248,27 @@ await check('write and edit cannot touch a protected file', () => {
   assert.equal(action('edit', {path: '/tmp/x', oldText: 'a', newText: 'b'}), 'allow');
 });
 
+// The gate only makes sense where a bridge can show an approval prompt. Loading
+// it in an interactive Pi (no PI_PLATFORM) must register nothing at all: decide()
+// refuses everything without hostReady, so a registered handler would block the
+// user's own tools instead of protecting anything.
+await check('registers nothing outside a bridge', () => {
+  const handlers = [];
+  const previous = process.env.PI_PLATFORM;
+  delete process.env.PI_PLATFORM;
+  try { gate.default({on: (name) => handlers.push(name)}); }
+  finally { if (previous !== undefined) process.env.PI_PLATFORM = previous; }
+  assert.deepEqual(handlers, []);
+});
+
+await check('registers its handlers inside a bridge', () => {
+  const handlers = [];
+  const previous = process.env.PI_PLATFORM;
+  process.env.PI_PLATFORM = 'qq';
+  try { gate.default({on: (name) => handlers.push(name)}); }
+  finally { if (previous === undefined) delete process.env.PI_PLATFORM; else process.env.PI_PLATFORM = previous; }
+  assert.deepEqual(handlers.sort(), ['tool_call', 'user_bash']);
+});
+
 if (failures) { console.log(`\n${failures} approval gate check(s) failed`); process.exit(1); }
 console.log('\nall approval gate checks passed');
