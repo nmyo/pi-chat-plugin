@@ -59,7 +59,7 @@ pi install .
 
 桥接用户凭据由 Pi 本机终端命令写入 Pi agent 目录下的 `chat-bridge/credentials/`；例如 agent 目录为 `/root/.pi/agent` 时，凭据目录是 `/root/.pi/agent/chat-bridge/credentials/`。目录权限为 `700`，文件权限为 `600`。
 
-Telegram 和 QQ 凭据分别保存在该目录的 `telegram-credentials.json` 和 `qq-credentials.json`；微信使用 `weixin-*.json` 扫码账号文件，具体文件名以平台配置为准。早期版本的 `telegram-token`、`qq-appid`、`qq-secret`、`qq-owner` 仍可读取；下次用 `/tg`、`/qq` 保存时迁移并清理不再引用的旧文件。
+Telegram 和 QQ 凭据分别保存在该目录的 `telegram-credentials.json` 和 `qq-credentials.json`；微信使用 `weixin-*.json` 扫码账号文件，具体文件名以平台配置为准。
 
 `platforms.json` 只记录路径；首次设置无需手写凭据路径。默认配置文件为 `/etc/pi-chat-bridge/platforms.json`，它不是凭据目录。`common` 可覆盖 `pi-defaults.json` 的同名键。
 
@@ -71,7 +71,7 @@ Pi 模型服务的 API key 不属于桥接用户凭据，通常由 Pi 保存在 
 
 ### 本机终端设置凭据
 
-使用 Pi 的 `pi install` 安装本包后扩展会自动加载；运行中的 Pi 执行 `/reload`。终端使用 `/tg`、`/qq` 输入凭据（以 `*` 遮蔽显示），或用 `/wx` 扫码绑定。命令拒绝 RPC 与非交互终端；凭据存放在 Pi agent 目录下 `chat-bridge/credentials/`，并在设置时自动创建私有目录。保存后会尝试启动或重启相应桥接服务。QQ 和 Telegram 更新会原子替换各自的凭据文件；首次从旧格式切换后，仅删除统一目录内不再被其他平台引用的旧普通文件。扫码前须停止微信服务，重新扫码可能使旧绑定失效。
+使用 Pi 的 `pi install` 安装本包后扩展会自动加载；运行中的 Pi 执行 `/reload`。终端使用 `/tg`、`/qq` 输入凭据（以 `*` 遮蔽显示），或用 `/wx` 扫码绑定。命令拒绝 RPC 与非交互终端；凭据存放在 Pi agent 目录下 `chat-bridge/credentials/`，并在设置时自动创建私有目录。保存后会尝试启动或重启相应桥接服务。QQ 和 Telegram 更新会原子替换各自的凭据文件，不会留下旧身份。扫码前须停止微信服务，重新扫码可能使旧绑定失效。
 
 微信只支持绑定用户的私聊文本、审批和 `/status`，不支持附件或定时任务。不要同时运行旧微信扩展和新桥接，两者会竞争消息。微信状态目录的 `bridge.lock` 防止重复运行，`bridge.lock.guard` 不要删除；PID 不存在时锁自动恢复，PID 仍存在或锁内容无效时须人工检查。微信先保存游标再执行消息，崩溃时未处理消息可能丢失。实际部署仍需分别验收 `/status`、普通消息和所需审批流程。
 
@@ -88,8 +88,6 @@ Pi 模型服务的 API key 不属于桥接用户凭据，通常由 Pi 保存在 
 | `PI_AGENT_DIR` | `/root/.pi/agent` | Pi agent 目录 |
 | `PI_DEFAULTS_FILE` | `./pi-defaults.json` | Pi 启动参数 |
 | `PI_NODE` / `PI_PYTHON` | 当前解释器 / `/usr/bin/python3` | 子进程解释器 |
-
-若从早期版本升级，配置目录和状态目录需分别为 `/etc/pi-chat-bridge`、`/var/lib/pi-chat-bridge`；早期布局不再自动读取。
 
 ## 命令
 
