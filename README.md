@@ -1,8 +1,6 @@
 # pi-chat-bridge
 
-把 Pi 接到 Telegram、QQ 和微信。各平台运行独立桥接进程、独立会话和独立凭据；微信当前只支持绑定用户的私聊文本、审批和 `/status`，不支持附件或完整的平台命令。
-
-各平台的桥接进程独立运行；三端均支持审批，模型切换命令目前由 Telegram 和 QQ 支持。
+把 Pi 接到 Telegram、QQ 和微信。各平台运行独立桥接进程、独立会话和独立凭据；三端均支持审批和模型切换。微信支持的命令较少，不支持附件或定时任务，具体见下方[平台私聊](#平台私聊)。
 
 ```
 Telegram ──> bridges/telegram.py ─┐
@@ -69,7 +67,7 @@ Pi 模型服务的 API key 不属于桥接用户凭据，通常由 Pi 保存在 
 
 使用 Pi 的 `pi install` 安装本包后扩展会自动加载；运行中的 Pi 执行 `/reload`。终端使用 `/tg`、`/qq` 输入凭据（以 `*` 遮蔽显示），或用 `/wx` 扫码绑定。命令拒绝 RPC 与非交互终端；凭据存放在 Pi agent 目录下 `chat-bridge/credentials/`，并在设置时自动创建私有目录。保存后会尝试启动或重启相应桥接服务。QQ 和 Telegram 更新会原子替换各自的凭据文件，不会留下旧身份。扫码前须停止微信服务，重新扫码可能使旧绑定失效。
 
-微信只支持绑定用户的私聊文本、审批和 `/status`，不支持附件或定时任务。不要同时运行旧微信扩展和新桥接，两者会竞争消息。微信状态目录的 `bridge.lock` 防止重复运行，`bridge.lock.guard` 不要删除；PID 不存在时锁自动恢复，PID 仍存在或锁内容无效时须人工检查。微信先保存游标再执行消息，崩溃时未处理消息可能丢失。实际部署仍需分别验收 `/status`、普通消息和所需审批流程。
+微信支持绑定用户的私聊文本、审批及部分命令，不支持附件或定时任务。不要同时运行旧微信扩展和新桥接，两者会竞争消息。微信状态目录的 `bridge.lock` 防止重复运行，`bridge.lock.guard` 不要删除；PID 不存在时锁自动恢复，PID 仍存在或锁内容无效时须人工检查。微信先保存游标再执行消息，崩溃时未处理消息可能丢失。实际部署仍需分别验收 `/status`、普通消息和所需审批流程。
 
 ## 路径与覆盖
 
@@ -159,15 +157,17 @@ Pi 其余内置命令（`/session`、`/clone`、`/export`、`/compact`、`/tree`
 | [docs/agent-setup.md](docs/agent-setup.md) | agent | 给 agent 的命令契约、JSON 字段、必须找人的边界 |
 | [docs/deployment.md](docs/deployment.md) | 人 | 手动部署、systemd、排障 |
 
+源码检出还包含 `GLOSSARY.md`（术语）和 `docs/agents/`（项目协作约定）；它们不包含在发布包的文件清单中。
+
 ## 开发
 
 ```bash
-./check.sh                                   # 离线语法与单元测试，286 个用例
-python3 -m unittest tests.test_rpc_gate      # 真实 RPC 审批冒烟测试，需要网络
-./status-check.sh                            # 只读查看服务状态
+./check.sh                                   # 源码检出的离线检查和测试
+python3 -m unittest tests.test_rpc_gate      # 真实 RPC 审批冒烟测试，需要模型与网络
+./status-check.sh                            # 只读查看三平台服务状态
 ```
 
-测试在 `https` 模块边界打桩，不发起真实网络请求，也不读取主机凭据。
+离线检查在网络边界打桩并使用隔离配置；真实 RPC 测试不属于离线检查。`status-check.sh` 不验证平台消息往返。主机 CLI 的命令与选项可用 `node bridges/cli.js --help` 查看；安装包的 `check` 与源码检出的检查范围不同，见 [agent 接入手册](docs/agent-setup.md)。
 
 `./check.sh` 不需要 `pi-defaults.json` 和 `platforms.json`：需要这两份配置的用例自己写临时文件，所以一个刚克隆的目录就能跑。
 
@@ -175,13 +175,15 @@ python3 -m unittest tests.test_rpc_gate      # 真实 RPC 审批冒烟测试，�
 
 ```
 bridges/      平台入口（telegram.py、qq.js、weixin.js、notify.py、cli.js）
-shared/       共用模块（状态、Telegram API、审批状态）与两平台共用的文案数据
-              （replies.json 同一情景的句子、media-prompts.json 附件、approval-protocol.json 审批）
-lib/          路径与配置解析
-extensions/   Pi 扩展入口：session-manager（会话、模型）、approval-gate（审批）
-prototypes/   未接入运行链路的原型（含 purge_stale_model_claims.py 会话清理脚本）
-tests/        全部测试
+shared/       共享状态、协议和文案数据
+lib/          配置、凭据、命令路由与诊断模块
+extensions/   Pi 扩展：凭据管理、定时与模型状态、审批
+prototypes/   独立原型和会话声明清理脚本；不包含在发布包中
+tests/        测试及测试辅助代码
+docs/         使用、部署、功能和 agent 接入文档
 ```
+
+源码检出中的 `.scratch/` 是被 Git 忽略的历史工作记录；`pi-defaults.json` 是被忽略的本机配置；`__pycache__/` 是 Python 缓存。它们不是发布文件，也不应当作可随意删除的用户数据。
 
 Pi 包的扩展入口以 `package.json` 的 `pi.extensions` 为准；桥接启动时加载同一组入口。Pi 宿主依赖由 Pi 提供，安装桥接 CLI 与配置服务仍按部署文档操作。
 

@@ -227,7 +227,9 @@
 
 **边界**：两平台共用 `shared/status.py`，数字和措辞一致。
 
-**测试**：`tests/test_shared_modules.py`、`tests/test_cli.py`、`tests/test_telegram_gateway.py`（`/start` 与 `/help` 不启动 Pi）。
+主机上可用 `status-check.sh` 只读查看三平台 systemd 服务的运行和启用状态；它不验证消息往返。
+
+**测试**：`tests/test_shared_modules.py`、`tests/test_cli.py`、`tests/test_telegram_gateway.py`（`/start` 与 `/help` 不启动 Pi）、`tests/test_status_check.py`（三平台服务状态及只读查询）。
 
 ---
 

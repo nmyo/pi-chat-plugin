@@ -306,7 +306,7 @@ cd <包目录> && git pull --ff-only
 sudo systemctl restart pi-telegram pi-qq pi-weixin
 ```
 
-`pi-defaults.json`、`platforms.json` 和状态目录都在包外，升级不会覆盖。配置和状态分别位于 `/etc/pi-chat-bridge`、`/var/lib/pi-chat-bridge`；早期布局不再自动读取，升级前需把两处内容迁到上述路径。
+`platforms.json` 和状态目录默认分别位于 `/etc/pi-chat-bridge`、`/var/lib/pi-chat-bridge`。可选的 `pi-defaults.json` 默认位于包根目录，也可通过 `PI_DEFAULTS_FILE` 指定；源码检出中该文件被 Git 忽略，升级前仍应确认本机配置和状态有备份。早期布局不再自动读取，升级前需按实际配置迁移。
 
 ## 8. 反向代理与网络
 
