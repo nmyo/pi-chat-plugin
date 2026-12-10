@@ -9,6 +9,9 @@ const {createHandler}=require('./weixin-core');
 const {WeixinPi}=require('./weixin-rpc');
 const {acquire}=require('./weixin-lock');
 const {validateCredentialPath}=require('../lib/credentials');
+const modelCommand=require('../lib/model-command');
+const builtinCommand=require('../lib/builtin-command');
+const REPLIES=require('../shared/replies.json');
 const ROOT=path.join(__dirname,'..');
 async function main() {
   const settings=readSettings(), platform=settings.weixin;
@@ -27,6 +30,25 @@ async function main() {
     busy=true; context=msg;
     try { return await api.withTyping(account,account.owner,msg.context_token,abort.signal,()=>pi.ask(text)); }
     finally {context=undefined;busy=false;}
+  },newSession:async()=>{
+    // A switch mid-turn would drop the answer being waited for.
+    if(busy) return '任务正在处理中，请稍后再试。';
+    return pi.newSession();
+  },builtin:async text=>{
+    // Pi's builtin commands are the terminal's: the ones with an RPC equivalent are
+    // answered here and the rest say so, so none of them reaches the model as a
+    // task. A route that needs the child waits its turn like /model.
+    const route=builtinCommand.route(text);
+    if(!route) return null;
+    if(route.action&&busy) return '任务正在处理中，请稍后再试。';
+    return builtinCommand.answer({replies:REPLIES,route,call:payload=>pi.command(payload)});
+  },model:async argument=>{
+    // Same reason as /new: a switch mid-turn would change the model under the
+    // answer that is still being waited for.
+    if(busy) return '任务正在处理中，请稍后再试。';
+    const snapshot=await pi.modelSnapshot();
+    if(!snapshot) return REPLIES.backend_down;
+    return modelCommand.answer({replies:REPLIES,snapshot,argument,setModel:(provider,id)=>pi.setModel(provider,id)});
   }});
   for(const signal of ['SIGTERM','SIGINT','SIGHUP']) process.once(signal,()=>abort.abort());
   let cursor='';

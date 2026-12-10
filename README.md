@@ -94,7 +94,9 @@ Pi 模型服务的 API key 不属于桥接用户凭据，通常由 Pi 保存在 
 | `/tg`、`/qq`、`/wx` | 分别设置 Telegram、QQ 凭据或扫码绑定微信 |
 | `/tg start`、`/qq start`、`/wx start` | 启动对应 systemd 服务并启用开机启动 |
 | `/tg stop`、`/qq stop`、`/wx stop` | 停止对应服务并取消开机启动 |
-| `/aimodel`、`/schedule`、`/sessions`、`/new` | 模型、定时任务和会话管理 |
+| `/schedule`、`/sessions` | 定时任务和会话管理 |
+
+模型切换用 Pi 内置的 `/model`，会话用内置的 `/new`。
 
 凭据设置和服务管理命令仅限本机交互式 Pi 终端，不接受远程聊天或 RPC 调用。运行中的 Pi 使用 `/reload` 加载更新后的扩展。
 
@@ -106,13 +108,16 @@ Telegram 和 QQ 支持以下命令，完整清单来自 `commands.json`：
 | --- | --- |
 | `/start`、`/help` | 查看连接状态和命令列表 |
 | `/status` | 系统与运行状态 |
-| `/aimodel` | 切换模型，写入共用的 `model-state.json` |
+| `/model` | 查看或切换模型，写入共用的 `model-state.json` |
 | `/new` | 开始新会话，保留模型 |
 | `/sessions` | 列出会话 |
 | `/schedule` | 定时提醒，由 `extensions/session-manager.ts` 执行 |
 | `/restart` | 重启当前平台服务 |
 | `/update` | 更新 Pi 和插件后重启服务；加 `keep` 只更新 |
 | `/reload` | 重建 Pi 子进程并重新读取会话，不重启服务 |
+| `/thinking`、`/name` | Pi 的内置命令，由桥接换成等价的 RPC 调用 |
+
+Pi 其余内置命令（`/session`、`/clone`、`/export`、`/compact`、`/tree`、`/fork`、`/resume`、`/copy`、`/quit` 等）只能在主机上的 Pi 终端使用，在聊天里发会直接收到这句话，不会被当成任务送给模型。
 
 微信支持授权用户的私聊文本、审批回复和 `/status`，不支持上述完整命令或定时任务。平台私聊的 `/reload` 与本机 Pi 终端的扩展重载含义不同。
 

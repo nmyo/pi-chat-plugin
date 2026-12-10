@@ -1,5 +1,7 @@
-// Behavioural checks for the four commands /help lists but no test ever ran:
-// /new, /sessions, /aimodel, /schedule.
+// Behavioural checks for the two Pi commands /help lists but no test ever ran:
+// /sessions, /schedule. /model and /new are bridge commands now: their behaviour is
+// checked where the RPC answers are interpreted (test_telegram_gateway.py,
+// test_qq_gateway.js, test_weixin_rpc.js, test_weixin_bridge.js).
 //
 // These handlers live in extensions/session-manager.ts and were only ever checked
 // for *registration* -- that a handler of the right shape existed. Nothing called
@@ -61,58 +63,6 @@ async function run(name, args, ctx) {
 }
 const cleanup = () => rm(dir, {recursive: true, force: true});
 
-// ---------------------------------------------------------------- /aimodel
-// Listing must name the active model and the switch hint, and must not need a
-// network probe when the configured endpoints say nothing about the provider.
-{
-  const out = await run("aimodel", "");
-  assert.match(out, /当前模型：ccproxy\/deepseek\/deepseek-v4\.1-flash/, out);
-  assert.match(out, /1\. ccproxy\/deepseek\/deepseek-v4\.1-flash/, "lists the first model with its index");
-  assert.match(out, /3\. other\/m3（Model Three）/, "a display name is shown when it differs");
-  assert.match(out, /\/aimodel <编号> 切换/, "says how to switch");
-}
-// A non-numeric argument is refused before any model lookup.
-{
-  const out = await run("aimodel", "abc");
-  assert.match(out, /参数无效/, out);
-  assert.equal(pi.lastModel, undefined, "an invalid argument must not switch");
-}
-// An index past the end is refused rather than silently switching to undefined.
-{
-  const out = await run("aimodel", "99");
-  assert.match(out, /编号超出范围/, out);
-  assert.equal(pi.lastModel, undefined);
-}
-// A reachable provider switches and records the choice where the next launch reads it.
-{
-  pi.setModelResult = true;
-  const out = await run("aimodel", "2");
-  assert.match(out, /已切换到 ccproxy\/deepseek\/deepseek-v4\.1-pro/, out);
-  const stateFile = process.env.PI_MODEL_STATE_FILE;
-  assert.equal(await exists(stateFile), true, "the switch must be recorded, or the next launch forgets it");
-  const recorded = JSON.parse(await readFile(stateFile, "utf-8"));
-  assert.equal(recorded.id ?? recorded.model, "deepseek/deepseek-v4.1-pro", "the switch is recorded for the next launch");
-}
-// A model without credentials is reported as a failure, not as success.
-{
-  pi.setModelResult = false;
-  const out = await run("aimodel", "1");
-  assert.match(out, /切换失败/, out);
-  assert.match(out, /认证/, "the reason is named");
-}
-// An unreachable provider is refused *before* switching: recording a choice that
-// cannot answer would fail on the next task instead of here.
-{
-  const previous = process.env.PI_MODEL_ENDPOINTS;
-  process.env.PI_MODEL_ENDPOINTS = JSON.stringify({other: "http://127.0.0.1:1/v1"});
-  pi.lastModel = undefined;
-  const out = await run("aimodel", "3");
-  assert.match(out, /不可用|无法连接/, out);
-  assert.equal(pi.lastModel, undefined, "an unreachable provider must not be selected");
-  if (previous === undefined) delete process.env.PI_MODEL_ENDPOINTS;
-  else process.env.PI_MODEL_ENDPOINTS = previous;
-}
-
 // ---------------------------------------------------------------- /schedule
 // The parser is the part that decides whether a reminder exists at all; a wrong
 // answer here silently creates nothing (or something at the wrong time).
@@ -125,43 +75,6 @@ const cleanup = () => rm(dir, {recursive: true, force: true});
 // A well-formed request with no content is refused instead of scheduling an empty
 // message. This is the last refusal before anything is written, so it is safe here.
 assert.match(await run("schedule", "once 5m"), /定时内容不能为空/, "an empty reminder is refused");
-
-// ------------------------------------------------------------------- /new
-// /new must ask for a replacement session rather than clearing state by hand, and
-// the confirmation has to come from the *new* context: the old one is stale once
-// the switch happens, so a notice sent through it would be lost.
-{
-  let received = null;
-  const nextUi = [];
-  const ctx = context({
-    newSession: async ({withSession}) => {
-      const next = {ui: {notify: (text) => nextUi.push(text)}};
-      received = next;
-      await withSession(next);
-    },
-  });
-  const out = await run("new", "", ctx);
-  assert.equal(received !== null, true, "a replacement session was requested");
-  assert.match(nextUi.join("\n"), /已开始新会话/, "the confirmation comes from the new context");
-  assert.match(nextUi.join("\n"), /已开始新会话/, "the new session is acknowledged");
-  assert.equal(out.includes("已开始新会话"), false, "the stale context is not used for the confirmation");
-}
-// A stray argument is refused with the usage line rather than starting a session
-// the user did not ask for.
-{
-  let started = false;
-  const ctx = context({newSession: async () => { started = true; }});
-  const out = await run("new", "oops", ctx);
-  assert.match(out, /用法：\/new/, out);
-  assert.equal(started, false, "a bad argument must not create a session");
-}
-// A failure is reported, not swallowed: the user must know the session did not change.
-{
-  const ctx = context({newSession: async () => { throw new Error("disk full"); }});
-  const out = await run("new", "", ctx);
-  assert.match(out, /新建会话失败/, out);
-  assert.match(out, /disk full/, "the reason reaches the user");
-}
 
 // --------------------------------------------------------------- /sessions
 // The listing is the only way to find a past conversation on disk.

@@ -101,6 +101,13 @@ class FakeProcess:
 
     def __init__(self, *args, **kwargs):
         self.prompts = []
+        # Session switches are commands, not turns: they are answered without ever
+        # reaching the model, and a test that cannot see them cannot tell a switch
+        # from an ordinary message.
+        self.sessions = []
+        # Pi owns the model list, so the stub answers the /model questions with one.
+        self.commands = []
+        self.model = {'provider': 'ccproxy', 'id': 'deepseek/deepseek-v4.1-flash'}
         # Images are the whole point of the media path; a test that cannot see them
         # cannot tell "downloaded and sent" from "downloaded and dropped".
         self.images = []
@@ -134,6 +141,36 @@ class FakeProcess:
             return
         if payload.get('type') == 'extension_ui_response':
             self.responses.append(payload)
+            return
+        if payload.get('type') in ('get_state', 'get_available_models', 'set_model',
+                                   'get_available_thinking_levels',
+                                   'set_thinking_level', 'set_session_name'):
+            self.commands.append(payload)
+            if payload['type'] == 'get_state':
+                # /name reads the same state /model does; a stub that answered only the
+                # model fields could not show a session name.
+                answer = {'model': self.model, 'sessionName': '归档',
+                          'thinkingLevel': 'medium',
+                          'sessionFile': '/root/.pi/sessions/a.jsonl'}
+            elif payload['type'] == 'get_available_models':
+                answer = {'models': [{'provider': 'ccproxy', 'id': 'deepseek/deepseek-v4.1-flash'},
+                                     {'provider': 'ccproxy', 'id': 'deepseek/deepseek-v4.1-pro'}]}
+            elif payload['type'] == 'get_available_thinking_levels':
+                answer = {'levels': ['off', 'low', 'medium', 'high']}
+            elif payload['type'] == 'set_model':
+                self.model = {'provider': payload.get('provider'), 'id': payload.get('modelId')}
+                answer = self.model
+            else:
+                answer = None
+            self.emit({'type': 'response', 'id': payload.get('id'),
+                       'command': payload['type'], 'success': True, 'data': answer})
+            self._prompt.set()
+            return
+        if payload.get('type') == 'new_session':
+            self.sessions.append(payload)
+            self.emit({'type': 'response', 'id': payload.get('id'), 'command': 'new_session',
+                       'success': True, 'data': {'cancelled': False}})
+            self._prompt.set()
             return
         self.prompts.append(payload.get('message', ''))
         self.images.append(payload.get('images') or [])
@@ -469,6 +506,128 @@ class TelegramGatewayTests(unittest.TestCase):
                          '/reload must not restart the service')
         gateway.message(3, 'again')
         self.assertEqual(gateway.wait_prompt(), 'again')
+
+    def test_new_switches_the_session_without_replacing_the_child(self):
+        gateway = self.gateway()
+        gateway.message(1, 'hello')
+        gateway.wait_prompt()
+        first = gateway.process()
+        gateway.message(2, '/new')
+        gateway.wait_text('已开始新会话。')
+        self.assertEqual([s.get('type') for s in first.sessions], ['new_session'],
+                         '/new must ask the running child for a new session')
+        self.assertEqual([run for run in gateway.runs if 'restart' in run], [],
+                         '/new must not restart the service')
+        self.assertFalse(getattr(first, 'killed', False), '/new must keep the running child')
+        # The conversation is new, the child is not: the next turn reaches it.
+        gateway.message(3, 'after')
+        deadline = time.time() + 5
+        while time.time() < deadline and len(first.prompts) < 2:
+            time.sleep(0.02)
+        self.assertEqual(first.prompts[-1], 'after', 'the next turn reaches the same child')
+
+    def test_new_while_a_task_is_running_is_refused(self):
+        gateway = self.gateway()
+        gateway.emit_next({'type': 'extension_ui_request', 'method': 'confirm',
+                           'title': APPROVAL_TITLE, 'id': 'ui1', 'message': 'test operation'})
+        gateway.message(1, 'long task')
+        first = gateway.process()
+        deadline = time.time() + 5
+        while time.time() < deadline and not any(
+                body.get('reply_markup', {}).get('inline_keyboard') for body in gateway.body_of('sendMessage')):
+            time.sleep(0.02)
+        gateway.message(2, '/new')
+        gateway.wait_text(BUSY_TEXT)
+        self.assertEqual(first.sessions, [], '/new must not switch the session mid-turn')
+
+    def test_model_without_an_argument_lists_what_pi_reports(self):
+        gateway = self.gateway()
+        gateway.message(1, '/model')
+        gateway.wait_text('可用模型')
+        child = gateway.process()
+        # Pi owns both answers; a cached list here would go stale the moment a model
+        # is added on the Pi side.
+        self.assertEqual([c['type'] for c in child.commands], ['get_state', 'get_available_models'])
+        self.assertEqual(child.prompts, [], '/model must not reach the model')
+        listed = gateway.body_of('sendMessage')[-1]['text']
+        self.assertIn('2. ccproxy/deepseek/deepseek-v4.1-pro', listed,
+                      'every index the switch accepts is listed')
+
+    def test_model_switches_through_pi(self):
+        gateway = self.gateway()
+        gateway.message(1, '/model 2')
+        gateway.wait_text('已切换到 ccproxy/deepseek/deepseek-v4.1-pro')
+        child = gateway.process()
+        self.assertEqual(child.model['id'], 'deepseek/deepseek-v4.1-pro', 'the child is what switches')
+        self.assertEqual(child.prompts, [], 'a switch is a command, not a turn')
+
+    def test_model_switch_while_a_task_is_running_is_refused(self):
+        gateway = self.gateway()
+        gateway.emit_next({'type': 'extension_ui_request', 'method': 'confirm',
+                           'title': APPROVAL_TITLE, 'id': 'ui1', 'message': 'test operation'})
+        gateway.message(1, 'long task')
+        child = gateway.process()
+        deadline = time.time() + 5
+        while time.time() < deadline and not any(
+                body.get('reply_markup', {}).get('inline_keyboard') for body in gateway.body_of('sendMessage')):
+            time.sleep(0.02)
+        gateway.message(2, '/model 2')
+        gateway.wait_text(BUSY_TEXT)
+        self.assertEqual(child.commands, [], 'a switch mid-turn would re-answer under another model')
+
+    def test_a_builtin_command_is_answered_over_rpc(self):
+        gateway = self.gateway()
+        gateway.message(1, '/thinking high')
+        gateway.wait_text(REPLIES['builtin_thinking_set'].replace('{level}', 'high'))
+        child = gateway.process()
+        self.assertEqual([c['type'] for c in child.commands],
+                         ['get_available_thinking_levels', 'set_thinking_level'])
+        self.assertEqual(child.prompts, [], 'a builtin command is not a task')
+
+    def test_name_reads_and_writes_the_child(self):
+        gateway = self.gateway()
+        gateway.message(1, '/name 归档二')
+        gateway.wait_text(REPLIES['builtin_name_set'].replace('{name}', '归档二'))
+        child = gateway.process()
+        self.assertEqual([c['type'] for c in child.commands], ['set_session_name'])
+
+    def test_a_terminal_only_command_answers_without_touching_the_child(self):
+        gateway = self.gateway()
+        expected = REPLIES['builtin_terminal_only']
+        gateway.message(1, '/quit')
+        gateway.wait_text(expected.replace('{command}', '/quit'))
+        # Kept out on purpose: compaction spends a model turn, and the session/clone/
+        # export answers have no use from a chat window.
+        for index, command in enumerate(('/session', '/clone', '/export', '/compact 只看结论'), start=2):
+            gateway.message(index, command)
+            gateway.wait_text(expected.replace('{command}', command.split()[0]))
+        # Not started at all: there is nothing to ask, so nothing is spawned.
+        self.assertEqual(FakeProcess.instances, [], 'the host terminal answers this, not a child')
+
+    def test_a_builtin_command_that_needs_the_child_is_refused_mid_turn(self):
+        gateway = self.gateway()
+        gateway.emit_next({'type': 'extension_ui_request', 'method': 'confirm',
+                           'title': APPROVAL_TITLE, 'id': 'ui1', 'message': 'test operation'})
+        gateway.message(1, 'long task')
+        child = gateway.process()
+        deadline = time.time() + 5
+        while time.time() < deadline and not any(
+                body.get('reply_markup', {}).get('inline_keyboard') for body in gateway.body_of('sendMessage')):
+            time.sleep(0.02)
+        gateway.message(2, '/thinking high')
+        gateway.wait_text(BUSY_TEXT)
+        self.assertEqual(child.commands, [],
+                         'one command per child: a second answer would read the first one\'s lines')
+
+    def test_help_lists_the_builtins_chat_can_run(self):
+        gateway = self.gateway()
+        gateway.message(1, '/help')
+        text = gateway.wait_text('/thinking')
+        self.assertIn('/name', text)
+        listed = [line.split()[0] for line in text.splitlines()]
+        for name in ('/quit', '/compact', '/session', '/clone', '/export'):
+            self.assertNotIn(name, listed, f'{name} only works on the host, so it is not advertised')
+        self.assertIn('/sessions', listed, 'the plugin command of that name is still advertised')
 
     # -- replied-to messages -----------------------------------------------
     def test_the_quoted_message_reaches_the_model(self):

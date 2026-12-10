@@ -1,0 +1,103 @@
+{
+  "_note": "Pi 的内置斜杠命令在聊天里怎么处理：route 有值表示用同名命令直调 Pi 的 RPC，null 表示只能在本机 Pi 终端用。tests/test_pi_builtin_commands.mjs 拿已安装 Pi 的全部内置命令核对本表，少一条或多一条都失败，所以 Pi 新增命令时这里必须表态。",
+  "commands": [
+    {
+      "name": "new",
+      "route": "new"
+    },
+    {
+      "name": "model",
+      "route": "model"
+    },
+    {
+      "name": "reload",
+      "route": "reload"
+    },
+    {
+      "name": "compact",
+      "route": null
+    },
+    {
+      "name": "session",
+      "route": null
+    },
+    {
+      "name": "thinking",
+      "route": "thinking",
+      "help": "查看或切换思考等级"
+    },
+    {
+      "name": "name",
+      "route": "name",
+      "help": "查看或设置会话名称"
+    },
+    {
+      "name": "clone",
+      "route": null
+    },
+    {
+      "name": "export",
+      "route": null
+    },
+    {
+      "name": "settings",
+      "route": null
+    },
+    {
+      "name": "tree",
+      "route": null
+    },
+    {
+      "name": "scoped-models",
+      "route": null
+    },
+    {
+      "name": "import",
+      "route": null
+    },
+    {
+      "name": "share",
+      "route": null
+    },
+    {
+      "name": "bug",
+      "route": null
+    },
+    {
+      "name": "copy",
+      "route": null
+    },
+    {
+      "name": "changelog",
+      "route": null
+    },
+    {
+      "name": "hotkeys",
+      "route": null
+    },
+    {
+      "name": "fork",
+      "route": null
+    },
+    {
+      "name": "trust",
+      "route": null
+    },
+    {
+      "name": "login",
+      "route": null
+    },
+    {
+      "name": "logout",
+      "route": null
+    },
+    {
+      "name": "resume",
+      "route": null
+    },
+    {
+      "name": "quit",
+      "route": null
+    }
+  ]
+}

@@ -13,8 +13,8 @@
       "menu": "查看命令列表"
     },
     {
-      "name": "/aimodel",
-      "owner": "pi",
+      "name": "/model",
+      "owner": "bridge",
       "help": "查看或切换模型",
       "menu": "查看或切换模型"
     },
@@ -32,7 +32,7 @@
     },
     {
       "name": "/new",
-      "owner": "pi",
+      "owner": "bridge",
       "help": "开始一个新会话",
       "menu": "开始新会话"
     },

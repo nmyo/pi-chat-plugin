@@ -13,6 +13,41 @@ test('RPC prompt returns settled assistant reply', async () => {
  proc.stdout.write(JSON.stringify({type:'agent_settled'})+'\n');
  assert.equal(await result,'world'); pi.close();
 });
+test('/new requests a session switch over RPC and reports it', async () => {
+ const proc=child(), input=[]; proc.stdin.on('data',x=>input.push(JSON.parse(String(x))));
+ const pi=new WeixinPi({spawn:()=>proc,sendApproval:async()=>{}});
+ const result=pi.newSession(); await tick();
+ assert.ok(input.some(e=>e.type==='new_session' && e.id==='weixin'), 'the switch is requested: '+JSON.stringify(input));
+ proc.stdout.write(JSON.stringify({type:'response',id:'weixin',command:'new_session',success:true,data:{cancelled:false}})+'\n');
+ assert.equal(await result,'已开始新会话。'); pi.close();
+});
+test('/model asks the child for the list and the switch', async () => {
+ const proc=child(), input=[]; proc.stdin.on('data',x=>input.push(JSON.parse(String(x))));
+ const pi=new WeixinPi({spawn:()=>proc,sendApproval:async()=>{}});
+ const snapshot=pi.modelSnapshot(); await tick();
+ proc.stdout.write(JSON.stringify({type:'response',id:'weixin',command:'get_state',success:true,data:{model:{provider:'ccproxy',id:'m1'}}})+'\n');
+ await tick();
+ proc.stdout.write(JSON.stringify({type:'response',id:'weixin',command:'get_available_models',success:true,data:{models:[{provider:'ccproxy',id:'m1'},{provider:'ccproxy',id:'m2'}]}})+'\n');
+ const listed=await snapshot;
+ assert.equal(listed.current.id,'m1');
+ assert.equal(listed.models.length,2,'the list comes from the child, not from a cached copy');
+ const switched=pi.setModel('ccproxy','m2'); await tick();
+ assert.ok(input.some(e=>e.type==='set_model' && e.provider==='ccproxy' && e.modelId==='m2'), 'the switch is asked for over RPC: '+JSON.stringify(input));
+ proc.stdout.write(JSON.stringify({type:'response',id:'weixin',command:'set_model',success:true,data:{provider:'ccproxy',id:'m2'}})+'\n');
+ assert.equal((await switched).success,true); pi.close();
+});
+test('a builtin command answer comes back raw and keeps the child', async () => {
+ const proc=child(), input=[]; proc.stdin.on('data',x=>input.push(JSON.parse(String(x))));
+ const pi=new WeixinPi({spawn:()=>proc,sendApproval:async()=>{}});
+ // A command is not a turn: the child answers it itself and never settles, so the
+ // response event has to end the wait -- and must not be read as a dead child.
+ const pending=pi.command({type:'set_thinking_level', level:'high'}); await tick();
+ assert.ok(input.some(e=>e.type==='set_thinking_level'), 'the command reaches the child: '+JSON.stringify(input));
+ proc.stdout.write(JSON.stringify({type:'response',id:'weixin',command:'set_thinking_level',success:true})+'\n');
+ const event=await pending;
+ assert.equal(event.success,true,'the raw answer is handed back');
+ assert.equal(proc.exitCode,null); pi.close();
+});
 test('denial rejects the pending approval', async () => {
  const proc=child(), input=[]; proc.stdin.on('data',x=>input.push(JSON.parse(String(x))));
  const pi=new WeixinPi({spawn:()=>proc,sendApproval:async()=>{}});

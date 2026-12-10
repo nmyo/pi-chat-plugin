@@ -39,13 +39,16 @@ install(first.pi);
 // 1. Registration actually happens for every command the catalog says is Pi's.
 assert.deepEqual(
   [...first.commands.keys()].sort(),
-  ['aimodel', 'new', 'schedule', 'sessions'],
+  ['schedule', 'sessions'],
   'the extension registers exactly the pi-owned commands',
 );
 for (const [name, spec] of first.commands) {
   assert.equal(typeof spec.handler, 'function', `${name} has a handler`);
 }
-// /new needs the replacement context to report the new session, not the old one.
+// /new and /model are bridge commands: Pi's own versions are interactive-mode only,
+// so over RPC the bridge asks the child for the switch itself.
+assert.equal(first.commands.has('new'), false, '/new must not be registered as an extension command');
+assert.equal(first.commands.has('model'), false, '/model must not shadow the built-in interactive command');
 assert.equal(typeof first.hooks['before_agent_start'], 'function', 'the identity hook is installed');
 assert.equal(typeof first.hooks['model_select'], 'function');
 

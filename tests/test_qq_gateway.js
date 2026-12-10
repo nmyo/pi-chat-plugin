@@ -60,6 +60,22 @@ function spawn() {
   child.kill = () => { child.exitCode = 0; child.emit('exit'); };
   // Record what the bridge writes so a test can tell which child a task reached.
   child.stdin.on('data', (b) => { child.written = (child.written || '') + b; });
+  // /model asks the child for the list and the switch itself; a stub that never
+  // answers would leave the command waiting for its timeout. /new stays unanswered
+  // here because one test stages that answer deliberately.
+  child.stdin.on('data', (b) => {
+    for (const line of String(b).split('\n').filter(Boolean)) {
+      let payload; try { payload = JSON.parse(line); } catch { continue; }
+      const answer = (command, data) => child.stdout.write(JSON.stringify({type:'response',id:'qq',command,success:true,data})+'\n');
+      if (payload.type === 'get_state') answer('get_state', {model:{provider:'ccproxy',id:'deepseek/deepseek-v4.1-flash'},sessionName:'归档',thinkingLevel:'medium',sessionFile:'/root/.pi/sessions/a.jsonl'});
+      if (payload.type === 'get_available_models') answer('get_available_models', {models:[{provider:'ccproxy',id:'deepseek/deepseek-v4.1-flash'},{provider:'ccproxy',id:'deepseek/deepseek-v4.1-pro'}]});
+      if (payload.type === 'set_model') answer('set_model', {provider:payload.provider,id:payload.modelId});
+      // The builtin routes (/thinking, /name) ask the same child.
+      if (payload.type === 'get_available_thinking_levels') answer('get_available_thinking_levels', {levels:['off','low','medium','high']});
+      if (payload.type === 'set_thinking_level') answer('set_thinking_level', {});
+      if (payload.type === 'set_session_name') answer('set_session_name', {});
+    }
+  });
   return child;
 }
 // What the bridge sent to a specific child process.
@@ -252,6 +268,55 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   assert.notStrictEqual(child, beforeReload, '/reload starts a new child');
   assert.ok(beforeReload.exitCode !== null, '/reload stops the old child');
   assert.ok(!replies.some(r=>r.msg_id==='reload' && r.content === UNKNOWN), '/reload is not reported as unknown');
+  // /new switches the running child's session over RPC. Replacing the child instead
+  // would resume the session it was started with, which is the old conversation.
+  const beforeNew = child, newOffset = newInputFor(child).length;
+  send('new','/new'); await tick();
+  assert.match(newInputFor(child).slice(newOffset), /"type":"new_session"/, '/new asks the child for a new session: ' + newInputFor(child).slice(newOffset));
+  assert.ok(!replies.some(r=>r.msg_id==='new'), '/new does not answer before the child confirms');
+  child.stdout.write(JSON.stringify({type:'response',id:'qq',command:'new_session',success:true,data:{cancelled:false}})+String.fromCharCode(10));
+  await new Promise(r=>setTimeout(r,80));
+  assert.ok(replies.some(r=>r.msg_id==='new' && r.content === REPLIES.new_session), '/new reports the switch: ' + JSON.stringify(replies.filter(r=>r.msg_id==='new')));
+  assert.strictEqual(child, beforeNew, '/new keeps the child that is already running');
+  // /model is answered from the child's own model list: Pi's /model is an
+  // interactive selector, so the bridge asks for the list and the switch over RPC.
+  const beforeModel = newInputFor(child).length;
+  send('model-list','/model'); await new Promise(r=>setTimeout(r,120));
+  const modelList = (replies.find(r=>r.msg_id==='model-list') || {}).content || '';
+  assert.ok(modelList.includes('可用模型'), '/model lists what Pi reports: ' + modelList);
+  assert.ok(modelList.includes('2. ccproxy/deepseek/deepseek-v4.1-pro'), 'every index is listed: ' + modelList);
+  assert.match(newInputFor(child).slice(beforeModel), /"type":"get_available_models"/, 'the list is asked for, not cached');
+  const beforeSwitch = newInputFor(child).length;
+  send('model-switch','/model 2'); await new Promise(r=>setTimeout(r,120));
+  assert.ok(replies.some(r=>r.msg_id==='model-switch' && r.content === '已切换到 ccproxy/deepseek/deepseek-v4.1-pro。'), 'the switch is confirmed: ' + JSON.stringify(replies.filter(r=>r.msg_id==='model-switch')));
+  assert.match(newInputFor(child).slice(beforeSwitch), /"type":"set_model"/, 'the switch is asked for over RPC');
+  assert.ok(!replies.some(r=>r.msg_id==='model-list' && r.content === UNKNOWN), '/model is not reported as unknown');
+
+  // --- Pi's builtin commands are routed, never handed to the model -----------
+  const beforeBuiltin = newInputFor(child).length;
+  send('thinking','/thinking high'); await new Promise(r=>setTimeout(r,150));
+  assert.ok(replies.some(r=>r.msg_id==='thinking' && r.content === '思考等级已设为 high。'), 'a level is set through the child: ' + JSON.stringify(replies.filter(r=>r.msg_id==='thinking')));
+  assert.match(newInputFor(child).slice(beforeBuiltin), /"type":"set_thinking_level"/, 'the level is set over RPC');
+  assert.ok(!replies.some(r=>r.msg_id==='thinking' && r.content === UNKNOWN), '/thinking is not reported as unknown');
+  send('name','/name 归档二'); await new Promise(r=>setTimeout(r,150));
+  assert.ok(replies.some(r=>r.msg_id==='name' && r.content === '会话名称已设为 归档二。'), 'the name is set through the child: ' + JSON.stringify(replies.filter(r=>r.msg_id==='name')));
+  // Not routed on purpose: the reply says where the command does work instead of
+  // silently handing the text to the model.
+  const beforeUnrouted = newInputFor(child).length;
+  for (const text of ['/compact 只看结论', '/session', '/clone', '/export']) {
+    const id = 'unrouted' + text.replace(/[^a-z]/g, '');
+    send(id, text); await new Promise(r=>setTimeout(r,120));
+    assert.ok(replies.some(r=>r.msg_id===id && r.content === REPLIES.builtin_terminal_only.replace('{command}', text.split(' ')[0])),
+      text + ' says it is terminal-only: ' + JSON.stringify(replies.filter(r=>r.msg_id===id)));
+    assert.ok(!replies.some(r=>r.msg_id===id && r.content === UNKNOWN), text + ' is not reported as unknown');
+  }
+  assert.strictEqual(newInputFor(child).slice(beforeUnrouted), '', 'none of them reaches the child');
+  const beforeQuit = newInputFor(child).length;
+  send('quit','/quit'); await new Promise(r=>setTimeout(r,120));
+  assert.ok(replies.some(r=>r.msg_id==='quit' && r.content === REPLIES.builtin_terminal_only.replace('{command}','/quit')), 'a host-only command says so: ' + JSON.stringify(replies.filter(r=>r.msg_id==='quit')));
+  assert.strictEqual(newInputFor(child).slice(beforeQuit), '', 'a host-only command never reaches the child');
+  send('modelling','/modelling'); await new Promise(r=>setTimeout(r,120));
+  assert.ok(replies.some(r=>r.msg_id==='modelling' && r.content === UNKNOWN), 'a longer word is not a builtin command');
   let reloadInput=''; child.stdin.on('data', b=>{ reloadInput += b; });
   send('afterreload','after reload'); await tick();
   assert.match(reloadInput, /after reload/, 'the message after /reload reaches the new child');
@@ -474,7 +539,12 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   assert.ok(replies.some(r=>r.msg_id==='busyreload' && r.content.includes('上一个任务还没结束')), '/reload reports busy: ' + JSON.stringify(replies.filter(r=>r.msg_id==='busyreload')));
   assert.ok(!replies.some(r=>r.msg_id==='sched' && r.content === UNKNOWN), '/schedule is a known command');
   send('help','/help'); await tick();
-  assert.ok(replies.some(r=>r.msg_id==='help' && r.content.includes('/aimodel')), 'help lists commands');
+  assert.ok(replies.some(r=>r.msg_id==='help' && r.content.includes('/model')), 'help lists commands');
+  const helpLines = ((replies.find(r=>r.msg_id==='help') || {}).content || '').split('\n').map(line=>line.split(' ')[0]);
+  assert.ok(helpLines.includes('/thinking'), 'help lists the builtin commands chat can run');
+  for (const name of ['/compact', '/session', '/clone', '/export']) {
+    assert.ok(!helpLines.includes(name), name + ' stays in the terminal, so it is not advertised');
+  }
   // Built-ins must be answered before the unknown-command check, or /help would be
   // reported as 无此命令 on one platform only. Ordering is observed through the answer
   // itself, not through where the checks sit in the source: a source position says

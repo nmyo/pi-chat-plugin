@@ -52,6 +52,14 @@ assert.equal(await probeEndpoint(''), 'unreachable', 'an empty endpoint is unrea
 const source = await readFile(join(ROOT, 'extensions/session-manager.ts'), 'utf8');
 assert.ok(source.includes('"trusted" | "reachable" | "unreachable"'), 'the probe is tri-state');
 assert.ok(!/getProviderAuth/.test(source), 'the discarded registry fallback is gone');
-assert.ok(source.includes('无法连接服务，未切换'), 'an unreachable provider blocks the switch');
+
+// The switch moved to the bridges (/model), so the refusal must live there, in both
+// copies: an extension that no longer registers /aimodel cannot speak for it.
+const replies = JSON.parse(await readFile(join(ROOT, 'shared/replies.json'), 'utf8'));
+assert.ok(replies.model_unreachable.includes('无法连接服务'), 'the refusal wording is shared, not per bridge');
+for (const path of ['lib/model-command.js', 'lib/model_command.py']) {
+  const text = await readFile(join(ROOT, path), 'utf8');
+  assert.ok(text.includes('model_unreachable'), `${path} refuses an unreachable provider`);
+}
 
 console.log('endpoint probe checks passed');

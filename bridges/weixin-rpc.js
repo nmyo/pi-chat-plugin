@@ -1,6 +1,9 @@
 'use strict';
 const readline = require('node:readline');
 const approval = require('../shared/approval-protocol.json');
+// Every sentence both bridges can send in the same situation has one home; the
+// model answers are shared with the Telegram bridge through lib/model-command.js.
+const REPLIES = require('../shared/replies.json');
 class WeixinPi {
   constructor({spawn, sendApproval}) { this.spawn=spawn; this.sendApproval=sendApproval; this.proc=null; this.pending=null; this.approval=null; }
   respond(id, confirmed) { if (this.proc?.stdin.writable) this.proc.stdin.write(JSON.stringify({type:'extension_ui_response',id,confirmed})+'\n'); }
@@ -26,6 +29,9 @@ class WeixinPi {
         Promise.resolve().then(()=>this.sendApproval(`${approval.label}\n${event.message}\n\n回复“同意”或“拒绝”。`)).catch(()=>{if(this.approval?.id===id){clearTimeout(timer);this.approval=null;this.respond(id,false);}});
       }
       if (event.type==='response' && event.id==='weixin') {
+        // A command is not a turn: its failure says nothing about the child's health,
+        // so it is reported to the caller instead of closing the child.
+        if (p.raw) { this.finish(event); return; }
         if (!event.success) { this.finish('Pi 处理失败，请检查模型配置或会话。'); this.close(); return; }
         if (event.data?.disposition==='handled') this.finish(p.text.join('\n'));
       }
@@ -39,6 +45,38 @@ class WeixinPi {
     proc.on('error',died); proc.on('exit',died);
   }
   finish(text) { if(this.pending){const p=this.pending;this.pending=null;clearTimeout(p.timer);p.resolve(text);} }
+  newSession() {
+    // Pi's own /new is an interactive-mode command, so over RPC the switch has to be
+    // requested from here. The child stays: replacing it would resume the session it
+    // was started with, which is the old conversation.
+    return this.command({type:'new_session'}).then(event=>{
+      if (!event) return REPLIES.new_session_failed.replace('{error}', REPLIES.unknown_error);
+      if (!event.success) return REPLIES.new_session_failed.replace('{error}', event.error||REPLIES.unknown_error);
+      return event.data?.cancelled ? REPLIES.new_session_cancelled : REPLIES.new_session;
+    });
+  }
+  command(payload) {
+    // One non-turn RPC command (/new, /model): the child answers it itself and emits
+    // no agent_settled, so the answer event is what ends the wait. `raw` tells the
+    // line handler to hand the event back instead of formatting it as a turn.
+    if (this.pending) return Promise.resolve(null);
+    if (!this.proc) this.start();
+    return new Promise(resolve=>{
+      const timer=setTimeout(()=>{ this.finish(null); },60000);
+      this.pending={resolve,timer,text:[],errors:false,raw:true};
+      this.proc.stdin.write(JSON.stringify({id:'weixin',...payload})+'\n',err=>{if(err)this.finish(null);});
+    });
+  }
+  async modelSnapshot() {
+    // Pi owns both answers, so the bridge never keeps a second list that could
+    // disagree with it.
+    const state = await this.command({type:'get_state'});
+    if (!state || !state.success) return null;
+    const listed = await this.command({type:'get_available_models'});
+    if (!listed || !listed.success) return null;
+    return {current: state.data?.model, models: listed.data?.models || []};
+  }
+  setModel(provider, id) { return this.command({type:'set_model', provider, modelId:id}); }
   ask(text) {
     if(this.pending) return Promise.resolve('任务正在处理中，请稍后再试。');
     if(!this.proc) this.start();

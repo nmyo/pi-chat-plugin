@@ -152,17 +152,43 @@
 
 ## 7. 模型切换
 
-**触发**：`/aimodel`。
+**触发**：`/model`（不写参数列出现有模型，写编号或 `provider/id` 切换）。
 
-**行为**：列出可用模型，切换后写入 `model-state.json`，下一轮生效。
+**行为**：桥接向 Pi 子进程发两条 RPC 命令 `get_available_models` 和 `set_model`，切换触发 `model_select` 钩子写入 `model-state.json`，下一轮生效。
 
 **边界**：
+- 不用 Pi 自带的 `/model`：那是交互模式的选择器，RPC 下不可用；扩展也不再注册 `/aimodel`，否则会与内置 `/model` 撞名。
+- 模型列表由 Pi 回答，桥接不缓存第二份，否则 Pi 侧新增模型后列表会过时。
 - 状态文件是唯一真相源，桥接按它传 `--provider`/`--model`。
+- 切换前按 `PI_MODEL_ENDPOINTS` 判定端点：`unreachable` 直接拒绝，因为切换只记录选择，不可达的 provider 要到下一轮才炸。判定规则与扩展里的 `probeProvider` 同一套，两边都测。
+- 任务运行中拒绝切换（`BUSY_TEXT`），否则正在等的那条回答会在换模型后回来。
 - 切换后历史里旧的模型名会过时；`prototypes/purge_stale_model_claims.py` 负责清理这些声明（追加式修正，不改写旧行）。
 
-**测试**：`tests/test_session_commands.mjs`（`/aimodel` 的 handler：列表、非法参数、越界、不可达拒绝、成功后写入 `model-state.json`）、`tests/test_model_switch.py`、`tests/test_model_capability.mjs`、`tests/test_purge_stale_model_claims.py`、`tests/test_purge_projection.mjs`。
+**测试**：`tests/test_model_command.py`（`/model` 的列表、编号、`provider/id`、非法参数、不可达拒绝、切换失败，以及两种语言实现输出一致）、`tests/test_telegram_gateway.py`、`tests/test_qq_gateway.js`、`tests/test_weixin_bridge.js`、`tests/test_weixin_rpc.js`（命令不进模型、忙时拒绝、经 RPC 切换）、`tests/test_model_switch.py`、`tests/test_model_capability.mjs`、`tests/test_purge_stale_model_claims.py`、`tests/test_purge_projection.mjs`。
 
 同一处 import 缺失也让 `recordModel` 静默失败：在 Pi 内用 `/model` 或 Ctrl+P 切换后，选择没有写进 `model-state.json`，下次启动又回到旧模型。`recordModel` 的 catch 现在把原因写进 stderr，用户看到的仍是普通提示。
+
+---
+
+## 8. Pi 内置命令的路由
+
+**触发**：聊天里发 Pi 终端自带的斜杠命令——只有 `/thinking`、`/name` 两个接了，其余全部回一句「只能在本机 Pi 终端里用，聊天里做不到」。
+
+**行为**：`shared/builtin-commands.json` 给 Pi 的每个内置命令一个决定。
+- 有等价 RPC 且聊天里用得上的，桥接直接调：`/thinking` → `get_available_thinking_levels` + `set_thinking_level`、`/name` → `get_state` / `set_session_name`。
+- 其余（`/session`、`/clone`、`/export`、`/compact`、`/tree`、`/fork`、`/resume`、`/copy`、`/login`、`/quit`……），回那句终端提示。改之前 `/thinking` 这类命令回的是「没有这个命令」——用户以为没这个功能，其实只是没接上。
+- `/session`、`/clone`、`/export`、`/compact` 是 RPC 都支持的，但有意不接：聊天窗口只有一块屏，会话概况、复制分支、导出文件都在主机终端更顺手，压缩还要花掉一整轮模型调用。接上只要几行，所以靠测试拦住——见下面 `tests/test_pi_builtin_commands.mjs`。
+
+**约束**：
+- 路由决定只有一份：`shared/builtin-commands.json`。`lib/builtin_command.py`（Telegram）和 `lib/builtin-command.js`（QQ/微信）都读它，两个语言的每一句由 `tests/test_builtin_command.py` 逐条比对。
+- 表必须等于已安装 Pi 的内置命令集，多一条少一条都让 `tests/test_pi_builtin_commands.mjs` 失败：Pi 升级新增命令时必须表态「路由」还是「只能终端用」。
+- 这些命令不进 `commands.json`。进了就成 `KNOWN_COMMANDS`，QQ 会把它当 Pi 扩展命令转发给子进程，于是 `/thinking` 变成一句普通任务。
+- `/thinking` 的等级先在本端对照 `get_available_thinking_levels` 校验。子进程会把未知等级夹到最近的一档（`_clampThinkingLevel`），不校验就是静默改档。
+- 路由里的每一条都是读状态或短写，没有一条跑模型回合，所以都用桥接通用的命令等待（60 秒）。哪天接上要跑模型的命令，得先给它单独的等待，否则超时会丢掉正在干活的子进程。
+- 任务运行中一律拒绝（`BUSY_TEXT`），包括 `/thinking` 这种只读的：一次只服务一个等待，两条命令同时读子进程会读到对方的 `response` 行。规则统一，用户不用记哪个能发。
+- `/help` 追加这两条，否则没人会想到聊天里能发 `/thinking`；只能在终端用的不列。
+
+**测试**：`tests/test_builtin_command.py`（分类、两条路由、终端专用的整组一次断言、两种语言逐句一致）、`tests/test_pi_builtin_commands.mjs`（与已安装 Pi 的内置表对齐，并逐条断言 `/compact`、`/session`、`/clone`、`/export` 仍是 `null` 且两种语言的库都不调对应 RPC）、`tests/test_telegram_gateway.py`、`tests/test_qq_gateway.js`、`tests/test_weixin_bridge.js`、`tests/test_weixin_rpc.js`（命令的 `response` 结束等待，且不被当成子进程死掉）。
 
 ---
 
@@ -216,8 +242,10 @@
 - 两个桥接的 `KNOWN_COMMANDS` 和 `/help` 文本都从这一个文件派生，不各自重抄。
 - 某个桥接实际实现的命令，必须在该文件里声明支持该平台，否则它不会出现在 `/help` 里，用户以为没有这个功能。
 - 帮助与菜单文本不得硬编码在桥接源码里。
+- 命令名不得占用 Pi 内置斜杠命令（`/new`、`/model`、`/compact`、`/reload`、`/resume`……）。Pi 的内置命令表由 `lib/pi-commands.js` 从已安装的 Pi 读出来核对：同名的只能是与内置能力等价的三个——`/new`、`/model` 走 RPC 直调 Pi（`new_session`、`get_available_models` + `set_model`），`/reload` 换子进程重读会话（Pi 的 `/reload` 只重载同一子进程内的扩展，语义不同）。其余命令若与内置撞名，检查失败。
+- Pi 的其余内置命令由第 8 节的路由表处理，不进本目录：本目录的命令是桥接或扩展实现的，路由表里的命令是 Pi 实现的。
 
-**测试**：`tests/test_command_catalog.py`（含「实现了却没声明」的检查）、`tests/test_extension_wiring.mjs`、`tests/test_update.py`（`/update` 的目标安装、注入的 npm 前缀、失败/超时/无输出的判定）。
+**测试**：`tests/test_command_catalog.py`（含「实现了却没声明」的检查）、`tests/test_pi_builtin_commands.mjs`（读 Pi 的内置命令表，只允许三个已声明的同名命令）、`tests/test_extension_wiring.mjs`、`tests/test_update.py`（`/update` 的目标安装、注入的 npm 前缀、失败/超时/无输出的判定）。
 
 ---
 

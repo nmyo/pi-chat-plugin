@@ -51,7 +51,7 @@ class ModelSwitchTests(unittest.TestCase):
             self.assertNotIn("secret", json.dumps(spec).lower())
 
     def test_a_switch_request_file_is_no_longer_read(self):
-        """The seam had no writer; /aimodel covers the same need."""
+        """The seam had no writer; /model covers the same need."""
         source = (ROOT / "extensions" / "session-manager.ts").read_text(encoding="utf-8")
         launcher = (ROOT / "pi-launch.js").read_text(encoding="utf-8")
         bridges = [(ROOT / "bridges" / name).read_text(encoding="utf-8") for name in ("qq.js", "telegram.py")]
@@ -64,8 +64,12 @@ class ModelSwitchTests(unittest.TestCase):
         spec = self.describe("telegram", {"PI_MODEL_ENDPOINTS": '{"api":"https://127.0.0.1:1/v1"}'})
         self.assertEqual(spec["model_switch"]["endpoints"].get("api"), "https://127.0.0.1:1/v1")
         source = (ROOT / "extensions" / "session-manager.ts").read_text(encoding="utf-8")
-        self.assertIn('(await probeProvider(selected.provider)) === "unreachable"', source)
-        self.assertIn("当前不可用：无法连接服务，未切换", source)
+        self.assertIn('(await probeProvider(active.provider)) === "unreachable"', source)
+        # The switch itself is the bridge's now, so its refusal lives next to the
+        # other /model answers, in both language copies.
+        for path in ("lib/model_command.py", "lib/model-command.js"):
+            text = (ROOT / path).read_text(encoding="utf-8")
+            self.assertIn("model_unreachable", text)
 
     def test_endpoints_are_not_merged_twice(self):
         """The launcher merges; the extension only reads the merged value."""
@@ -78,7 +82,7 @@ class ModelSwitchTests(unittest.TestCase):
         self.assertIn("已切回", source)
         self.assertIn("PI_DEFAULT_PROVIDER", source)
         self.assertIn("PI_DEFAULT_MODEL", source)
-        self.assertIn("服务不可达", source)
+        self.assertIn("不可用，已切回", source)
 
     def test_schedule_command_uses_the_calling_platform(self):
         source = (ROOT / "extensions" / "session-manager.ts").read_text(encoding="utf-8")

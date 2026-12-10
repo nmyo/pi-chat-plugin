@@ -11,6 +11,7 @@ const path = require('path');
 const ROOT = path.join(__dirname, '..');
 const {config: paths, readSettings} = require(path.join(ROOT, 'lib', 'config.js'));
 const {validateCredentialPath} = require(path.join(ROOT, 'lib', 'credentials.js'));
+const modelCommand = require(path.join(ROOT, 'lib', 'model-command.js'));
 // Everything below assumes the host is configured. When it is not, say which
 // file is wrong and how to fix it, then stop: a stack trace on stderr reads as a
 // crash to a person and gives an agent nothing to act on.
@@ -169,11 +170,14 @@ const confirmPrompt = (kind, size, token, context) => MEDIA_PROMPTS.confirm
   // the download is confirmed, or the user approves a question they cannot see.
   .split('{context}').join(context ? '\n' + context : '');
 const KNOWN_COMMANDS = COMMANDS.map(c => c.name);
-const HELP_TEXT = COMMANDS.filter(c => c.help).map(c => `${c.name} ${c.help}`).join('\n');
 // Sentences both bridges can send in the same situation have one home, for the same
 // reason the command catalog does: a second copy drifts, and the drift shows up as
 // one platform explaining a failure differently from the other.
 const REPLIES = JSON.parse(fs.readFileSync(path.join(ROOT, 'shared', 'replies.json'), 'utf8'));
+const builtinCommand = require('../lib/builtin-command');
+// The catalog's commands, then the Pi builtins chat can run (lib/builtin-command.js):
+// without the second half nobody would guess that /session works from a chat window.
+const HELP_TEXT = [...COMMANDS.filter(c => c.help).map(c => `${c.name} ${c.help}`), ...builtinCommand.helpLines()].join('\n');
 const BUSY_TEXT = REPLIES.busy;
 // Environment overrides the launcher understands; anything else is not forwarded.
 const BRIDGE_ENV = ['PI_MODEL_ENDPOINTS', 'PI_DEFAULT_PROVIDER', 'PI_DEFAULT_MODEL', 'PI_MODEL_STATE_FILE', 'PI_BRIDGE_CONFIG'];
@@ -327,6 +331,9 @@ class Pi {
         }
       }
       if(e.type==='response' && e.id==='qq') {
+        // A command is not a turn: its failure says nothing about the child's health,
+        // so it is reported to the caller instead of discarding the child.
+        if(p.raw) return this.finish(e);
         if (!e.success) {
           // A failed turn is not transient: this child read its session once at
           // start, so it keeps failing after the file on disk is repaired. Drop it
@@ -359,6 +366,38 @@ class Pi {
     if (proc && proc.exitCode === null) { try { proc.kill('SIGKILL'); } catch {} }
   }
   finish(text) { if(this.pending){const p=this.pending;this.pending=null;clearTimeout(p.timer);p.resolve(text);} }
+  command(payload) {
+    // One non-turn RPC command (/new, /model): the child answers it itself and emits
+    // no agent_settled, so the answer event is what ends the wait. `raw` tells the
+    // line handler to hand the event back instead of formatting it as a turn.
+    if (!this.proc || this.proc.exitCode!==null) this.start();
+    return new Promise(resolve=>{
+      const timer=setTimeout(()=>{ this.discard(); this.finish(null); }, 60000);
+      this.pending={resolve,timer,text:[],errors:[],raw:true};
+      this.proc.stdin.write(JSON.stringify({id:'qq',...payload})+'\n', err=>{
+        if(err) this.finish(null);
+      });
+    });
+  }
+  async newSession() {
+    // Pi's own /new is an interactive-mode command, so over RPC the switch has to be
+    // requested from here. Replacing the child instead would resume the session it
+    // was started with: the old conversation, not a new one.
+    const event = await this.command({type:'new_session'});
+    if(!event) return REPLIES.new_session_failed.replace('{error}', REPLIES.unknown_error);
+    if(!event.success) return REPLIES.new_session_failed.replace('{error}', event.error||REPLIES.unknown_error);
+    return event.data?.cancelled ? REPLIES.new_session_cancelled : REPLIES.new_session;
+  }
+  async modelSnapshot() {
+    // Pi owns both answers, so the bridge never keeps a second list that could
+    // disagree with it.
+    const state = await this.command({type:'get_state'});
+    if(!state || !state.success) return null;
+    const listed = await this.command({type:'get_available_models'});
+    if(!listed || !listed.success) return null;
+    return {current: state.data?.model, models: listed.data?.models || []};
+  }
+  setModel(provider, id) { return this.command({type:'set_model', provider, modelId:id}); }
   ask(text, images) {
     if (!this.proc || this.proc.exitCode!==null) this.start();
     return new Promise(resolve=>{
@@ -373,6 +412,12 @@ class Pi {
   }
 }
 const pi = new Pi();
+// Pi's builtin commands (/session, /thinking, /name ...) are dispatched by the
+// terminal, not by RPC: lib/builtin-command.js turns each one into the same job over
+// RPC, or into a sentence saying the host terminal is needed.
+const builtinAnswer = route => builtinCommand.answer({
+  replies: REPLIES, route, call: payload => pi.command(payload),
+});
 // One status implementation for both bridges, so the numbers and wording match.
 async function systemStatus() {
   const {stdout} = await execFileAsync(paths.python, [path.join(ROOT, 'shared', 'status.py')]);
@@ -548,6 +593,22 @@ async function handle(d) {
     })();
     return;
   }
+  if (text === '/new') {
+    // A new conversation, same child and model. Refused mid-turn: switching would
+    // throw away the answer the user is still waiting for.
+    if (taskBusy) return reply(d, BUSY_TEXT);
+    return reply(d, await pi.newSession());
+  }
+  if (/^\/model(\s|$)/.test(text)) {
+    // Pi's own /model is an interactive selector, so the list and the switch are
+    // asked for over RPC. Refused mid-turn: the answer being waited for would land
+    // under a different model.
+    if (taskBusy) return reply(d, BUSY_TEXT);
+    const argument = text.replace(/^\/model\s*/, '').trim();
+    const snapshot = await pi.modelSnapshot();
+    if (!snapshot) return reply(d, REPLIES.backend_down);
+    return reply(d, await modelCommand.answer({replies: REPLIES, snapshot, argument, setModel: (provider, id) => pi.setModel(provider, id)}));
+  }
   if (text === '/reload') {
     // Refresh only the Pi child: it reads its session once at start, so a repaired
     // or rotated session is invisible until it is replaced. The service, its
@@ -692,13 +753,27 @@ async function connect() {
         // Built-ins are answered before the unknown-command check, in the order the
         // Telegram bridge uses, so one message gets one answer on either platform.
         reply(d, HELP_TEXT).catch(()=>console.error('Command reply failed'));
+      } else if (builtinCommand.route(text) && !KNOWN_COMMANDS.includes(text.split(/\s+/)[0])) {
+        // Pi's builtin commands have the same order as /help: answered here rather
+        // than reaching the model as a task. The three the bridge implements itself
+        // (/new, /model, /reload) keep that path below. Those that need the child wait their
+        // turn like /model -- one command per child at a time, or the two answers
+        // read each other's lines.
+        (async () => {
+          const route = builtinCommand.route(text);
+          if (route.action && taskBusy) { await reply(d, BUSY_TEXT); return; }
+          if (route.action) taskBusy = true;
+          try { await reply(d, await builtinAnswer(route)); }
+          catch { console.error('Builtin command reply failed'); }
+          finally { if (route.action) taskBusy = false; }
+        })();
       } else if (isCommand(text) && !KNOWN_COMMANDS.includes(text.split(/\s+/)[0])) {
         // Unknown slash commands are answered locally; they never reach Pi.
         reply(d, REPLIES.unknown_command).catch(()=>console.error('Command reply failed'));
       } else if (KNOWN_COMMANDS.includes(text.split(/\s+/)[0])) {
         // Commands handled locally remain available; commands sent to Pi need the
         // same exclusive task slot as ordinary messages.
-        if (['/start', '/status', '/reload', '/update', '/restart'].includes(text.split(/\s+/)[0])) {
+        if (['/start', '/status', '/reload', '/new', '/model', '/update', '/restart'].includes(text.split(/\s+/)[0])) {
           handle(d).catch(()=>console.error('Message processing failed'));
         } else if (taskBusy) {
           reply(d, BUSY_TEXT).catch(()=>console.error('Busy reply failed'));

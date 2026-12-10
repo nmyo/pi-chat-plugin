@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from lib.config import config, read_settings
+from lib import builtin_command, model_command
 from shared import media, telegram_api, update as pi_update
 from shared.approval import Approvals
 from shared.status import status_text as system_status
@@ -100,7 +101,10 @@ BUSY_TEXT = REPLIES['busy']
 with open(ROOT / 'commands.json', encoding='utf-8') as f:
     CATALOG = json.load(f)
 KNOWN_COMMANDS = {c['name'] for c in CATALOG['commands']}
-HELP_TEXT = "\n".join(f"{c['name']} {c['help']}" for c in CATALOG['commands'] if c.get('help'))
+# The catalog's commands, then the Pi builtins chat can run (lib/builtin_command.py):
+# without the second half nobody would guess that /session works from a chat window.
+HELP_TEXT = "\n".join([f"{c['name']} {c['help']}" for c in CATALOG['commands'] if c.get('help')]
+                      + builtin_command.help_lines())
 BOT_COMMANDS = [{'command': c['name'][1:], 'description': c['menu']} for c in CATALOG['commands'] if c.get('menu')]
 SCHEDULE_HINT = re.compile(CATALOG['schedule_pattern'], re.I)
 
@@ -185,6 +189,63 @@ class Pi:
                 process.kill()
             except Exception as exc:
                 logging.error('Could not stop the Pi child (%s)', type(exc).__name__)
+    def request(self, payload):
+        """Send one command and return its `response` event, or None when the child is gone.
+
+        Commands are not turns: the child answers them itself and emits no
+        agent_settled, so waiting for one would hold the caller until the timeout.
+        """
+        if self.process is None or self.process.poll() is not None:
+            self.start()
+        body = {'id': 'telegram', **payload}
+        try:
+            self.process.stdin.write(json.dumps(body) + '\n')
+            self.process.stdin.flush()
+        except (BrokenPipeError, ValueError):
+            self.discard()
+            return None
+        for line in self.process.stdout:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if (event.get('type') == 'response' and event.get('id') == 'telegram'
+                    and event.get('command') == payload['type']):
+                return event
+        # The stream ended instead of answering: the child died mid-request.
+        self.discard()
+        return None
+    def new_session(self):
+        """Ask the child to start a new conversation, keeping the model and process.
+
+        This is a bridge command, not an extension command: Pi's own /new is an
+        interactive-mode command, so over RPC the switch has to be requested here.
+        Replacing the child instead would resume the session it was started with --
+        the old conversation, not a new one.
+        """
+        event = self.request({'type': 'new_session'})
+        if event is None:
+            return reply('backend_down')
+        if not event.get('success'):
+            return reply('new_session_failed', error=str(event.get('error') or REPLIES['unknown_error']))
+        if event.get('data', {}).get('cancelled'):
+            return reply('new_session_cancelled')
+        return reply('new_session')
+    def model_snapshot(self):
+        """The active model and every model this child can actually use.
+
+        Pi owns both answers (`get_state`, `get_available_models`), so the bridge
+        never keeps a second list that could disagree with it.
+        """
+        state = self.request({'type': 'get_state'})
+        if state is None or not state.get('success'):
+            return None
+        listed = self.request({'type': 'get_available_models'})
+        if listed is None or not listed.get('success'):
+            return None
+        return state.get('data', {}).get('model'), listed.get('data', {}).get('models') or []
+    def set_model(self, provider, model_id):
+        return self.request({'type': 'set_model', 'provider': provider, 'modelId': model_id})
     def ask(self, message, images=None):
         if self.process is None or self.process.poll() is not None:
             self.start()
@@ -493,6 +554,31 @@ def ask_with_typing(message, images=None):
         stop.set()
 
 pi = Pi()
+
+
+def builtin_answer(route):
+    """Answer a Pi builtin command (/session, /thinking, /name ...) from chat.
+
+    The terminal dispatches these itself and nothing over RPC does; lib/builtin_command.py
+    knows which ones have an RPC equivalent and which can only be used on the host.
+    """
+    return builtin_command.answer(REPLIES, route, pi.request)
+
+
+def model_answer(text):
+    """Answer /model: list when bare, switch when the argument names a model.
+
+    The child is the only owner of the model list, so nothing is cached here; the
+    wording, the pick and the reachability refusal live in lib/model_command.py,
+    which the other two bridges mirror.
+    """
+    parts = text.split(None, 1)
+    argument = parts[1].strip() if len(parts) > 1 else ''
+    snapshot = pi.model_snapshot()
+    if snapshot is None:
+        return reply('backend_down')
+    return model_command.answer(REPLIES, snapshot, argument, pi.set_model)
+
 try:
     api('setMyCommands', {'commands': BOT_COMMANDS})
 except Exception as exc:
@@ -693,6 +779,22 @@ while True:
                 send(reply('connected'))
             elif text == '/status':
                 send(system_status())
+            elif text == '/new':
+                # A new conversation with the same child and model: only the session
+                # is replaced. Refused while a turn runs, because the switch would
+                # throw away the answer the user is still waiting for.
+                if busy.locked():
+                    send(BUSY_TEXT)
+                else:
+                    send(pi.new_session())
+            elif text.split()[0] == '/model':
+                # Pi's own /model is an interactive selector, so the list and the
+                # switch are asked for over RPC. Refused while a turn runs: the
+                # answer being waited for would land under a different model.
+                if busy.locked():
+                    send(BUSY_TEXT)
+                else:
+                    send(model_answer(text))
             elif text == '/reload':
                 # Refresh only the Pi child: it reads its session once at start, so a
                 # repaired or rotated session is invisible until it is replaced. The
@@ -730,6 +832,17 @@ while True:
                 api('getUpdates', {'offset': offset, 'timeout': 0, 'limit': 1, 'allowed_updates': ['message', 'callback_query']})
                 subprocess.run(['/usr/bin/systemctl', '--no-block', 'restart', 'pi-telegram.service'], check=True)
                 break
+            elif (route := builtin_command.route(text)) is not None:
+                # Pi's own /session, /thinking, /name ... have no dispatcher over RPC.
+                # The ones with an RPC equivalent are answered here and the rest say the
+                # host terminal is needed, so none of them reaches the model as a task
+                # ("/session" used to come back as 没有这个命令).
+                # A route that needs the child waits its turn like /model: one command
+                # per child at a time, or the two answers read each other's lines.
+                if route['action'] and busy.locked():
+                    send(BUSY_TEXT)
+                else:
+                    send(builtin_answer(route))
             elif is_command(text) and text.split()[0] not in KNOWN_COMMANDS:
                 # Only a bare command word is treated as a command; paths such as
                 # /var/log are ordinary messages and reach the model.
