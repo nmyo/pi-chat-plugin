@@ -70,7 +70,7 @@ Pi 模型服务的 API key 不属于桥接用户凭据，通常由 Pi 保存在 
 
 ### 微信
 
-微信使用独立桥接进程、Pi RPC 和独立会话；当前仅支持绑定用户的私聊文本及审批，不支持附件或 chat 的全部平台命令。在 `platforms.json` 添加 `weixin`：
+微信当前仅支持绑定用户的私聊文本及审批，不支持附件或其他平台的完整命令。在 `platforms.json` 添加 `weixin`：
 
 ```json
 {"weixin":{"account_file":"/root/.pi/agent/chat-bridge/credentials/weixin-account.json","session_dir":"/var/lib/pi-chat-bridge/weixin-sessions","state_dir":"/var/lib/pi-chat-bridge/weixin"}}
