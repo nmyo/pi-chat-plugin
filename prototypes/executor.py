@@ -1,6 +1,10 @@
 #!/usr/bin/python3
 """Privileged approval broker; not enabled until platform integration is verified.
 
+Not in the runtime path: nothing imports this file, it ships with no package and
+no systemd unit starts it. The approval decision that does run lives in
+extensions/approval-gate.ts; change that one when behaviour has to change.
+
 The socket is root-only. Clients must be trusted platform bridges that authenticate
 users independently. This does not authenticate Telegram or QQ itself.
 """

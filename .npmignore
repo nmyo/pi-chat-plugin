@@ -1,14 +1,3 @@
-# Everything a consumer does not need. The allowlist in package.json `files`
-# already narrows what ships, so this file only documents the intent.
-.scratch/
-tests/
-prototypes/
-docs/agents/
-__pycache__/
-*.py[cod]
-check.sh
-status-check.sh
-pi-defaults.json
-AGENTS.md
-GLOSSARY.md
-.gitignore
+# 发布范围由 package.json 的 `files` 白名单决定，不是这份文件。
+# 这里再列同样的路径不会生效，还会让改的人以为改这里就够了；要增减发布内容，改 `files`。
+# 本文件保留只为说明这一点。

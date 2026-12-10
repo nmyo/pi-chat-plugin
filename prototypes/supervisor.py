@@ -1,9 +1,9 @@
 #!/usr/bin/python3
-"""Unused prototype: run the two adapters from one process.
+"""Unused prototype: run the adapters from one process.
 
 Deployment runs each adapter under its own systemd unit; this supervisor is kept
-only as a reference for a single-process alternative and is not started by any
-unit. Each adapter still owns its own Pi session.
+only as a reference for a single-process alternative, is imported by nothing and
+is not started by any unit. Each adapter still owns its own Pi session.
 """
 import logging
 import os
