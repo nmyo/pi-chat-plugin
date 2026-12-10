@@ -11,29 +11,17 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 
-LEGACY_CONFIG_DIR = "/etc/pi-telegram"
-LEGACY_STATE_DIR = "/var/lib/pi-telegram"
-
-
 def _env_path(name, fallback):
     value = os.environ.get(name, "").strip()
     return Path(value) if value else Path(fallback)
 
 
-def _prefer_legacy(legacy, current, leaf=""):
-    """Keep a host that ran the pre-rename layout working."""
-    candidate = Path(legacy) / leaf if leaf else Path(legacy)
-    return candidate if candidate.exists() else Path(current)
-
-
 class Config:
     def __init__(self):
-        self.platform_config = _env_path("PI_PLATFORM_CONFIG",
-                                         _prefer_legacy(LEGACY_CONFIG_DIR, "/etc/pi-chat-bridge", "platforms.json"))
-        self.state_dir = _env_path("PI_BRIDGE_STATE_DIR",
-                                   _prefer_legacy(LEGACY_STATE_DIR, "/var/lib/pi-chat-bridge"))
-        # Derived from state_dir, so an overridden state directory never leaves
-        # uploads behind in the legacy location.
+        self.platform_config = _env_path("PI_PLATFORM_CONFIG", "/etc/pi-chat-bridge/platforms.json")
+        self.state_dir = _env_path("PI_BRIDGE_STATE_DIR", "/var/lib/pi-chat-bridge")
+        # Derived from state_dir, so an overridden state directory keeps uploads
+        # beside the sessions they belong to.
         self.uploads_dir = _env_path("PI_BRIDGE_UPLOADS_DIR", self.state_dir / "uploads")
         self.agent_dir = _env_path("PI_AGENT_DIR", _env_path("PI_CODING_AGENT_DIR", Path.home() / ".pi" / "agent"))
         self.node = os.environ.get("PI_NODE", "node")

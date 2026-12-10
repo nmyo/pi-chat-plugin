@@ -40,7 +40,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { cleanupUp
 // Downloads land in a real temp directory, so reads from it must reach the real
 // filesystem instead of the config stubs below.
 const fakeFs = {...fs, readFileSync(path, ...args) {
-  if (path === '/etc/pi-telegram/platforms.json') return JSON.stringify({qq:{appid_file:'/fake/id',secret_file:'/fake/secret',user_openid_file:'/fake/owner',session_dir:'/tmp'}});
+  if (path === '/etc/pi-chat-bridge/platforms.json') return JSON.stringify({qq:{appid_file:'/fake/id',secret_file:'/fake/secret',user_openid_file:'/fake/owner',session_dir:'/tmp'}});
   if (String(path).endsWith('/shared/media-prompts.json')) {
     const prompts = JSON.parse(fs.readFileSync(path, 'utf8'));
     prompts.solver_too_large = '图片超过 {mb}MB，请压缩后重发。';

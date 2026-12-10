@@ -36,7 +36,7 @@ class TelegramLogRedactionTests(unittest.TestCase):
             return Response({'ok': True, 'result': True})
         real_open = builtins.open
         def open_file(path, *args, **kwargs):
-            if path == '/etc/pi-telegram/platforms.json':
+            if path == '/etc/pi-chat-bridge/platforms.json':
                 return io.StringIO(json.dumps({'telegram':{'user_id':42,'token_file':'/fake/token','session_dir':'/tmp'}}))
             if path == '/fake/token': return io.StringIO('fake')
             return real_open(path, *args, **kwargs)

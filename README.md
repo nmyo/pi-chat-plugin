@@ -89,7 +89,7 @@ Pi 模型服务的 API key 不属于桥接用户凭据，通常由 Pi 保存在 
 | `PI_DEFAULTS_FILE` | `./pi-defaults.json` | Pi 启动参数 |
 | `PI_NODE` / `PI_PYTHON` | 当前解释器 / `/usr/bin/python3` | 子进程解释器 |
 
-若检测到旧布局 `/etc/pi-telegram`、`/var/lib/pi-telegram`，会优先使用它们，升级不会中断。
+若从早期版本升级，配置目录和状态目录需分别为 `/etc/pi-chat-bridge`、`/var/lib/pi-chat-bridge`；早期布局不再自动读取。
 
 ## 命令
 

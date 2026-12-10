@@ -166,11 +166,11 @@ class Exclusions(unittest.TestCase):
         import subprocess
         with TemporaryDirectory() as tmp:
             base = Path(tmp)
-            (base / 'var/lib/pi-telegram/qq-sessions/.trash').mkdir(parents=True)
-            (base / 'var/lib/pi-telegram/uploads/qq').mkdir(parents=True)
-            (base / 'var/lib/pi-telegram/qq-sessions/live.jsonl').write_text('keep')
-            (base / 'var/lib/pi-telegram/qq-sessions/.trash/dead.jsonl').write_text('drop')
-            (base / 'var/lib/pi-telegram/uploads/qq/a.jpg').write_text('drop')
+            (base / 'var/lib/pi-chat-bridge/qq-sessions/.trash').mkdir(parents=True)
+            (base / 'var/lib/pi-chat-bridge/uploads/qq').mkdir(parents=True)
+            (base / 'var/lib/pi-chat-bridge/qq-sessions/live.jsonl').write_text('keep')
+            (base / 'var/lib/pi-chat-bridge/qq-sessions/.trash/dead.jsonl').write_text('drop')
+            (base / 'var/lib/pi-chat-bridge/uploads/qq/a.jpg').write_text('drop')
             archive = base / 'out.tar.gz'
             args = ['tar', '-czf', str(archive), '-C', str(base)]
             for pattern in retention.exclusion_patterns():

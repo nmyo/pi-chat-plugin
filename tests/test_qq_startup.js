@@ -35,7 +35,7 @@ function spawn() {
   return child;
 }
 const fakeFs = {...fs, readFileSync(p, ...a) {
-  if (p === '/etc/pi-telegram/platforms.json') return JSON.stringify({qq:{appid_file:'/fake/id',secret_file:'/fake/secret',user_openid_file:'/fake/owner',session_dir:'/tmp'}});
+  if (p === '/etc/pi-chat-bridge/platforms.json') return JSON.stringify({qq:{appid_file:'/fake/id',secret_file:'/fake/secret',user_openid_file:'/fake/owner',session_dir:'/tmp'}});
   if (p.startsWith('/fake/')) return 'owner';
   return fs.readFileSync(p, ...a);
 }};

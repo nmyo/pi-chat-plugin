@@ -315,9 +315,7 @@ npm install -g pi-chat-bridge@latest
 sudo systemctl restart pi-telegram pi-qq
 ```
 
-`pi-defaults.json`、`platforms.json` 和状态目录都在包外，升级不会覆盖。
-
-如果之前用的是旧布局（`/etc/pi-telegram`、`/var/lib/pi-telegram`），`lib/config.js` 检测到就继续用旧目录，无需迁移；想换到新路径时显式设置环境变量即可。
+`pi-defaults.json`、`platforms.json` 和状态目录都在包外，升级不会覆盖。配置和状态分别位于 `/etc/pi-chat-bridge`、`/var/lib/pi-chat-bridge`；早期布局不再自动读取，升级前需把两处内容迁到上述路径。
 
 ## 8. 反向代理与网络
 
