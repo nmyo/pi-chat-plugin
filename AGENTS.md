@@ -163,7 +163,7 @@ G2 过、G3 不过 = 桥接正常但模型或凭据有问题，去查 Pi 自己�
 - `node "$BRIDGE/bridges/cli.js" init --json`：探测本机路径写配置骨架，不覆盖已有文件，不生成凭据。
 - `node "$BRIDGE/bridges/cli.js" selftest --json`：真启动一次桥接，几秒内退出即失败。
 
-`npm install -g pi-chat-bridge` 后可直接写 `pi-chat-bridge doctor`；`pi install` 装的插件不会得到 shell 命令。
+`pi install` 只注册扩展，不会给 shell 加命令，所以一律用上面的 `node` 形式；短命令 `pi-chat-bridge ...` 只在把这个目录 `npm link` 之后才存在。
 
 这三条不提问、可重复执行、退出码只有 0/1。改动它们要同步 `docs/agent-setup.md` 与 `tests/test_cli_agent.py` / `tests/test_agent_setup_doc.py`。
 

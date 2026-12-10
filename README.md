@@ -15,16 +15,12 @@ QQ ────────> bridges/qq.js ──────┼─> pi-launch.j
 交给 agent 自动完成，见 [docs/agent-setup.md](docs/agent-setup.md)（命令契约）和 [HANDOFF.md](HANDOFF.md)（给人看怎么交）。手动安装见 [docs/deployment.md](docs/deployment.md)。
 
 ```bash
-pi install npm:pi-chat-bridge
-```
-
-或从源码：
-
-```bash
 git clone https://github.com/nmyo/pi-chat-plugin.git
-cd pi-chat-bridge
+cd pi-chat-plugin
 pi install .
 ```
+
+包尚未发布到 npm，因此没有 `npm install -g pi-chat-bridge` 或 `pi install npm:pi-chat-bridge` 这两种方式。仓库目前是私有的，`pi install git:...` 也会因为克隆走 https 而找不到凭据失败，所以用上面的 clone + 本地路径。
 
 需要 Node.js >= 20、Python 3，以及一个可用的 Pi 安装（`@earendil-works/pi-coding-agent`）。
 

@@ -6,7 +6,7 @@
 
 | 项 | 值 |
 |---|---|
-| 入口 | `node "$BRIDGE/bridges/cli.js" <command>`，`$BRIDGE` 是包根目录；`npm install -g` 后也可用 `pi-chat-bridge <command>` |
+| 入口 | `node "$BRIDGE/bridges/cli.js" <command>`，`$BRIDGE` 是包根目录；把这个目录 `npm link` 后也可用 `pi-chat-bridge <command>` |
 | 退出码 | `0` 成功 / `1` 有问题（含用法错误）。只有这两种 |
 | 机器可读输出 | 在 `doctor`、`init`、`selftest` 后加 `--json` |
 | 交互 | 无。不会提问、不会等输入、不读 stdin |
@@ -17,7 +17,7 @@
 ## 三条命令
 
 ```bash
-BRIDGE=<包根目录>                       # 源码检出或 npm 全局安装位置
+BRIDGE=<包根目录>                       # 源码检出目录
 node "$BRIDGE/bridges/cli.js" init --json      # 探测本机、写配置骨架
 node "$BRIDGE/bridges/cli.js" doctor --json    # 报告就绪状态
 node "$BRIDGE/bridges/cli.js" selftest --json  # 真启动一次，验证不是「文件都在但跑不起来」

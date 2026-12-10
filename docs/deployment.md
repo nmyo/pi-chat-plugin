@@ -17,13 +17,13 @@ Pi 的模型凭据由 Pi 自己管理，桥接不读取也不保存，只传递�
 可以交给 agent，条件是它用下面这套命令，而不是自己读文档猜。这四条命令不提问、可重复执行、带 `--json`，退出码只有 0（没问题）和 1（有问题）。
 
 ```bash
-BRIDGE=<包根目录>                                    # 源码检出或 npm 全局安装位置
+BRIDGE=<包根目录>                                    # 源码检出目录
 node "$BRIDGE/bridges/cli.js" doctor   # 逐项报告就绪状态；加 --json 给机器读
 node "$BRIDGE/bridges/cli.js" init     # 探测本机路径，写出两份配置骨架；不覆盖已有文件
 node "$BRIDGE/bridges/cli.js" selftest # 真的启动每个已配置的桥接，几秒内退出即算失败
 ```
 
-`npm install -g pi-chat-bridge` 之后可以直接写 `pi-chat-bridge doctor`；用 `pi install` 装的插件不会得到 shell 命令，要用上面的 `node` 形式。
+`pi install` 只注册扩展，不会给 shell 加命令，所以一律用上面的 `node` 形式。短命令 `pi-chat-bridge ...` 只在把这个目录 `npm link` 或把本地打包的 tarball `npm install -g` 之后才存在；包没有发布到 npm。
 
 **agent 的工作流**（每一步都能自己判断成败）：
 
@@ -51,21 +51,9 @@ node "$BRIDGE/bridges/cli.js" selftest # 真的启动每个已配置的桥接，
 
 ## 1. 安装包
 
-先按 README 使用 `pi install` 安装插件以注册本机凭据命令。桥接 CLI 如需独立使用，也可安装 npm 包：
+先按 README 克隆仓库，再用 `pi install .` 注册本机凭据命令。桥接 CLI 本身不需要额外安装，直接用 `node "$BRIDGE/bridges/cli.js"` 调用。
 
-```bash
-npm install -g pi-chat-bridge
-```
-
-或者从源码：
-
-```bash
-git clone <仓库地址> pi-chat-bridge
-cd pi-chat-bridge
-npm install
-```
-
-下文假设包安装在 `$BRIDGE`（全局安装时通常是 npm 的 `lib/node_modules/pi-chat-bridge`，源码安装时就是 clone 目录）。
+下文假设包就是克隆目录 `$BRIDGE`。
 
 ## 2. Pi 启动参数
 
@@ -314,8 +302,8 @@ tar -czf "$OUT" $EXCLUDES -C / $TARGETS
 ## 7. 升级
 
 ```bash
-npm install -g pi-chat-bridge@latest
-sudo systemctl restart pi-telegram pi-qq
+cd <包目录> && git pull --ff-only
+sudo systemctl restart pi-telegram pi-qq pi-weixin
 ```
 
 `pi-defaults.json`、`platforms.json` 和状态目录都在包外，升级不会覆盖。配置和状态分别位于 `/etc/pi-chat-bridge`、`/var/lib/pi-chat-bridge`；早期布局不再自动读取，升级前需把两处内容迁到上述路径。
