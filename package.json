@@ -1,7 +1,7 @@
 {
   "name": "pi-chat-bridge",
   "version": "1.0.0",
-  "description": "Run Pi behind Telegram and QQ: per-platform bridges, an approval gate and shared session tooling",
+  "description": "Run Pi behind Telegram, QQ and Weixin: per-platform bridges, an approval gate and shared session tooling",
   "license": "MIT",
   "type": "commonjs",
   "engines": {
@@ -36,6 +36,7 @@
     "pi",
     "telegram",
     "qq",
+    "weixin",
     "bridge",
     "bot",
     "pi-extension"

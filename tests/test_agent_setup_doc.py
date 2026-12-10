@@ -46,7 +46,7 @@ class AgentSetupDoc(unittest.TestCase):
                       'an agent has to be able to find this without being told')
 
     def test_every_documented_command_exists(self):
-        commands = set(re.findall(r'pi-chat-bridge ([a-z][a-z-]*)', self.text))
+        commands = set(re.findall(r'bridges/cli\.js" ([a-z][a-z-]*)', self.text))
         self.assertGreater(len(commands), 2, 'the document should name its commands')
         help_text = self.cli('--help').stdout
         for command in commands:

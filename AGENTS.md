@@ -36,51 +36,33 @@ test -f "$BRIDGE/pi-launch.js" && test -f "$BRIDGE/bridges/cli.js" && echo ok
 
 ## 2. Pi 启动参数
 
-```sh
-test -f "$BRIDGE/pi-defaults.json" || cp "$BRIDGE/pi-defaults.example.json" "$BRIDGE/pi-defaults.json"
-```
-
-这四个值必须指向本机真实路径，逐个确认存在后再写入：
-
-```sh
-command -v node                                   # node
-node -p "require.resolve('@earendil-works/pi-coding-agent/dist/cli.js')" || \
-  npm root -g                                   # 拼出 cli 路径
-ls -d "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"   # agent_dir
-pwd                                               # work_dir
-```
-
-编辑 `$BRIDGE/pi-defaults.json`：`node`、`cli`、`work_dir`、`agent_dir` 填绝对路径；`provider`/`model` 填人指定的模型，未指定则保留示例值。
+启动参数由 `pi-launch.js` 在运行时自动发现：从服务环境的 `PATH` 找 `pi`，使用当前用户主目录作为工作目录、`~/.pi/agent` 作为 agent 目录，不强制 provider/model（除非 `model-state.json` 里有切换记录）。**普通部署不需要手动写 `pi-defaults.json`**。
 
 **完成判据**
 
 ```sh
-node -e '
-const c=require(process.argv[1]);
-const fs=require("fs");
-const miss=["node","cli","work_dir","agent_dir"].filter(k=>!c[k]||!fs.existsSync(c[k]));
-if(miss.length){console.error("missing:",miss.join(","));process.exit(1)}
-console.log("ok", c.provider, c.model);
-' "$BRIDGE/pi-defaults.json"
+node "$BRIDGE/bridges/cli.js" doctor
 ```
 
-必须输出 `ok <provider> <model>`，且没有 `missing:`。
+启动器条目必须是 `ok`。若服务环境的 `PATH` 里找不到 `pi`，把解释器和 cli 绝对路径写进 `$BRIDGE/pi-defaults.json` 的 `node`、`cli`；需要固定工作目录时写 `work_dir`。只写要覆盖的键，其余继续自动发现。
 
 ## 3. 凭据与平台配置
 
 按 `docs/deployment.md` 配置所选平台的独立会话目录，由用户在本机 Pi 终端执行 `/tg`、`/qq` 或 `/wx` 设置凭据。不要通过聊天接收凭据。
 
-两个平台的 `session_dir` 必须不同。状态目录：
+两个平台的 `session_dir` 必须不同，微信还要单独的 `state_dir`。状态目录：
 
 ```sh
 install -d -m 700 /var/lib/pi-chat-bridge \
   /var/lib/pi-chat-bridge/sessions \
-  /var/lib/pi-chat-bridge/qq-sessions
+  /var/lib/pi-chat-bridge/qq-sessions \
+  /var/lib/pi-chat-bridge/weixin-sessions \
+  /var/lib/pi-chat-bridge/weixin
 ```
 
 **完成判据**
 
-运行 `pi-chat-bridge doctor`，检查所选平台的凭据和会话目录；在线验证须另行获得用户同意。
+运行 `node "$BRIDGE/bridges/cli.js" doctor`，检查所选平台的凭据和会话目录；在线验证须另行获得用户同意。
 
 必须输出 `ok <平台名>`，且权限全部是 `600`（目录 `700`）。凭据文件为空说明人没填，回去问，不要继续。
 
@@ -152,13 +134,13 @@ cd "$BRIDGE" && NODE=$(command -v node) ./check.sh
 
 请人发一条普通问题（如「一句话说明你在哪个平台」），应收到回复且内容合理。
 
-G2 过、G3 不过 = 桥接正常但模型或凭据有问题，去查 `pi-defaults.json` 和 Pi 自己的 `auth.json`。
+G2 过、G3 不过 = 桥接正常但模型或凭据有问题，去查 Pi 自己的 `auth.json` 和 `model-state.json` 里的模型。
 
 ## 失败处理
 
 | 现象 | 处理 |
 | --- | --- |
-| `Missing .../pi-defaults.json` | 回到第 2 步 |
+| 启动即退出，或 `doctor` 报找不到 `pi` | 把 `node`、`cli` 绝对路径写进 `$BRIDGE/pi-defaults.json`（第 2 步） |
 | 启动即退出 | 用前台方式跑（第 4 步）直接看报错 |
 | 连续 `HTTPError; retrying` | 同 bot 有第二个进程轮询（409）。`pgrep -af "bridges/telegram.py"` 应只有一个 |
 | 服务 active 但没回复 | 发消息的账号必须等于配置的 `user_id`/`openid`，其他账号被静默忽略 |
@@ -177,9 +159,11 @@ G2 过、G3 不过 = 桥接正常但模型或凭据有问题，去查 `pi-defaul
 
 配置与自检由 `bridges/cli.js` 暴露，契约写在 `docs/agent-setup.md`：
 
-- `pi-chat-bridge doctor --json`：逐项就绪状态。`ok` 表示没有任何失败，`blocking_ok` 表示能启动，`needs_human` 表示必须找人。
-- `pi-chat-bridge init --json`：探测本机路径写配置骨架，不覆盖已有文件，不生成凭据。
-- `pi-chat-bridge selftest --json`：真启动一次桥接，几秒内退出即失败。
+- `node "$BRIDGE/bridges/cli.js" doctor --json`：逐项就绪状态。`ok` 表示没有任何失败，`blocking_ok` 表示能启动，`needs_human` 表示必须找人。
+- `node "$BRIDGE/bridges/cli.js" init --json`：探测本机路径写配置骨架，不覆盖已有文件，不生成凭据。
+- `node "$BRIDGE/bridges/cli.js" selftest --json`：真启动一次桥接，几秒内退出即失败。
+
+`npm install -g pi-chat-bridge` 后可直接写 `pi-chat-bridge doctor`；`pi install` 装的插件不会得到 shell 命令。
 
 这三条不提问、可重复执行、退出码只有 0/1。改动它们要同步 `docs/agent-setup.md` 与 `tests/test_cli_agent.py` / `tests/test_agent_setup_doc.py`。
 

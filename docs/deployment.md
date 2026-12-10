@@ -17,17 +17,20 @@ Pi 的模型凭据由 Pi 自己管理，桥接不读取也不保存，只传递�
 可以交给 agent，条件是它用下面这套命令，而不是自己读文档猜。这四条命令不提问、可重复执行、带 `--json`，退出码只有 0（没问题）和 1（有问题）。
 
 ```bash
-pi-chat-bridge doctor   # 逐项报告就绪状态；加 --json 给机器读
-pi-chat-bridge init     # 探测本机路径，写出两份配置骨架；不覆盖已有文件
-pi-chat-bridge selftest # 真的启动每个已配置的桥接，几秒内退出即算失败
+BRIDGE=<包根目录>                                    # 源码检出或 npm 全局安装位置
+node "$BRIDGE/bridges/cli.js" doctor   # 逐项报告就绪状态；加 --json 给机器读
+node "$BRIDGE/bridges/cli.js" init     # 探测本机路径，写出两份配置骨架；不覆盖已有文件
+node "$BRIDGE/bridges/cli.js" selftest # 真的启动每个已配置的桥接，几秒内退出即算失败
 ```
+
+`npm install -g pi-chat-bridge` 之后可以直接写 `pi-chat-bridge doctor`；用 `pi install` 装的插件不会得到 shell 命令，要用上面的 `node` 形式。
 
 **agent 的工作流**（每一步都能自己判断成败）：
 
-1. `pi-chat-bridge init --json` —— 写出空的可选启动覆盖配置和平台配置骨架（后者权限 0600）。启动参数运行时自动发现；已存在的文件不覆盖，要覆盖得显式 `--force`。
-2. `pi-chat-bridge doctor --json` —— 读 `failed` 数组逐条修。每条失败都带 `fix` 字段说明下一步。
+1. `node "$BRIDGE/bridges/cli.js" init --json` —— 写出空的可选启动覆盖配置和平台配置骨架（后者权限 0600）。启动参数运行时自动发现；已存在的文件不覆盖，要覆盖得显式 `--force`。
+2. `node "$BRIDGE/bridges/cli.js" doctor --json` —— 读 `failed` 数组逐条修。每条失败都带 `fix` 字段说明下一步。
 3. 改 `platforms.json`、装 systemd unit、`systemctl enable --now`。
-4. `pi-chat-bridge selftest --json` —— 这一步才真的验证「能跑」：它会启动桥接等几秒，如果几秒内就退出，说明配置或凭据有问题，`stderr` 字段里带着桥接自己说的原因。
+4. `node "$BRIDGE/bridges/cli.js" selftest --json` —— 这一步才真的验证「能跑」：它会启动桥接等几秒，如果几秒内就退出，说明配置或凭据有问题，`stderr` 字段里带着桥接自己说的原因。
 5. 跑通后 `doctor` 返回 `ok: true`，`failed` 为空。
 
 **必须停下来找人的三件事**，`doctor --json` 的 `needs_human` 字段会精确点名：

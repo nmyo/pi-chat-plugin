@@ -5,8 +5,8 @@
 // Each platform stays a separate process so one failing bridge cannot take the
 // other down; this wrapper only chooses which one to run and keeps the exit code.
 //
-// Commands fall into two groups. `telegram`, `qq` and `status` run the service.
-// `doctor`, `init`, `selftest` and `check` exist for whoever sets the host up,
+// Commands fall into two groups. `status` prints the host report. `doctor`,
+// `init`, `selftest` and `check` exist for whoever sets the host up,
 // which may be an agent: they print JSON on request, never prompt, and report
 // what to do about each failure instead of only that it failed.
 const {spawn} = require('child_process');
@@ -22,9 +22,11 @@ const ROOT = path.join(__dirname, '..');
 // terminal: `--json` is the contract, the text output is for humans.
 const USAGE = `pi-chat-bridge <command> [options]
 
-Run the bridges:
+Run the bridge helpers:
   weixin-login          已停用；请在 Pi 本机终端使用 /wx
   status                Print the system status report
+
+平台桥接由 systemd 单元运行，用 Pi 本机终端的 /tg、/qq、/wx start|stop 管理。
 
 Set up and verify (safe to run repeatedly, never prompts):
   doctor                Report every readiness check; --json for machines
@@ -169,9 +171,9 @@ function initCommand(options) {
       console.log(`${item.written ? '写入' : '跳过'}  ${item.path}${item.reason ? `（${item.reason}）` : ''}`);
     }
     const todo = [];
-    todo.push('在 Pi 本机终端使用 /tg 设置 Telegram 凭据和授权用户 ID');
+    todo.push('在 Pi 本机终端使用 /tg、/qq 或 /wx 设置 Telegram、QQ 凭据或扫码绑定微信');
     console.log('\n接下来：\n- ' + todo.join('\n- '));
-    console.log('\n完成后运行：pi-chat-bridge doctor --json');
+    console.log(`\n完成后运行：node ${__filename} doctor --json`);
   }
   return result.ok ? 0 : 1;
 }
