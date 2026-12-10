@@ -36,7 +36,7 @@ test -f "$BRIDGE/pi-launch.js" && test -f "$BRIDGE/bridges/cli.js" && echo ok
 
 ## 2. Pi 启动参数
 
-启动参数由 `pi-launch.js` 在运行时自动发现：从服务环境的 `PATH` 找 `pi`，使用当前用户主目录作为工作目录、`~/.pi/agent` 作为 agent 目录，不强制 provider/model（除非 `model-state.json` 里有切换记录）。**普通部署不需要手动写 `pi-defaults.json`**。
+启动参数由 `pi-launch.js` 在运行时自动发现：先查服务环境的 `PATH`，再查 `<agent 目录>/bin/pi`，使用当前用户主目录作为工作目录、`~/.pi/agent` 作为 agent 目录，不强制 provider/model（除非 `model-state.json` 里有切换记录）。**普通部署不需要手动写 `pi-defaults.json`**。
 
 **完成判据**
 
@@ -44,7 +44,7 @@ test -f "$BRIDGE/pi-launch.js" && test -f "$BRIDGE/bridges/cli.js" && echo ok
 node "$BRIDGE/bridges/cli.js" doctor
 ```
 
-启动器条目必须是 `ok`。若服务环境的 `PATH` 里找不到 `pi`，把解释器和 cli 绝对路径写进 `$BRIDGE/pi-defaults.json` 的 `node`、`cli`；需要固定工作目录时写 `work_dir`。只写要覆盖的键，其余继续自动发现。
+启动器条目必须是 `ok`。若 `PATH` 和 `<agent 目录>/bin/pi` 都找不到 `pi`（例如 Pi 装在别处），把解释器和 cli 绝对路径写进 `$BRIDGE/pi-defaults.json` 的 `node`、`cli`；需要固定工作目录时写 `work_dir`。只写要覆盖的键，其余继续自动发现。
 
 ## 3. 凭据与平台配置
 

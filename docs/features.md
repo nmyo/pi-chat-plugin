@@ -184,7 +184,7 @@
 
 ### `/update` 为什么必须重启
 
-桥接在启动时自动从 `PATH` 发现 Pi，或者使用 `pi-defaults.json` 的 `node` + `cli` 覆盖；启动后的进程仍运行旧版本。只更新文件不换进程，服务跑的仍是旧版本——功能看起来完全没生效。所以重启是默认动作，`keep` 才是例外。
+桥接每次启动子进程时自动发现 Pi：先查 `PATH`，再查 `<agent 目录>/bin/pi`（`pi install` 把启动器放在这里，systemd 服务的默认 `PATH` 看不到它），也可以用 `pi-defaults.json` 的 `node` + `cli` 覆盖。启动后的进程仍运行旧版本，所以 `/update` 后要重启。
 
 不重写更新逻辑：`shared/update.py` 只做三件 `pi update` 自己不知道的事——用哪个安装（读启动器同一份 `pi-defaults.json`）、npm 前缀是什么（从 `cli` 路径往上找 `node_modules`）、以及更新后要重启（这件事属于桥接，要先把消息 ack 掉再让服务消失）。
 

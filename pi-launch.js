@@ -9,11 +9,14 @@ const {config, readSettings} = require('./lib/config');
 const settings = readSettings();
 const defaultsFile = process.env.PI_DEFAULTS_FILE || path.join(__dirname, 'pi-defaults.json');
 const overrides = fs.existsSync(defaultsFile) ? JSON.parse(fs.readFileSync(defaultsFile,'utf8')) : {};
-const findPi = () => (process.env.PATH || '').split(path.delimiter).filter(Boolean).map(dir=>path.resolve(dir,'pi')).find(file=>{try {fs.accessSync(file,fs.constants.X_OK); return fs.statSync(file).isFile();} catch {return false;}});
+const piOnPath = () => (process.env.PATH || '').split(path.delimiter).filter(Boolean).map(dir=>path.resolve(dir,'pi'));
+// Services run with systemd's PATH, which does not include the shell profile that
+// puts Pi's launcher on PATH, so the agent directory is checked as well.
+const findPi = () => [...piOnPath(), path.join(config.agentDir,'bin','pi')].find(file=>{try {fs.accessSync(file,fs.constants.X_OK); return fs.statSync(file).isFile();} catch {return false;}});
 const common = {node:process.execPath, cli:findPi(), work_dir:require('os').homedir(), agent_dir:config.agentDir, ...overrides, ...(settings.common || {})};
 const directPi = !overrides.cli && !settings.common?.cli;
 const session = settings[platform]?.session_dir;
-if (!common.cli) {console.error('找不到 Pi，请先安装 Pi 并确保 pi 在服务的 PATH 中。'); process.exit(1);}
+if (!common.cli) {console.error(`找不到 Pi：PATH 和 ${config.agentDir}/bin 里都没有可执行文件，请先安装 Pi。`); process.exit(1);}
 if (!session || !['node','cli','work_dir','agent_dir'].every(k=>typeof common[k]==='string' && common[k])) {console.error('Pi 启动配置不完整，请检查平台会话目录和可选覆盖配置。'); process.exit(1);}
 // Explicit bridge configuration wins over the built-in defaults.
 const configuredEndpoints = (() => { try { return JSON.parse(process.env.PI_MODEL_ENDPOINTS || '{}'); } catch { return {}; } })();

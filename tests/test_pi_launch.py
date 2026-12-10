@@ -76,4 +76,38 @@ class LaunchContractTests(unittest.TestCase):
             self.assertIn('3 句以内', instruction)
             self.assertIn('不用 Markdown', instruction)
 
+    def test_launch_falls_back_to_the_agent_bin_when_path_has_no_pi(self):
+        # systemd services get the default PATH, which lacks the shell profile that
+        # puts Pi's launcher on PATH; the agent directory is the second source.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            agent = root / 'agent'
+            (agent / 'bin').mkdir(parents=True)
+            cli = agent / 'bin' / 'pi'
+            cli.write_text('#!/usr/bin/env node\n', encoding='utf-8')
+            cli.chmod(0o755)
+            empty = root / 'empty-path'
+            empty.mkdir()
+            env = dict(os.environ, PATH=str(empty), HOME=tmp, PI_AGENT_DIR=str(agent),
+                       PI_DEFAULTS_FILE=str(root / 'missing.json'),
+                       PI_MODEL_STATE_FILE=str(root / 'missing-state'),
+                       PI_BRIDGE_CONFIG=json.dumps({'weixin': {'session_dir': str(root / 'session')}}))
+            result = subprocess.run([NODE, str(ROOT / 'pi-launch.js'), '--describe', 'weixin'], env=env, capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)['executable'], str(cli))
+
+    def test_launch_refuses_when_no_pi_is_found(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            empty = root / 'empty-path'
+            empty.mkdir()
+            env = dict(os.environ, PATH=str(empty), HOME=tmp, PI_AGENT_DIR=str(root / 'agent'),
+                       PI_DEFAULTS_FILE=str(root / 'missing.json'),
+                       PI_MODEL_STATE_FILE=str(root / 'missing-state'),
+                       PI_BRIDGE_CONFIG=json.dumps({'qq': {'session_dir': str(root / 'session')}}))
+            result = subprocess.run([NODE, str(ROOT / 'pi-launch.js'), '--describe', 'qq'], env=env, capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('找不到 Pi', result.stderr)
+            self.assertIn(str(root / 'agent' / 'bin'), result.stderr)
+
 if __name__ == '__main__': unittest.main()

@@ -57,7 +57,7 @@ node "$BRIDGE/bridges/cli.js" selftest # 真的启动每个已配置的桥接，
 
 ## 2. Pi 启动参数
 
-桥接启动时从服务环境的 `PATH` 查找 `pi`，使用当前用户主目录和 Pi agent 目录，默认模型由 Pi 选择，无需手动设置启动参数。若使用 systemd，确保该服务的 `PATH` 能找到 `pi`。高级部署可用 `pi-defaults.json` 或平台配置的 `common` 覆盖自动值。
+桥接启动时先查服务环境的 `PATH`，再查 `<agent 目录>/bin/pi`，用这个启动器拉起 RPC 子进程；工作目录是当前用户主目录，agent 目录是 Pi 的 agent 目录，默认模型由 Pi 选择，无需手动设置启动参数。高级部署可用 `pi-defaults.json` 或平台配置的 `common` 覆盖自动值。
 
 ## 3. 平台凭据
 

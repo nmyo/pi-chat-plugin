@@ -28,7 +28,7 @@ pi install .
 
 ### 1. Pi 启动参数
 
-桥接自动从运行环境的 `PATH` 查找 `pi`，使用当前用户的主目录、Pi agent 目录和 Pi 默认模型；普通用户无需填写 Pi 启动参数。服务环境也必须能在 `PATH` 中找到 `pi`。已有 `pi-defaults.json` 或平台配置的 `common` 仍作为高级覆盖配置使用。
+桥接自动查找 `pi`：先查运行环境的 `PATH`，再查 `<agent 目录>/bin/pi`（systemd 服务的默认 `PATH` 不含这个目录），因此普通用户无需填写 Pi 启动参数。已有 `pi-defaults.json` 或平台配置的 `common` 仍作为高级覆盖配置使用。
 
 ### 2. 平台凭据
 
