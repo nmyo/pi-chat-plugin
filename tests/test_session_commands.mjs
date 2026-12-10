@@ -1,7 +1,8 @@
-// Behavioural checks for the two Pi commands /help lists but no test ever ran:
-// /sessions, /schedule. /model and /new are bridge commands now: their behaviour is
-// checked where the RPC answers are interpreted (test_telegram_gateway.py,
-// test_qq_gateway.js, test_weixin_rpc.js, test_weixin_bridge.js).
+// Behavioural checks for /schedule, the one Pi command /help lists that lives in
+// extensions/session-manager.ts. /model and /new are bridge commands now: their
+// behaviour is checked where the RPC answers are interpreted (test_telegram_gateway.py,
+// test_qq_gateway.js, test_weixin_rpc.js, test_weixin_bridge.js). /sessions was removed
+// along with the rest of the session-inspection surface (see docs/usage.md).
 //
 // These handlers live in extensions/session-manager.ts and were only ever checked
 // for *registration* -- that a handler of the right shape existed. Nothing called
@@ -75,38 +76,6 @@ const cleanup = () => rm(dir, {recursive: true, force: true});
 // A well-formed request with no content is refused instead of scheduling an empty
 // message. This is the last refusal before anything is written, so it is safe here.
 assert.match(await run("schedule", "once 5m"), /定时内容不能为空/, "an empty reminder is refused");
-
-// --------------------------------------------------------------- /sessions
-// The listing is the only way to find a past conversation on disk.
-{
-  const sessions = join(dir, "sessions");
-  await mkdir(sessions, {recursive: true});
-  const current = join(sessions, "current.jsonl");
-  await writeFile(current, "{}\n");
-  await writeFile(join(sessions, "older.jsonl"), "{}\n");
-  const ctx = context({sessionManager: {getSessionFile: () => current}});
-  const out = await run("sessions", "", ctx);
-  assert.match(out, /current\.jsonl/, "the current session is listed");
-  assert.match(out, /\[当前\]/, "and is marked as current");
-  assert.match(out, /older\.jsonl/, "other sessions in the directory are listed");
-  assert.match(out, /\dB/, "the size is shown");
-}
-// help explains what can be done, and says plainly what cannot yet.
-{
-  const helpDir = join(dir, "sessions-help");
-  await mkdir(helpDir, {recursive: true});
-  const file = join(helpDir, "x.jsonl");
-  await writeFile(file, "{}\n");
-  const ctx = context({sessionManager: {getSessionFile: () => file}});
-  const out = await run("sessions", "help", ctx);
-  assert.match(out, /\/sessions list/, out);
-  assert.match(out, /暂不可用/, "an unimplemented action is stated, not hidden");
-}
-// A session with no file on disk says so instead of guessing a directory.
-{
-  const ctx = context({sessionManager: {getSessionFile: () => null}});
-  assert.match(await run("sessions", "", ctx), /没有持久化文件/);
-}
 
 // --------------------------------------- /schedule writes real unit files
 // Every reminder request used to answer "创建定时任务失败。" because the handler

@@ -1,9 +1,8 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { readdir, lstat, readFile, access, writeFile, mkdir } from "node:fs/promises";
+import { readFile, access, writeFile, mkdir } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
-import { dirname, join, resolve, basename } from "node:path";
 import { connect } from "node:net";
 
 const execFileAsync = promisify(execFile);
@@ -212,25 +211,6 @@ export default function (pi: ExtensionAPI) {
         return notify(result.message);
       }
       return notify("用法：/schedule once 5m 内容，或 /schedule daily 09:30 内容。");
-    },
-  });
-  pi.registerCommand("sessions", {
-    description: "列出、清理会话：/sessions help",
-    handler: async (args, ctx) => {
-      const notify = (text: string) => ctx.ui.notify(text, "info");
-      try {
-        const [action = "list"] = args.trim().split(/\s+/);
-        const current = ctx.sessionManager.getSessionFile();
-        if (!current) return notify("当前会话没有持久化文件，无法确定会话目录。");
-        const dir = dirname(resolve(current));
-        const files = (await Promise.all((await readdir(dir)).filter(n => n.endsWith(".jsonl")).map(async name => {
-          const path = join(dir, name);
-          const st = await lstat(path);
-          return st.isFile() ? { path, mtime: st.mtimeMs, size: st.size } : undefined;
-        }))).filter((x): x is NonNullable<typeof x> => !!x).sort((a, b) => b.mtime - a.mtime);
-        if (action === "help") return notify("/sessions list — 列出当前会话目录中的会话\n会话清理暂不可用（尚未接入统一审批）。");
-        return notify(files.length ? "会话（按修改时间倒序）：\n" + files.map(f => `${f.path === resolve(current) ? "[当前] " : ""}${basename(f.path)}  ${new Date(f.mtime).toISOString()}  ${f.size}B`).join("\n") : "没有会话文件。");
-      } catch (e) { notify(`会话管理失败：${e instanceof Error ? e.message : String(e)}`); }
     },
   });
 }

@@ -39,9 +39,13 @@ install(first.pi);
 // 1. Registration actually happens for every command the catalog says is Pi's.
 assert.deepEqual(
   [...first.commands.keys()].sort(),
-  ['schedule', 'sessions'],
+  ['schedule'],
   'the extension registers exactly the pi-owned commands',
 );
+// Removed on request: it listed session files on the host, and /new already covers the
+// one thing chat needs from that directory. Re-registering it would surface a command
+// the bridges no longer advertise.
+assert.equal(first.commands.has('sessions'), false, '/sessions stays out of the chat surface');
 for (const [name, spec] of first.commands) {
   assert.equal(typeof spec.handler, 'function', `${name} has a handler`);
 }

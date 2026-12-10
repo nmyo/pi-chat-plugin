@@ -94,7 +94,7 @@ Pi 模型服务的 API key 不属于桥接用户凭据，通常由 Pi 保存在 
 | `/tg`、`/qq`、`/wx` | 分别设置 Telegram、QQ 凭据或扫码绑定微信 |
 | `/tg start`、`/qq start`、`/wx start` | 启动对应 systemd 服务并启用开机启动 |
 | `/tg stop`、`/qq stop`、`/wx stop` | 停止对应服务并取消开机启动 |
-| `/schedule`、`/sessions` | 定时任务和会话管理 |
+| `/schedule` | 定时消息 |
 
 模型切换用 Pi 内置的 `/model`，会话用内置的 `/new`。
 
@@ -110,7 +110,6 @@ Telegram 和 QQ 支持以下命令，完整清单来自 `commands.json`：
 | `/status` | 系统与运行状态 |
 | `/model` | 查看或切换模型，写入共用的 `model-state.json` |
 | `/new` | 开始新会话，保留模型 |
-| `/sessions` | 列出会话 |
 | `/schedule` | 定时提醒，由 `extensions/session-manager.ts` 执行 |
 | `/restart` | 重启当前平台服务 |
 | `/update` | 更新 Pi 和插件后重启服务；加 `keep` 只更新 |

@@ -197,7 +197,6 @@
 | 命令 | 行为 | 边界 |
 | --- | --- | --- |
 | `/new` | 开新会话 | 模型保留 |
-| `/sessions` | 列出会话目录 | 只读 |
 | `/reload` | 只重建 Pi 子进程 | 任务运行中拒绝（`BUSY_TEXT`）；服务、socket、任务状态都保留 |
 | `/update` | 更新 Pi 本体和全部插件，然后重启当前平台的服务 | 任务运行中拒绝（`BUSY_TEXT`）；`/update keep` 只更新不重启；更新失败不重启 |
 | `/restart` | 重启服务 | 两平台都实现；`/reload` 解决不了才用 |
@@ -206,7 +205,7 @@
 
 **为什么需要 `/reload`**：子进程启动时只读一次会话，磁盘上修好的内容对它不可见。
 
-**测试**：`tests/test_session_commands.mjs`（`/new` 必须经 `ctx.newSession` 且确认从新上下文发出；`/sessions` 列表与 help）、`tests/test_telegram_gateway.py::test_reload_replaces_the_child_without_restarting_the_service`、`tests/test_qq_gateway.js`（reload、忙时拒绝）。
+**测试**：`tests/test_session_commands.mjs`（`/new` 必须经 `ctx.newSession` 且确认从新上下文发出）、`tests/test_telegram_gateway.py::test_reload_replaces_the_child_without_restarting_the_service`、`tests/test_qq_gateway.js`（reload、忙时拒绝）。
 
 ### `/update` 为什么必须重启
 

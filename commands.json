@@ -25,12 +25,6 @@
       "menu": "创建定时消息"
     },
     {
-      "name": "/sessions",
-      "owner": "pi",
-      "help": "列出当前会话目录",
-      "menu": "列出会话"
-    },
-    {
       "name": "/new",
       "owner": "bridge",
       "help": "开始一个新会话",

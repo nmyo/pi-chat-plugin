@@ -625,9 +625,8 @@ class TelegramGatewayTests(unittest.TestCase):
         text = gateway.wait_text('/thinking')
         self.assertIn('/name', text)
         listed = [line.split()[0] for line in text.splitlines()]
-        for name in ('/quit', '/compact', '/session', '/clone', '/export'):
+        for name in ('/quit', '/compact', '/session', '/sessions', '/clone', '/export'):
             self.assertNotIn(name, listed, f'{name} only works on the host, so it is not advertised')
-        self.assertIn('/sessions', listed, 'the plugin command of that name is still advertised')
 
     # -- replied-to messages -----------------------------------------------
     def test_the_quoted_message_reaches_the_model(self):

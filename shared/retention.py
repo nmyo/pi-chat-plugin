@@ -9,8 +9,8 @@ Both hold leftovers rather than history anyone reads back:
   so deletion stays reversible, but nothing ever empties it.
 
 Conversation `.jsonl` files are deliberately *not* swept. They are the user's
-history; deleting them on a timer would be indistinguishable from losing data, and
-`/sessions` already exists for deliberate removal.
+history; deleting them on a timer would be indistinguishable from losing data.
+Deleting a session stays a terminal job: chat has no command for it.
 
 Age, not size, is the policy: a size cap deletes whatever is largest, which is
 usually the newest work. Age keeps "anything from this month" intact regardless of

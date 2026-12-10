@@ -80,12 +80,12 @@ class CommandCatalogTests(unittest.TestCase):
             self.assertTrue(entry.get('help'), entry['name'])
             self.assertTrue(entry.get('menu'), entry['name'])
 
-    def test_help_does_not_promise_what_is_not_implemented(self):
-        """The catalogue said /sessions manages and cleans up; cleanup is absent."""
-        sessions = next(c for c in self.data['commands'] if c['name'] == '/sessions')
-        self.assertNotIn('清理', sessions['help'])
+    def test_removed_commands_do_not_come_back(self):
+        """/sessions listed session files on the host; it was removed on request."""
+        self.assertNotIn('/sessions', self.names, 'the catalogue no longer offers it')
         source = (EXTENSIONS / 'session-manager.ts').read_text(encoding='utf-8')
-        self.assertIn('会话清理暂不可用', source)
+        self.assertNotIn('registerCommand("sessions"', source,
+                         'and nothing registers a handler for it either')
 
     def test_bridges_derive_their_list_from_the_file(self):
         qq = (ROOT / 'bridges' / 'qq.js').read_text(encoding='utf-8')

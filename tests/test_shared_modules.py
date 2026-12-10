@@ -26,7 +26,7 @@ class SharedSourcesTests(unittest.TestCase):
         catalog = json.loads(read('commands.json'))
         names = [c['name'] for c in catalog['commands']]
         self.assertEqual(len(names), len(set(names)), 'command names are unique')
-        for required in ['/start', '/help', '/status', '/restart', '/sessions',
+        for required in ['/start', '/help', '/status', '/restart',
                          '/model', '/schedule', '/new']:
             self.assertIn(required, names)
         # Neither bridge may hard-code its own list again.
