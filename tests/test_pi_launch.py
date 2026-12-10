@@ -69,10 +69,13 @@ class LaunchContractTests(unittest.TestCase):
             self.assertIn('auth.json', instruction)
             self.assertIn('models.json', instruction)
             self.assertIn('禁止', instruction)
-            # The persona is one line: the bridges are coding assistants, and the
-            # injected prompt carries only the constraints a platform needs.
+            # The persona line and the researcher style are both part of the launch
+            # contract: identity first, then conclusion-first dense answers.
             self.assertIn('你是编码助手', instruction)
-            self.assertNotIn('读者是研究人员', instruction)
+            self.assertIn('先给结论', instruction)
+            self.assertIn('未验证', instruction)
+            self.assertIn('3 句以内', instruction)
+            self.assertIn('不用 Markdown', instruction)
 
     def test_launch_falls_back_to_the_agent_bin_when_path_has_no_pi(self):
         # systemd services get the default PATH, which lacks the shell profile that
