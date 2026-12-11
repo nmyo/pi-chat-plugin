@@ -206,6 +206,12 @@ MemoryMax=360M
 swap 峰值 79.6M（swap 峰值高本身就说明线压得太紧），所以调到 240M/360M。主机只有 967M 内存且
 三个桥共用，`MemoryMax` 不宜超过整机一半。
 
+两条容易被忽略的归属：这个数字是 **cgroup 合计**，包含桥接 `spawn` 出来的 Pi 子进程；一次带图的
+任务会把图片 base64 编码进一条 RPC 请求，峰值也在桥接自己身上。所以 `MemoryMax` 要按「桥接 +
+一个 Pi 子进程 + 一次带图任务」来留余量——压得太紧会被 OOM-kill，而 OOM-kill 发生在回合中间时，
+用户看到的就是「没有回复」。峰值到底归谁，看 `systemctl status` 的 cgroup 子树和 `memory.peak`，
+别直接当成泄漏。
+
 改完不必重启服务：
 
 ```bash
