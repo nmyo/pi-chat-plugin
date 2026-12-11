@@ -22,6 +22,7 @@ fi
 "$NODE" --check lib/pi-commands.js
 "$NODE" --check lib/builtin-command.js
 "$NODE" --check shared/progress.js
+sh -n scripts/package.sh
 "$NODE" tests/test_qq_gateway.js
 "$NODE" tests/test_qq_startup.js
 "$NODE" tests/test_progress.js
@@ -43,5 +44,5 @@ fi
   tests.test_bridge_env tests.test_config_parity tests.test_telegram_api tests.test_notify \
   tests.test_cli tests.test_supervisor tests.test_features_doc tests.test_status_check \
   tests.test_reply_wording tests.test_no_missing_imports tests.test_startup_config tests.test_path_defaults tests.test_cli_agent tests.test_agent_setup_doc \
-  tests.test_progress tests.test_update tests.test_pi_package_install
+  tests.test_progress tests.test_package_zip tests.test_update tests.test_pi_package_install
 printf '\nOffline checks passed. Pi RPC and real platform tests were not run.\n'

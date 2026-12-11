@@ -1,0 +1,68 @@
+name: 打包
+
+# 每次推送到 main 打一个 zip 并存成可下载的 artifact；打 tag 时再附到 Release。
+# 打包命令只在 scripts/package.sh 里有一份，这里只负责触发和上传。
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # git archive 只认已提交的内容，浅克隆会让它拿到不存在的对象。
+          fetch-depth: 0
+
+      - name: 打包
+        run: |
+          sh scripts/package.sh "$RUNNER_TEMP/dist"
+          ls -l "$RUNNER_TEMP/dist"
+
+      - name: 校验压缩包
+        # 打出一个解不开或缺少入口的包，比没打包更糟：下载的人会以为装好了。
+        run: |
+          python3 - "$RUNNER_TEMP/dist" <<'PY'
+          import glob, sys, zipfile
+          archive, = glob.glob(sys.argv[1] + '/*.zip')
+          names = set(zipfile.ZipFile(archive).namelist())
+          need = ['pi-chat-plugin/pi-launch.js', 'pi-chat-plugin/bridges/cli.js',
+                  'pi-chat-plugin/bridges/qq.js', 'pi-chat-plugin/shared/progress.json',
+                  'pi-chat-plugin/check.sh']
+          missing = [n for n in need if n not in names]
+          bad = [n for n in names if n.startswith('/') or '..' in n.split('/')]
+          assert not missing, f'压缩包缺少 {missing}'
+          assert not bad, f'压缩包含有可疑路径 {bad[:3]}'
+          print(f'{archive}: {len(names)} 个文件')
+          PY
+
+      - name: 上传 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pi-chat-plugin-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/dist/*.zip
+            ${{ runner.temp }}/dist/*.zip.sha256
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: 附到 Release
+        # 同一个 tag 被重推时 Release 已存在，走 upload --clobber 而不是失败。
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$RUNNER_TEMP"/dist/*.zip "$RUNNER_TEMP"/dist/*.zip.sha256 --clobber
+          else
+            gh release create "$TAG" "$RUNNER_TEMP"/dist/*.zip "$RUNNER_TEMP"/dist/*.zip.sha256 \
+              --title "$TAG" --notes "自动打包，提交 $GITHUB_SHA。"
+          fi

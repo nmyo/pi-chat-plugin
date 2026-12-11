@@ -17,3 +17,6 @@ pi-defaults.json
 
 # Development notes that are not part of the package.
 .scratch/
+
+# Locally built release archives (scripts/package.sh).
+/dist/

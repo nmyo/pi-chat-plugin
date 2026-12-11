@@ -55,6 +55,20 @@ node "$BRIDGE/bridges/cli.js" selftest # 真的启动每个已配置的桥接，
 
 下文假设包就是克隆目录 `$BRIDGE`。
 
+### 从 zip 安装
+
+不装 git 也可以：每次推送到 `main`，`.github/workflows/package.yml` 会调用 `scripts/package.sh` 打一个 zip，在仓库的 Actions 页面该次运行的 Artifacts 里下载；打 `v*` 标签时同一个包会附到 Release 上，旁边有 `.sha256` 校验文件。
+
+```bash
+sha256sum -c pi-chat-plugin-<版本>-<提交>.zip.sha256   # 可选：先核对
+python3 -m zipfile -e pi-chat-plugin-<版本>-<提交>.zip /opt
+BRIDGE=/opt/pi-chat-plugin
+```
+
+压缩包顶层目录固定是 `pi-chat-plugin/`，内容是那个提交里已跟踪的全部文件（含 `check.sh` 与 `tests/`），所以解压后照样能跑 `./check.sh`。文件名带版本号和短提交：版本号可能连着几个提交不变，只靠版本号分不清是哪一次推送。
+
+本地打同一个包：`sh scripts/package.sh [输出目录]`（默认 `dist/`，已忽略提交）。它和 CI 是同一份脚本，用 `git archive HEAD` 打包，工作区里未提交的改动不会进去。
+
 ## 2. Pi 启动参数
 
 桥接启动时先查服务环境的 `PATH`，再查 `<agent 目录>/bin/pi`，用这个启动器拉起 RPC 子进程；工作目录是当前用户主目录，agent 目录是 Pi 的 agent 目录，默认模型由 Pi 选择，无需手动设置启动参数。高级部署可用 `pi-defaults.json` 或平台配置的 `common` 覆盖自动值。

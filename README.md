@@ -20,6 +20,8 @@ pi install .
 
 包尚未发布到 npm，因此没有 `npm install -g pi-chat-bridge` 或 `pi install npm:pi-chat-bridge` 这两种方式。仓库目前是私有的，`pi install git:...` 也会因为克隆走 https 而找不到凭据失败，所以用上面的 clone + 本地路径。
 
+不想装 git 也可以：每次推送到 `main` 会自动打一个 zip，在 Actions 的该次运行 Artifacts 里下载；打 `v*` 标签时同一个包附到 Release 上，附 `.sha256`。解压后顶层目录是 `pi-chat-plugin/`，`pi install ./pi-chat-plugin` 即可。细节见 [docs/deployment.md](docs/deployment.md) 第 1 节。
+
 需要 Node.js >= 20、Python 3，以及一个可用的 Pi 安装（`@earendil-works/pi-coding-agent`）。
 
 ## 配置
