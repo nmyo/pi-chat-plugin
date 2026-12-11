@@ -114,6 +114,43 @@ class PackageScript(unittest.TestCase):
         self.assertEqual(syntax.returncode, 0, syntax.stderr)
 
 
+class ArchiveVerifier(unittest.TestCase):
+    """CI 的校验步骤必须和本地能跑的是同一份代码。"""
+
+    def setUp(self):
+        if not commit():
+            self.skipTest('不是一个 git 检出，打不出 git archive')
+        self.out = Path(tempfile.mkdtemp(prefix='pkg-verify-'))
+        self.addCleanup(shutil.rmtree, self.out, True)
+        result = subprocess.run(['sh', str(SCRIPT), str(self.out)], capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.verifier = ROOT / 'scripts' / 'verify-archive.py'
+
+    def verify(self, directory):
+        return subprocess.run([sys.executable, str(self.verifier), str(directory)],
+                              capture_output=True, text=True, timeout=60)
+
+    def test_a_good_archive_passes(self):
+        self.assertTrue(self.verifier.exists(), '没有校验脚本，workflow 就只能内联一份')
+        result = self.verify(self.out)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertIn('个文件', result.stdout)
+
+    def test_a_missing_entry_is_reported(self):
+        # 重建一个缺 pi-launch.js 的包：校验必须失败，否则「校验通过」什么都说明不了。
+        archive, = self.out.glob('*.zip')
+        broken = self.out / 'broken'
+        broken.mkdir()
+        with zipfile.ZipFile(archive) as source, zipfile.ZipFile(broken / archive.name, 'w') as target:
+            for info in source.infolist():
+                if info.filename == 'pi-chat-plugin/pi-launch.js':
+                    continue
+                target.writestr(info, source.read(info))
+        result = self.verify(broken)
+        self.assertNotEqual(result.returncode, 0, '缺入口文件的包不该通过校验')
+        self.assertIn('pi-launch.js', result.stderr)
+
+
 class Workflow(unittest.TestCase):
     def setUp(self):
         self.files = sorted(WORKFLOWS.glob('*.y*ml')) if WORKFLOWS.is_dir() else []
@@ -122,6 +159,7 @@ class Workflow(unittest.TestCase):
     def test_a_push_builds_the_archive_and_a_tag_attaches_it(self):
         text = '\n'.join(path.read_text(encoding='utf-8') for path in self.files)
         self.assertIn('scripts/package.sh', text, 'workflow 必须调用打包脚本，不能另写一套')
+        self.assertIn('scripts/verify-archive.py', text, '校验也要用脚本，YAML 里内联的检查本地跑不到')
         self.assertIsNone(re.search(r'(?m)^\s*git\s+archive\b', text),
                           '打包命令只该在 scripts/package.sh 里，YAML 里别再写一遍')
         self.assertIn('branches:', text, '推送到 main 要打包')
