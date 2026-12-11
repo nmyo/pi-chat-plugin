@@ -189,6 +189,33 @@ RestartSec=5
 两者都不重启；区别在 `SIGKILL` 或崩溃——QQ 侧用了 `always`，因为它有过被平台踢下线后
 自愈的诉求。两条路都可行，选一个并在自己的部署里保持一致即可。
 
+### 内存上限（长期运行）
+
+QQ 桥一天重连十几次、进程长期存活，没有上限时内存增长只会以整机 swap 的形式暴露。用 drop-in 给
+QQ 单元加线，不动单元本体：
+
+```ini
+# /etc/systemd/system/pi-qq.service.d/memory.conf
+[Service]
+MemoryHigh=240M
+MemoryMax=360M
+```
+
+`MemoryHigh` 是回收/换出线，过线 systemd 只压内存，**不会**杀进程；只有 `MemoryMax` 才会 OOM-kill，
+再由 `Restart=always` 拉起。取值贴观测值：本机原来的 180M 线在 19 小时运行里被顶到 181.8M、
+swap 峰值 79.6M（swap 峰值高本身就说明线压得太紧），所以调到 240M/360M。主机只有 967M 内存且
+三个桥共用，`MemoryMax` 不宜超过整机一半。
+
+改完不必重启服务：
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl set-property --runtime pi-qq.service MemoryHigh=240M MemoryMax=360M
+systemctl show pi-qq.service -p MemoryHigh -p MemoryMax      # 确认生效
+```
+
+`--runtime` 只改运行中的 cgroup，重启后以 drop-in 为准；两者取值要保持一致。
+
 ### 直接跑脚本（不经 `cli.js`）
 
 `cli.js` 只是 `spawn` 对应桥接并转发退出码，所以下面这种 `ExecStart` 与经 `cli.js` 等价：
