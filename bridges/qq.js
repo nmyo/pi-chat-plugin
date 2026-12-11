@@ -81,6 +81,16 @@ const MAX_APPROVAL_CHARS = APPROVAL.max_details.qq;
 // cannot split an emoji in half.
 const REPLY_LIMIT = 1500;
 const REPLY_MAX_CHUNKS = 4;
+// QQ has no typing indicator: a turn that runs for minutes looks exactly like a
+// dead bridge, because the only thing the user sees is the answer at the end.
+// Text is the one signal this platform allows, so send one notice early and one
+// reminder, then stay quiet -- every notice spends a passive reply the answer
+// also needs. Read when the turn starts so a test need not wait fifteen seconds.
+const progressDelay = () => Number(process.env.PI_QQ_PROGRESS_MS || 15_000);
+const progressRemind = () => Number(process.env.PI_QQ_PROGRESS_REMIND_MS || 180_000);
+// Said once at the start and once again later; neither promises a duration.
+const PROGRESS_NOTICE = '收到了，正在跑。这个任务可能要几分钟，跑完直接把结果发你。';
+const PROGRESS_REMIND = '还在跑，没停。结果出来就发你。';
 const TRUNCATED = '\n（内容过长，已截断）';
 const fitOne = text => {
   const chars = Array.from(String(text ?? ''));
@@ -264,12 +274,15 @@ async function reply(msg, text) {
   const chars = Array.from(text);
   const chunks = [];
   for (let i = 0; i < chars.length; i += REPLY_LIMIT) chunks.push(chars.slice(i, i + REPLY_LIMIT).join(''));
+  // A notice or an approval prompt spends one of the four replies this user message
+  // allows, so the answer gets what is left instead of a rejected last chunk.
+  const budget = Math.max(1, REPLY_MAX_CHUNKS - (replySeq.get(msg.id) || 0));
   // The last surviving chunk is trimmed to make room for the notice rather than
   // appended to: it arrives at the limit already (fitOne would leave it alone), and
   // a message past the limit is rejected -- taking the notice with it.
-  if (chunks.length > REPLY_MAX_CHUNKS) {
-    chunks.length = REPLY_MAX_CHUNKS;
-    chunks[REPLY_MAX_CHUNKS - 1] = Array.from(chunks[REPLY_MAX_CHUNKS - 1])
+  if (chunks.length > budget) {
+    chunks.length = budget;
+    chunks[budget - 1] = Array.from(chunks[budget - 1])
       .slice(0, REPLY_LIMIT - Array.from(TRUNCATED).length).join('') + TRUNCATED;
   }
   for (const chunk of chunks) {
@@ -334,6 +347,9 @@ class Pi {
             return;
           }
           const code=crypto.randomBytes(16).toString('hex');
+          // The prompt is already a sign of life and it asks a question: a progress
+          // notice next to it would talk over what the user has to answer.
+          p.prompted=true;
           const timer=setTimeout(()=>{
             pendingApprovals.delete(code);
             if(proc.stdin.writable) proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:e.id,confirmed:false})+'\n');
@@ -389,7 +405,7 @@ class Pi {
     this.proc = null;
     if (proc && proc.exitCode === null) { try { proc.kill('SIGKILL'); } catch {} }
   }
-  finish(text) { if(this.pending){const p=this.pending;this.pending=null;clearTimeout(p.timer);p.resolve(text);} }
+  finish(text) { if(this.pending){const p=this.pending;this.pending=null;clearTimeout(p.timer);for(const notice of p.notices||[])clearTimeout(notice);p.resolve(text);} }
   command(payload) {
     // One non-turn RPC command (/new, /model): the child answers it itself and emits
     // no agent_settled, so the answer event is what ends the wait. `raw` tells the
@@ -426,7 +442,18 @@ class Pi {
     if (!this.proc || this.proc.exitCode!==null) this.start();
     return new Promise(resolve=>{
       const timer=setTimeout(()=>{ const proc=this.proc; this.proc=null; if(proc) proc.kill('SIGKILL'); this.finish('任务超时了，已经停下。'); }, 30*60*1000);
-      this.pending={resolve,timer,text:[],errors:[]};
+      const p=this.pending={resolve,timer,text:[],errors:[],notices:[],prompted:false};
+      // The waiting message is the one to answer: notices and the answer share its
+      // passive window, and reply() counts them together.
+      if (activeMessage) {
+        const waiting=activeMessage;
+        const announce=(delay,notice)=>p.notices.push(setTimeout(()=>{
+          if(this.pending!==p || p.prompted) return;
+          reply(waiting,notice).catch(()=>console.error('Progress notice failed'));
+        },delay));
+        announce(progressDelay(),PROGRESS_NOTICE);
+        announce(progressRemind(),PROGRESS_REMIND);
+      }
       const payload={id:'qq',type:'prompt',message:text};
       // Same shape as the Telegram bridge: an image reaches the model only when it
       // is sent as an `images` block, and only if the model declares image input.

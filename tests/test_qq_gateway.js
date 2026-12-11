@@ -583,6 +583,55 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   const delivered = longChunks.slice(0,3).join('') + longChunks[3].replace(/\n（内容过长，已截断）$/, '');
   assert.ok(longAnswer.startsWith(delivered), 'the kept part is the beginning of the answer, in order');
 
+  // --- a long turn says it is still running -------------------------------
+  // QQ has no typing indicator, so a turn that runs for minutes looked exactly like
+  // a dead bridge: nothing arrived until the answer. The delays are read when the
+  // turn starts, so the test shortens them instead of waiting fifteen seconds.
+  process.env.PI_QQ_PROGRESS_MS = '80';
+  process.env.PI_QQ_PROGRESS_REMIND_MS = '300';
+  const beforeNotice = replies.length;
+  send('slow-task','跑个长任务'); await new Promise(r=>setTimeout(r,220));
+  let slow = replies.filter(r=>r.msg_id==='slow-task');
+  assert.equal(slow.length, 1, 'one notice while the turn runs: ' + JSON.stringify(replies.slice(beforeNotice)));
+  assert.match(slow[0].content, /正在跑|还在跑/, 'the notice says the task is running: ' + slow[0].content);
+  await new Promise(r=>setTimeout(r,300));
+  slow = replies.filter(r=>r.msg_id==='slow-task');
+  assert.equal(slow.length, 2, 'a reminder follows while it is still open: ' + JSON.stringify(slow));
+  child.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'长任务做完了'}]}})+'\n');
+  child.stdout.write(JSON.stringify({type:'agent_settled'})+'\n');
+  await new Promise(r=>setTimeout(r,150));
+  slow = replies.filter(r=>r.msg_id==='slow-task');
+  assert.equal(slow[slow.length-1].content, '长任务做完了', 'the answer still arrives last');
+  assert.equal(slow.length, 3, 'no notice after the answer: ' + JSON.stringify(slow));
+  for (let i=0;i<20;i++) await tick();
+
+  // An approval prompt is already a sign of life, and it is a question: a notice
+  // next to it would talk over the thing the user has to answer.
+  process.env.PI_QQ_PROGRESS_REMIND_MS = '5000';
+  send('slow-approval','删点东西'); await tick();
+  child.stdout.write(JSON.stringify({type:'extension_ui_request',method:'confirm',title:APPROVAL_TITLE,id:'ui-slow',message:'删除临时目录'})+'\n');
+  await new Promise(r=>setTimeout(r,250));
+  const prompted = replies.filter(r=>r.msg_id==='slow-approval');
+  assert.equal(prompted.length, 1, 'the prompt is the only message while it waits: ' + JSON.stringify(prompted));
+  assert.match(prompted[0].content, /回复“同意/, 'the approval prompt is shown');
+  send('slow-approval-yes','同意'); await new Promise(r=>setTimeout(r,120));
+  child.stdout.write(JSON.stringify({type:'agent_settled'})+'\n');
+  for (let i=0;i<20;i++) await tick();
+
+  // A notice must not take a slot the answer needs: the platform accepts four
+  // passive replies per user message, and a long answer already uses all four.
+  send('slow-long','讲个长故事'); await new Promise(r=>setTimeout(r,220));
+  assert.ok(replies.some(r=>r.msg_id==='slow-long'), 'the notice is sent before a long answer');
+  child.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'字'.repeat(7000)}]}})+'\n');
+  child.stdout.write(JSON.stringify({type:'agent_settled'})+'\n');
+  await new Promise(r=>setTimeout(r,200));
+  const budgeted = replies.filter(r=>r.msg_id==='slow-long');
+  assert.equal(budgeted.length, 4, 'a notice plus three chunks stays inside the budget: ' + budgeted.length);
+  assert.match(budgeted[budgeted.length-1].content, /（内容过长，已截断）$/, 'the lost tail is still announced');
+  for (let i=0;i<20;i++) await tick();
+  delete process.env.PI_QQ_PROGRESS_MS;
+  delete process.env.PI_QQ_PROGRESS_REMIND_MS;
+
   child.kill(); console.log('QQ gateway busy/approval regression passed');
   const errorLogs=[]; const originalError=console.error; console.error=(...args)=>errorLogs.push(args.map(String).join(' '));
   context.process={...process, exit(){}};
