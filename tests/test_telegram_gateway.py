@@ -1042,6 +1042,40 @@ class TelegramGatewayTests(unittest.TestCase):
             self.assertIn('typing', actions)
             self.assertIn(42, [body.get('chat_id') for body in gateway.body_of('sendChatAction')])
 
+    # -- progress notices --------------------------------------------------
+    # The typing indicator is cleared by the client every few seconds and is unseen
+    # by a closed laptop, so it cannot answer "is this still working?". The sentence
+    # can, and all three platforms send the same one from shared/.
+    def test_a_long_turn_says_it_is_still_running(self):
+        with patch.dict(os.environ, {'PI_PROGRESS_MS': '50', 'PI_PROGRESS_REMIND_MS': '250'}):
+            gateway = self.gateway()
+            FakeProcess.hold = True
+            gateway.message(1, 'hello')
+            gateway.wait_prompt()
+            gateway.wait_text(REPLIES['progress_notice'])
+            gateway.wait_text(REPLIES['progress_remind'])
+            # The turn still ends with the answer, and the notices are not it.
+            gateway.process().emit({'type': 'agent_settled'})
+            gateway.wait_text(REPLIES['empty_answer'])
+
+    def test_a_finished_turn_does_not_announce_progress(self):
+        with patch.dict(os.environ, {'PI_PROGRESS_MS': '400', 'PI_PROGRESS_REMIND_MS': '800'}):
+            gateway = self.gateway()
+            gateway.message(1, 'hello')
+            gateway.wait_text(REPLIES['empty_answer'])
+            gateway.absent_text(REPLIES['progress_notice'], settle=0.9)
+
+    def test_an_approval_prompt_replaces_the_progress_notice(self):
+        with patch.dict(os.environ, {'PI_PROGRESS_MS': '150', 'PI_PROGRESS_REMIND_MS': '400'}):
+            gateway = self.gateway()
+            gateway.emit_next({'type': 'extension_ui_request', 'method': 'confirm',
+                               'title': APPROVAL_TITLE, 'id': 'ui1', 'message': 'test operation'})
+            gateway.message(1, 'long task')
+            gateway.wait_text(APPROVAL['label'])
+            # A prompt already asks the user something; "still running" would be a
+            # second voice in the same conversation.
+            gateway.absent_text(REPLIES['progress_notice'], settle=0.9)
+
     # -- local answers -----------------------------------------------------
     def test_an_unknown_command_is_answered_without_starting_pi(self):
         gateway = self.gateway()

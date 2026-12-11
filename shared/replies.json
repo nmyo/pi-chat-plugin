@@ -22,6 +22,8 @@
   "model_switched": "已切换到 {model}。",
   "model_switch_failed": "没有切换：{error}。",
   "restarting": "正在重启服务，稍等十几秒。",
+  "progress_notice": "收到了，正在跑。这个任务可能要几分钟，跑完直接把结果发你。",
+  "progress_remind": "还在跑，没停。结果出来就发你。",
   "updating": "正在更新，完成后会自动重启服务，大概一两分钟。",
   "updated": "更新完成（{seconds}s）：\n{summary}",
   "update_kept": "已按 keep 跳过重启，新版本要重启后才会生效。",

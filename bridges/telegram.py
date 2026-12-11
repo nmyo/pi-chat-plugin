@@ -21,6 +21,7 @@ from lib.config import config, read_settings
 from lib import builtin_command, model_command
 from shared import media, telegram_api, update as pi_update
 from shared.approval import Approvals
+from shared.progress import ProgressTurn
 from shared.status import status_text as system_status
 
 # Configuration is read once at import time, so a host that is not set up yet must
@@ -111,6 +112,9 @@ SCHEDULE_HINT = re.compile(CATALOG['schedule_pattern'], re.I)
 
 def send(text):
     telegram_api.send_message(text, USER_ID)
+
+# The turn in flight: an approval prompt during it silences its progress notice.
+current_progress = None
 
 pending_media = {}
 PENDING_TTL_SECONDS = 300
@@ -279,6 +283,11 @@ class Pi:
                     ready = threading.Event()
                     with pending_lock:
                         pending_ui[req.code] = (ready, result)
+                    # The prompt is already a sign of life and it asks a question: a
+                    # "still running" line next to it would talk over the answer it
+                    # needs. Same rule as the other two bridges.
+                    if current_progress is not None:
+                        current_progress.mark_prompted()
                     try:
                         send_approval(details, req.code)
                         # Wait in short slices so a dead Pi process ends the wait
@@ -537,6 +546,15 @@ def handle_callback(callback):
 
 
 def ask_with_typing(message, images=None):
+    """Run one turn while saying it is alive.
+
+    The typing indicator is refreshed every few seconds because Telegram clears it,
+    but it only helps while this chat is open on screen: the shared "still running"
+    sentence is what survives a closed laptop or a glance five minutes later. Both
+    are started here, so every path that reaches the model (text, media, quoted
+    media) behaves the same, and the wording and timing live in shared/.
+    """
+    global current_progress
     stop = threading.Event()
     def show_typing():
         while not stop.is_set():
@@ -548,9 +566,16 @@ def ask_with_typing(message, images=None):
                 break
     worker = threading.Thread(target=show_typing, daemon=True)
     worker.start()
+    progress = ProgressTurn(send).start()
+    current_progress = progress
     try:
         return pi.ask(message, images)
     finally:
+        # The note threads must not outlive the turn: a stale "still running" after
+        # the answer is worse than silence, and it would keep this bridge's HTTP
+        # stub alive in a test long after the test ended.
+        current_progress = None
+        progress.stop()
         stop.set()
 
 pi = Pi()

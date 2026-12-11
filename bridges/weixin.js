@@ -22,12 +22,12 @@ async function main() {
   const cursorPath=path.join(platform.state_dir,'cursor.json');
   const api=await import('./weixin-api.mjs');
   const release=acquire(platform.state_dir);
-  const abort=new AbortController(); let context, busy=false; const active=new Set();
+  const abort=new AbortController(); let context, busy=false, prompted=false; const active=new Set();
   const send=async (msg,text)=>{ for(let i=0;i<text.length;i+=3000) await api.sendText(account,account.owner,msg.context_token,text.slice(i,i+3000),abort.signal); };
-  const pi=new WeixinPi({spawn:()=>spawn(config.node,[path.join(ROOT,'pi-launch.js'),'weixin'],{cwd:ROOT,stdio:['pipe','pipe','ignore'],env:process.env}),sendApproval:async text=>{if(!context) throw Error('no context');await send(context,text);}});
-  const handler=createHandler({owner:account.owner,decide:text=>pi.decide(text),send,status:async()=>{const {stdout}=await execFileAsync(config.python,[path.join(ROOT,'shared','status.py')],{timeout:10000});return stdout.trim();},ask:async (text,msg)=>{
+  const pi=new WeixinPi({spawn:()=>spawn(config.node,[path.join(ROOT,'pi-launch.js'),'weixin'],{cwd:ROOT,stdio:['pipe','pipe','ignore'],env:process.env}),sendApproval:async text=>{prompted=true;if(!context) throw Error('no context');await send(context,text);}});
+  const handler=createHandler({owner:account.owner,decide:text=>pi.decide(text),send,prompted:()=>prompted,status:async()=>{const {stdout}=await execFileAsync(config.python,[path.join(ROOT,'shared','status.py')],{timeout:10000});return stdout.trim();},ask:async (text,msg)=>{
     if(busy) return '任务正在处理中，请稍后再试。';
-    busy=true; context=msg;
+    busy=true; context=msg; prompted=false;
     try { return await api.withTyping(account,account.owner,msg.context_token,abort.signal,()=>pi.ask(text)); }
     finally {context=undefined;busy=false;}
   },newSession:async()=>{

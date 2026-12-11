@@ -1,0 +1,35 @@
+[
+  {
+    "why": "both lines go out while the turn runs, in order",
+    "delays": [60, 200],
+    "waited": 400,
+    "expect": ["notice", "remind"]
+  },
+  {
+    "why": "an answered turn stays quiet",
+    "delays": [100, 200],
+    "stopped_after": 20,
+    "waited": 400,
+    "expect": []
+  },
+  {
+    "why": "an approval prompt is already a sign of life, and it asks a question",
+    "delays": [100, 200],
+    "prompted_after": 20,
+    "waited": 400,
+    "expect": []
+  },
+  {
+    "why": "the reminder is a separate offset, not first + this",
+    "delays": [60, 1000],
+    "waited": 500,
+    "expect": ["notice"]
+  },
+  {
+    "why": "a turn that ends between the two lines sends only the first",
+    "delays": [60, 300],
+    "stopped_after": 200,
+    "waited": 400,
+    "expect": ["notice"]
+  }
+]

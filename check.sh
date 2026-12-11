@@ -21,8 +21,10 @@ fi
 "$NODE" --check lib/model-command.js
 "$NODE" --check lib/pi-commands.js
 "$NODE" --check lib/builtin-command.js
+"$NODE" --check shared/progress.js
 "$NODE" tests/test_qq_gateway.js
 "$NODE" tests/test_qq_startup.js
+"$NODE" tests/test_progress.js
 "$NODE" --test tests/test_credential_paths.js tests/test_weixin_lock.js tests/test_weixin_bridge.js tests/test_weixin_rpc.js tests/test_weixin_login.js tests/test_credentials.js tests/test_credential_commands.js tests/test_credentials_terminal.js tests/test_service_manager.js
 "$NODE" tests/test_probe_endpoint.mjs
 "$NODE" tests/test_approval_gate.mjs
@@ -41,5 +43,5 @@ fi
   tests.test_bridge_env tests.test_config_parity tests.test_telegram_api tests.test_notify \
   tests.test_cli tests.test_supervisor tests.test_features_doc tests.test_status_check \
   tests.test_reply_wording tests.test_no_missing_imports tests.test_startup_config tests.test_path_defaults tests.test_cli_agent tests.test_agent_setup_doc \
-  tests.test_update tests.test_pi_package_install
+  tests.test_progress tests.test_update tests.test_pi_package_install
 printf '\nOffline checks passed. Pi RPC and real platform tests were not run.\n'

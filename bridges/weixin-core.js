@@ -8,7 +8,16 @@
 const NOT_HERE = '微信不支持这个命令；可用命令有 /status、/new、/model、/thinking、/name。';
 // A command is a slash followed by letters; "/etc/hosts" is a path.
 const isCommand = text => /^\/[A-Za-z][A-Za-z0-9_-]*(\s|$)/.test(text);
-function createHandler({owner, ask, send, status, newSession, model, builtin, decide = () => false}) {
+// WeChat only shows "typing" while the client is in the conversation, so a turn that
+// runs for minutes still looks dead. The same two sentences every other platform
+// sends are started here, where the waiting message is known; `prompted` says an
+// approval prompt already asked the user something. Both live in shared/.
+const {ProgressTurn} = require('../shared/progress.js');
+function createHandler({owner, ask, send, status, newSession, model, builtin, decide = () => false, prompted = () => false}) {
+  const askWithProgress = async (run, msg) => {
+    const progress = new ProgressTurn(text => (prompted() ? undefined : send(msg, text))).start();
+    try { return await run(); } finally { progress.stop(); }
+  };
   return async msg => {
     if (!owner || msg.from_user_id !== owner || msg.group_id || msg.message_type !== 1 || !msg.context_token) return;
     const items = msg.item_list || [];
@@ -28,7 +37,7 @@ function createHandler({owner, ask, send, status, newSession, model, builtin, de
       // Anything left that looks like a command is not one this bridge has: it is
       // answered here so it never reaches the model as a task.
       : isCommand(text) ? NOT_HERE
-      : await ask(text, msg);
+      : await askWithProgress(() => ask(text, msg), msg);
     if (answer) await send(msg, answer);
   };
 }

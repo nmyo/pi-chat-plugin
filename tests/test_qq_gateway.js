@@ -587,8 +587,8 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   // QQ has no typing indicator, so a turn that runs for minutes looked exactly like
   // a dead bridge: nothing arrived until the answer. The delays are read when the
   // turn starts, so the test shortens them instead of waiting fifteen seconds.
-  process.env.PI_QQ_PROGRESS_MS = '80';
-  process.env.PI_QQ_PROGRESS_REMIND_MS = '300';
+  process.env.PI_PROGRESS_MS = '80';
+  process.env.PI_PROGRESS_REMIND_MS = '300';
   const beforeNotice = replies.length;
   send('slow-task','跑个长任务'); await new Promise(r=>setTimeout(r,220));
   let slow = replies.filter(r=>r.msg_id==='slow-task');
@@ -607,7 +607,7 @@ const tick = () => new Promise(r=>setTimeout(r,20));
 
   // An approval prompt is already a sign of life, and it is a question: a notice
   // next to it would talk over the thing the user has to answer.
-  process.env.PI_QQ_PROGRESS_REMIND_MS = '5000';
+  process.env.PI_PROGRESS_REMIND_MS = '5000';
   send('slow-approval','删点东西'); await tick();
   child.stdout.write(JSON.stringify({type:'extension_ui_request',method:'confirm',title:APPROVAL_TITLE,id:'ui-slow',message:'删除临时目录'})+'\n');
   await new Promise(r=>setTimeout(r,250));
@@ -629,8 +629,8 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   assert.equal(budgeted.length, 4, 'a notice plus three chunks stays inside the budget: ' + budgeted.length);
   assert.match(budgeted[budgeted.length-1].content, /（内容过长，已截断）$/, 'the lost tail is still announced');
   for (let i=0;i<20;i++) await tick();
-  delete process.env.PI_QQ_PROGRESS_MS;
-  delete process.env.PI_QQ_PROGRESS_REMIND_MS;
+  delete process.env.PI_PROGRESS_MS;
+  delete process.env.PI_PROGRESS_REMIND_MS;
 
   child.kill(); console.log('QQ gateway busy/approval regression passed');
   const errorLogs=[]; const originalError=console.error; console.error=(...args)=>errorLogs.push(args.map(String).join(' '));

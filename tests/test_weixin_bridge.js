@@ -100,3 +100,34 @@ test('a command this bridge does not have is answered here, not handed to the mo
   await handle(text('/etc/hosts 是什么'));
   assert.deepEqual(asked, ['/etc/hosts 是什么']);
 });
+
+// A long turn has to say it is still running: WeChat's "typing" state only shows
+// inside the open conversation, so a bridge that is working and one that died look
+// the same from a pocket. The wording and offsets come from shared/.
+const REPLIES = require('../shared/replies.json');
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const turn = ms => async () => { await sleep(ms); return 'answer'; };
+const askMsg = text => ({from_user_id:'owner',message_type:1,context_token:'ctx',item_list:[{type:1,text_item:{text}}]});
+
+async function progressRun({turnMs, delays = ['50', '150'], prompted = () => false}) {
+  process.env.PI_PROGRESS_MS = delays[0];
+  process.env.PI_PROGRESS_REMIND_MS = delays[1];
+  const sent = [];
+  const handle = createHandler({owner:'owner', ask:turn(turnMs), send:async (_msg, text) => sent.push(text), prompted});
+  try { await handle(askMsg('slow work')); } finally {
+    delete process.env.PI_PROGRESS_MS; delete process.env.PI_PROGRESS_REMIND_MS;
+  }
+  return sent;
+}
+
+test('a long turn sends both progress lines, then the answer', async () => {
+  assert.deepEqual(await progressRun({turnMs:500}), [REPLIES.progress_notice, REPLIES.progress_remind, 'answer']);
+});
+
+test('a turn that finishes first stays quiet', async () => {
+  assert.deepEqual(await progressRun({turnMs:30, delays:['400', '800']}), ['answer']);
+});
+
+test('an approval prompt replaces the progress lines', async () => {
+  assert.deepEqual(await progressRun({turnMs:500, prompted:() => true}), ['answer']);
+});
