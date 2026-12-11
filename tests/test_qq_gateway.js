@@ -88,8 +88,8 @@ const PNG = Buffer.concat([
   Buffer.alloc(64),
 ]);
 // Downloads go through the same https module, so the fake has to answer them with
-// bytes. `oversizedImage` switches the response to a file above the solver cap
-// without actually allocating 20MB.
+// bytes. `oversizedImage` switches the response to a real 21MB body, because the
+// cap is enforced on the downloaded file's size, not on the declared one.
 let oversizedImage = false;
 let failUpdateNotice = false;
 const https = makeHttps((options, body) => {

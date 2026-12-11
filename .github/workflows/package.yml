@@ -17,10 +17,29 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-        with:
-          # git archive 只认已提交的内容，浅克隆会让它拿到不存在的对象。
-          fetch-depth: 0
+      - name: 检出
+        # 这里不能用 actions/checkout：它先建一个 sha1 仓库再 fetch，而这个仓库是
+        # sha256 对象格式，fetch 直接报 `mismatched algorithms: client sha1; server
+        # sha256`（第 27 步以前就是这么失败的）。git clone 会自己协商对象格式。
+        # --depth 1 够用：git archive HEAD 只需要这一个提交的对象。
+        # 凭据走 GIT_ASKPASS，不进 URL、不进命令行参数。
+        env:
+          PI_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          askpass=$(mktemp)
+          trap 'rm -f "$askpass"' EXIT
+          cat > "$askpass" <<'ASKPASS'
+          #!/bin/sh
+          case "$1" in
+            *sername*) echo x-access-token ;;
+            *) printf '%s' "$PI_TOKEN" ;;
+          esac
+          ASKPASS
+          chmod 700 "$askpass"
+          GIT_ASKPASS="$askpass" GIT_TERMINAL_PROMPT=0 \
+            git clone --depth 1 --branch "$GITHUB_REF_NAME" \
+              "https://github.com/${GITHUB_REPOSITORY}.git" .
 
       - name: 打包
         run: sh scripts/package.sh "$RUNNER_TEMP/dist"

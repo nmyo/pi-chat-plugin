@@ -165,6 +165,12 @@ class Workflow(unittest.TestCase):
         self.assertIn('branches:', text, '推送到 main 要打包')
         self.assertIn('upload-artifact', text, '打完必须能下载，否则等于没打')
         self.assertIn('refs/tags/', text, 'tag 应该附到 Release 上')
+        # 这个仓库是 sha256 对象格式：actions/checkout 先建 sha1 仓库再 fetch，必然
+        # 报 mismatched algorithms（第 27 步以前就是这样失败的），只能用 git clone。
+        steps = [line.strip() for line in text.splitlines()]
+        self.assertFalse([line for line in steps if line.startswith('uses: actions/checkout')],
+                         'checkout 在 sha256 仓库上必然报 mismatched algorithms')
+        self.assertIn('GIT_ASKPASS', text, '凭据走 askpass，不该出现在 URL 或命令行参数里')
 
     def test_no_tabs_where_yaml_would_break(self):
         for path in self.files:

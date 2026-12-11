@@ -17,6 +17,14 @@ function makeHttps(handler) {
         // the response straight to disk, so it needs `pipe` and raw chunks rather
         // than a stringified body.
         const binary = Buffer.isBuffer(payload);
+        // A response's body is delivered as chunks, the way a socket delivers them:
+        // Buffers split every 64KB for a file download, one stringified chunk for a
+        // JSON API reply. Stringifying a 21MB image produced a 44MB JSON string and
+        // 1.8s of work, which made the oversized-image test fail on timing.
+        const chunks = () => (binary
+          ? Array.from({length: Math.ceil(payload.length / 65536)},
+            (_, i) => payload.subarray(i * 65536, (i + 1) * 65536))
+          : [JSON.stringify(payload)]);
         const res = {
           statusCode: status,
           setEncoding() {},
@@ -34,10 +42,14 @@ function makeHttps(handler) {
               events[name].push(fn);
               // Deliver after the caller has registered its listeners.
               if (binary && name === 'end') { setImmediate(() => events.end.forEach(f => f())); return res; }
-              setImmediate(() => {
-                if (name === 'data') events.data.forEach(f => f(JSON.stringify(payload)));
-                if (name === 'end') events.end.forEach(f => f());
-              });
+              if (name === 'data') {
+                const body = chunks();
+                setImmediate(() => {
+                  for (const chunk of body) events.data.forEach(f => f(chunk));
+                });
+                return res;
+              }
+              setImmediate(() => events.end.forEach(f => f()));
             }
             return res;
           },
