@@ -88,6 +88,10 @@ class PackageScript(unittest.TestCase):
         self.assertFalse([name for name in names if '/.git/' in name or name.endswith('/.git')])
         self.assertFalse([name for name in names if '.scratch' in name], '.scratch 不进发布包')
         self.assertFalse([name for name in names if '__pycache__' in name or name.endswith('.pyc')])
+        # git archive 记得住可执行位；检查一下，别让解压出来的 check.sh 跑不起来。
+        with zipfile.ZipFile(archive) as bundle:
+            mode = bundle.getinfo('pi-chat-plugin/check.sh').external_attr >> 16
+        self.assertEqual(mode & 0o777, 0o755, 'check.sh 在包里应是 0755')
 
     def test_the_extracted_tree_still_answers_its_cli(self):
         archive = self.build()

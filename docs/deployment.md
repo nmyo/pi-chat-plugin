@@ -65,6 +65,8 @@ python3 -m zipfile -e pi-chat-plugin-<版本>-<提交>.zip /opt
 BRIDGE=/opt/pi-chat-plugin
 ```
 
+解压用 `unzip` 会保留可执行位，`python3 -m zipfile -e` 不会（它只写文件内容），所以从这种解压方式装出来的目录里，脚本要用 `sh "$BRIDGE/check.sh"` 调用，别直接 `./check.sh`。zip 内部记录的模式是 0755。
+
 压缩包顶层目录固定是 `pi-chat-plugin/`，内容是那个提交里已跟踪的全部文件（含 `check.sh` 与 `tests/`），所以解压后照样能跑 `./check.sh`。文件名带版本号和短提交：版本号可能连着几个提交不变，只靠版本号分不清是哪一次推送。
 
 本地打同一个包：`sh scripts/package.sh [输出目录]`（默认 `dist/`，已忽略提交）。它和 CI 是同一份脚本，用 `git archive HEAD` 打包，工作区里未提交的改动不会进去。
