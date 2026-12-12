@@ -192,6 +192,13 @@ const KNOWN_COMMANDS = COMMANDS.map(c => c.name);
 // reason the command catalog does: a second copy drifts, and the drift shows up as
 // one platform explaining a failure differently from the other.
 const REPLIES = JSON.parse(fs.readFileSync(path.join(ROOT, 'shared', 'replies.json'), 'utf8'));
+const CHILD_LIFECYCLE = JSON.parse(fs.readFileSync(path.join(ROOT, 'shared', 'child-lifecycle.json'), 'utf8'));
+// A broken override must not mean "stop the child at once": only a positive number
+// is taken, anything else falls back to the shared value.
+function childIdleMs() {
+  const parsed = Number(process.env.PI_CHILD_IDLE_MS);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : CHILD_LIFECYCLE.idle_ms;
+}
 const builtinCommand = require('../lib/builtin-command');
 // The catalog's commands, then the Pi builtins chat can run (lib/builtin-command.js):
 // without the second half nobody would guess that /session works from a chat window.
@@ -305,8 +312,18 @@ async function notifyActive(text) {
 }
 
 class Pi {
-  constructor() { this.proc = null; this.pending = null; }
+  constructor() { this.proc = null; this.pending = null; this.idleTimer = null; }
+  // Between messages the child is only the Pi runtime's memory: nothing in it is
+  // needed to answer the next one, because a message starts a fresh child anyway
+  // when this one is gone. Same operation as /reload's discard, on a timer.
+  armIdle() {
+    this.clearIdle();
+    this.idleTimer = setTimeout(() => { this.idleTimer = null; this.discard(); }, childIdleMs());
+    this.idleTimer.unref();
+  }
+  clearIdle() { if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; } }
   start() {
+    this.clearIdle();
     const args=[path.join(ROOT,'pi-launch.js'),'qq'];
     // Pi reads its own provider credentials from the shared agent directory;
     // the bridge never reads, copies or echoes them.
@@ -393,6 +410,7 @@ class Pi {
     });
   }
   discard() {
+    this.clearIdle();
     // Forget the child so the next ask starts a fresh one. A child reads its
     // session once at start; anything repaired on disk since then is invisible
     // to it, and a turn that ended in an error keeps ending in that error.
@@ -400,11 +418,14 @@ class Pi {
     this.proc = null;
     if (proc && proc.exitCode === null) { try { proc.kill('SIGKILL'); } catch {} }
   }
-  finish(text) { if(this.pending){const p=this.pending;this.pending=null;clearTimeout(p.timer);if(p.progress) p.progress.stop();p.resolve(text);} }
+  finish(text) { if(this.pending){const p=this.pending;this.pending=null;clearTimeout(p.timer);if(p.progress) p.progress.stop();p.resolve(text);} this.armIdle(); }
   command(payload) {
     // One non-turn RPC command (/new, /model): the child answers it itself and emits
     // no agent_settled, so the answer event is what ends the wait. `raw` tells the
     // line handler to hand the event back instead of formatting it as a turn.
+    // A message that arrives just before the idle timer fires must cancel it: the
+    // timer would otherwise kill the child in the middle of this turn.
+    this.clearIdle();
     if (!this.proc || this.proc.exitCode!==null) this.start();
     return new Promise(resolve=>{
       const timer=setTimeout(()=>{ this.discard(); this.finish(null); }, 60000);
@@ -434,6 +455,7 @@ class Pi {
   }
   setModel(provider, id) { return this.command({type:'set_model', provider, modelId:id}); }
   ask(text, images) {
+    this.clearIdle();
     if (!this.proc || this.proc.exitCode!==null) this.start();
     return new Promise(resolve=>{
       const timer=setTimeout(()=>{ const proc=this.proc; this.proc=null; if(proc) proc.kill('SIGKILL'); this.finish('任务超时了，已经停下。'); }, 30*60*1000);

@@ -17,6 +17,7 @@ REQUIRED = [
     'bridges/weixin.js',
     'bridges/telegram.py',
     'shared/progress.json',
+    'shared/child-lifecycle.json',
     'shared/progress.py',
     'commands.json',
     'check.sh',

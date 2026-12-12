@@ -1,11 +1,33 @@
 'use strict';
 const readline = require('node:readline');
 const approval = require('../shared/approval-protocol.json');
+const lifecycle = require('../shared/child-lifecycle.json');
+// A broken override must not mean "stop the child at once": only a positive number
+// is taken, anything else falls back to the shared value.
+const childIdleMs = () => {
+  const parsed = Number(process.env.PI_CHILD_IDLE_MS);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : lifecycle.idle_ms;
+};
 // Every sentence both bridges can send in the same situation has one home; the
 // model answers are shared with the Telegram bridge through lib/model-command.js.
 const REPLIES = require('../shared/replies.json');
 class WeixinPi {
-  constructor({spawn, sendApproval}) { this.spawn=spawn; this.sendApproval=sendApproval; this.proc=null; this.pending=null; this.approval=null; }
+  constructor({spawn, sendApproval}) { this.spawn=spawn; this.sendApproval=sendApproval; this.proc=null; this.pending=null; this.approval=null; this.idleTimer=null; }
+  // Between messages the child is only the Pi runtime's memory: nothing in it is
+  // needed to answer the next one, because ask() starts a fresh child when this
+  // one is gone. Same operation as a reload's discard, on a timer.
+  armIdle() {
+    this.clearIdle();
+    this.idleTimer = setTimeout(() => { this.idleTimer = null; this.idleExit(); }, childIdleMs());
+    this.idleTimer.unref();
+  }
+  clearIdle() { if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; } }
+  idleExit() {
+    // Forgotten before the kill, so the exit handler does not report a dead backend
+    // to a user who is not waiting for anything.
+    const proc = this.proc; this.proc = null;
+    if (proc && proc.exitCode === null) { try { proc.kill('SIGTERM'); } catch {} }
+  }
   respond(id, confirmed) { if (this.proc?.stdin.writable) this.proc.stdin.write(JSON.stringify({type:'extension_ui_response',id,confirmed})+'\n'); }
   decide(text) {
     if (!this.approval) return false;
@@ -15,6 +37,7 @@ class WeixinPi {
     this.respond(id, approval.approve_words.includes(value)); return true;
   }
   start() {
+    this.clearIdle();
     const proc=this.spawn(); this.proc=proc;
     readline.createInterface({input:proc.stdout,crlfDelay:Infinity}).on('line', line => {
       let event; try { event=JSON.parse(line); } catch { return; }
@@ -44,7 +67,7 @@ class WeixinPi {
     const died=()=>{ if(this.proc===proc){this.proc=null;this.finish('Pi 后端已退出，请重试。');} };
     proc.on('error',died); proc.on('exit',died);
   }
-  finish(text) { if(this.pending){const p=this.pending;this.pending=null;clearTimeout(p.timer);p.resolve(text);} }
+  finish(text) { if(this.pending){const p=this.pending;this.pending=null;clearTimeout(p.timer);p.resolve(text);} this.armIdle(); }
   newSession() {
     // Pi's own /new is an interactive-mode command, so over RPC the switch has to be
     // requested from here. The child stays: replacing it would resume the session it
@@ -59,6 +82,9 @@ class WeixinPi {
     // One non-turn RPC command (/new, /model): the child answers it itself and emits
     // no agent_settled, so the answer event is what ends the wait. `raw` tells the
     // line handler to hand the event back instead of formatting it as a turn.
+    // A message that arrives just before the idle timer fires must cancel it: the
+    // timer would otherwise stop the child in the middle of this turn.
+    this.clearIdle();
     if (this.pending) return Promise.resolve(null);
     if (!this.proc) this.start();
     return new Promise(resolve=>{
@@ -78,10 +104,11 @@ class WeixinPi {
   }
   setModel(provider, id) { return this.command({type:'set_model', provider, modelId:id}); }
   ask(text) {
+    this.clearIdle();
     if(this.pending) return Promise.resolve('任务正在处理中，请稍后再试。');
     if(!this.proc) this.start();
     return new Promise(resolve=>{ const timer=setTimeout(()=>{this.finish('任务超时，已停止。');this.close();},1800000); this.pending={resolve,timer,text:[],errors:false}; this.proc.stdin.write(JSON.stringify({id:'weixin',type:'prompt',message:text})+'\n',err=>{if(err){this.finish('无法连接 Pi，请重试。');this.close();}}); });
   }
-  close() { if(this.approval){clearTimeout(this.approval.timer);this.respond(this.approval.id,false);this.approval=null;} const p=this.proc;this.proc=null;if(p) p.kill('SIGTERM');this.finish('Pi 后端已停止。'); }
+  close() { this.clearIdle(); if(this.approval){clearTimeout(this.approval.timer);this.respond(this.approval.id,false);this.approval=null;} const p=this.proc;this.proc=null;if(p) p.kill('SIGTERM');this.finish('Pi 后端已停止。'); }
 }
 module.exports={WeixinPi};

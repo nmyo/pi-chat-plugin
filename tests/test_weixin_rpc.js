@@ -66,3 +66,23 @@ test('approval waits for owner decision and writes confirmation', async () => {
  assert.ok(input.some(e=>e.type==='extension_ui_response' && e.id==='a' && e.confirmed));
  proc.stdout.write(JSON.stringify({type:'agent_settled'})+'\n'); await result; pi.close();
 });
+test('an idle child is handed back instead of staying resident', async () => {
+  // Between conversations the child is only the Pi runtime's memory. The next
+  // message starts a fresh one anyway, so an idle child has to go.
+  const procs = [];
+  const spawn = () => { const p = child(); p.kill = () => { p.exitCode = 0; p.emit('exit'); }; procs.push(p); return p; };
+  const pi = new WeixinPi({spawn, sendApproval:async()=>{}});
+  process.env.PI_CHILD_IDLE_MS = '80';
+  const turn = pi.ask('hello'); await tick();
+  procs[0].stdout.write(JSON.stringify({type:'agent_settled'})+'\n');
+  await turn;
+  await new Promise(r=>setTimeout(r,250));
+  assert.equal(procs[0].exitCode, 0, '空闲后子进程被结束，不再常驻');
+  assert.equal(pi.proc, null, '桥接也不再握着那个子进程');
+  const again = pi.ask('hi'); await tick();
+  assert.equal(procs.length, 2, '下一条消息重新拉起子进程');
+  procs[1].stdout.write(JSON.stringify({type:'agent_settled'})+'\n');
+  await again;
+  delete process.env.PI_CHILD_IDLE_MS;
+  pi.close();
+});

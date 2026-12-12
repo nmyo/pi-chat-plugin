@@ -1,0 +1,4 @@
+{
+  "_comment": "How long a platform's Pi child may stay up with nothing to do. It exists to answer a message; between conversations it is only the Pi runtime's memory sitting on a host three bridges share, and the next message starts a fresh one in seconds. Overridable per service with PI_CHILD_IDLE_MS.",
+  "idle_ms": 1800000
+}

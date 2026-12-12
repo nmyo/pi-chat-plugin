@@ -664,6 +664,29 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   assert.equal(budgeted.length, 4, 'a notice plus three chunks stays inside the budget: ' + budgeted.length);
   assert.match(budgeted[budgeted.length-1].content, /（内容过长，已截断）$/, 'the lost tail is still announced');
   for (let i=0;i<20;i++) await tick();
+  // --- an idle child is handed back instead of staying resident -----------
+  // The child exists to answer a message. Between conversations it is only the Pi
+  // runtime's memory sitting on a 967MB host that three bridges share, and a new
+  // message brings a fresh one up in seconds.
+  for (const _ of [1,2]) { child.stdout.write(JSON.stringify({type:'agent_settled'})+String.fromCharCode(10)); await new Promise(r=>setTimeout(r,120)); }
+  const beforeIdle = newInputFor(child).length;
+  send('idle-turn','空闲前的最后一条');
+  const idleDeadline = Date.now() + 3000;
+  while (Date.now() < idleDeadline && !newInputFor(child).slice(beforeIdle).includes('空闲前的最后一条')) await new Promise(r=>setTimeout(r,20));
+  assert.ok(child && child.exitCode === null, '这一轮真的跑完了，子进程是活的');
+  assert.ok(newInputFor(child).slice(beforeIdle).includes('空闲前的最后一条'), '任务送到子进程');
+  process.env.PI_CHILD_IDLE_MS = '100';
+  child.stdout.write(JSON.stringify({type:'agent_settled'})+String.fromCharCode(10));
+  await new Promise(r=>setTimeout(r,300));
+  assert.ok(child.exitCode !== null, '空闲后子进程被结束，不再常驻');
+  const idleChild = child;
+  send('idle-next','又一条消息'); await new Promise(r=>setTimeout(r,120));
+  assert.notStrictEqual(child, idleChild, '下一条消息重新拉起子进程');
+  assert.ok(/"message":"又一条消息"/.test(newInputFor(child)), '新消息送到新子进程: ' + newInputFor(child).slice(-200));
+  child.stdout.write(JSON.stringify({type:'agent_settled'})+String.fromCharCode(10));
+  process.env.PI_CHILD_IDLE_MS = '';
+  await new Promise(r=>setTimeout(r,60));
+
   delete process.env.PI_PROGRESS_MS;
   delete process.env.PI_PROGRESS_REMIND_MS;
 

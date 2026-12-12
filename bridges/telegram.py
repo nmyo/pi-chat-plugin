@@ -166,10 +166,48 @@ def live_media_labels():
     return [media.label_of(pending_media[key][1]) for key in live_media_codes()]
 
 
+CHILD_LIFECYCLE = json.loads((ROOT / 'shared' / 'child-lifecycle.json').read_text())
+
+
+def child_idle_seconds():
+    """How long the child may sit idle before it is stopped.
+
+    A broken override must not mean "stop the child at once": only a positive number
+    is taken, anything else falls back to the shared value.
+    """
+    try:
+        milliseconds = float(os.environ.get('PI_CHILD_IDLE_MS', ''))
+    except ValueError:
+        milliseconds = 0.0
+    if milliseconds <= 0:
+        milliseconds = float(CHILD_LIFECYCLE['idle_ms'])
+    return milliseconds / 1000.0
+
+
 class Pi:
     def __init__(self):
         self.process = None
+        self._idle_since = None
+    def arm_idle(self):
+        """Note that the child has nothing left to answer.
+
+        The poller is what actually stops it, on its next pass, instead of a timer
+        thread: the poller already wakes up every half minute, which is close enough
+        to a 30-minute limit, and a thread per bridge is a cost of its own.
+        """
+        self._idle_since = time.monotonic()
+    def clear_idle(self):
+        self._idle_since = None
+    def tick_idle(self):
+        """Stop the child when it has been idle since before the limit."""
+        since = self._idle_since
+        if since is None or self.process is None:
+            return
+        if time.monotonic() - since >= child_idle_seconds():
+            logging.info('空闲了，结束 Pi 子进程')
+            self.discard()
     def start(self):
+        self.clear_idle()
         # Only the bridge's own overrides are forwarded: the parent environment may
         # carry unrelated Pi variables (PI_SESSION_FILE, PI_MODEL, ...) that must not
         # steer the child's session or model.
@@ -187,6 +225,7 @@ class Pi:
         then is invisible to it, and a turn that ended in an error will keep
         ending in that error until it is replaced.
         """
+        self.clear_idle()
         process, self.process = self.process, None
         if process is not None and process.poll() is None:
             try:
@@ -194,6 +233,14 @@ class Pi:
             except Exception as exc:
                 logging.error('Could not stop the Pi child (%s)', type(exc).__name__)
     def request(self, payload):
+        # A message that arrives just before the idle timer fires must cancel it: the
+        # timer would otherwise stop the child in the middle of this command.
+        self.clear_idle()
+        try:
+            return self._request(payload)
+        finally:
+            self.arm_idle()
+    def _request(self, payload):
         """Send one command and return its `response` event, or None when the child is gone.
 
         Commands are not turns: the child answers them itself and emits no
@@ -251,6 +298,14 @@ class Pi:
     def set_model(self, provider, model_id):
         return self.request({'type': 'set_model', 'provider': provider, 'modelId': model_id})
     def ask(self, message, images=None):
+        # A message that arrives just before the idle timer fires must cancel it: the
+        # timer would otherwise stop the child in the middle of this turn.
+        self.clear_idle()
+        try:
+            return self._ask(message, images)
+        finally:
+            self.arm_idle()
+    def _ask(self, message, images=None):
         if self.process is None or self.process.poll() is not None:
             self.start()
         payload = {'id': 'telegram', 'type': 'prompt', 'message': message}
@@ -694,11 +749,17 @@ def main():
     """
     global offset
     while True:
+        # 每条更新之前先看一眼子进程还该不该留着：没有消息要答的时候，它只是
+        # Pi 运行时的内存，而下一条消息本来就会拉起一个新的。
+        pi.tick_idle()
         try:
             data = {'timeout': 30, 'limit': 1, 'allowed_updates': ['message', 'callback_query']}
             if offset is not None:
                 data['offset'] = offset
             for update in api('getUpdates', data):
+                # 每条更新之前再看一眼：这条消息可能是空闲超时之后的第一条，那就该由
+                # 一个新的子进程来答，而不是唤醒一个已经超时的。
+                pi.tick_idle()
                 offset = update['update_id'] + 1
                 callback = update.get('callback_query')
                 if callback:

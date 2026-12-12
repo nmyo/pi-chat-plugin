@@ -520,6 +520,27 @@ class TelegramGatewayTests(unittest.TestCase):
         self.assertTrue(getattr(first, 'killed', False), 'the failed child must be stopped, not just forgotten')
         self.assertEqual(gateway.wait_prompt(), 'second', 'the new turn reaches the new child')
 
+    def test_an_idle_child_is_stopped_and_the_next_message_starts_a_new_one(self):
+        # 子进程只有在有消息要答时才有用：没有消息时它只是 Pi 运行时的内存，
+        # 而三个桥接共用一台 967MB 的机器。下一条消息本来就会拉起新的子进程。
+        with patch.dict(os.environ, {'PI_CHILD_IDLE_MS': '50'}):
+            gateway = self.gateway()
+            gateway.message(1, 'hello')
+            gateway.wait_prompt()
+            first = gateway.process()
+            # 没有 hold 时，桩读完队列就自己收尾，这一轮到此结束。
+            gateway.wait_text('任务跑完了，但没有输出')
+            # 结束空闲子进程的是轮询循环，不是定时线程：一个线程本身就是开销。
+            time.sleep(0.15)
+            gateway.message(2, 'again')
+            deadline = time.time() + 5
+            while time.time() < deadline and len(FakeProcess.instances) < 2:
+                time.sleep(0.02)
+            self.assertEqual(len(FakeProcess.instances), 2, '下一条消息要重新拉起子进程')
+            self.assertIsNot(FakeProcess.instances[-1], first)
+            self.assertTrue(getattr(first, 'killed', False), '空闲的子进程在下一圈轮询时被结束')
+            self.assertEqual(gateway.wait_prompt(), 'again')
+
     def test_reload_replaces_the_child_without_restarting_the_service(self):
         gateway = self.gateway()
         gateway.message(1, 'hello')

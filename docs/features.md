@@ -212,6 +212,16 @@
 
 **测试**：`tests/test_session_commands.mjs`（`/new` 必须经 `ctx.newSession` 且确认从新上下文发出）、`tests/test_telegram_gateway.py::test_reload_replaces_the_child_without_restarting_the_service`、`tests/test_qq_gateway.js`（reload、忙时拒绝）。
 
+### 空闲时子进程会退出
+
+**行为**：一轮结束后开始计时，`shared/child-lifecycle.json` 的 `idle_ms`（默认 30 分钟，`PI_CHILD_IDLE_MS` 可按服务覆盖）内没有新消息，就把 Pi 子进程结束掉；下一条消息照常拉起新的。
+
+**为什么**：子进程只在有消息要答时有用，闲着的时候只是 Pi 运行时占着内存（实测峰值几十到一百多 MB），而三个桥接共用同一台机器。这和 `/reload` 的 discard 是同一个动作，不是新机制。
+
+**边界**：只在轮次结束后计时，所以正在跑的任务不会被中途掐断；会话在磁盘上，新子进程接着同一个会话。定时提醒是 systemd timer，不在子进程里，因此不受影响。QQ 与微信是 `setTimeout`，Telegram 没有额外线程——调度器在轮询循环里顺带看一眼（半分钟粒度足够）。
+
+**测试**：`tests/test_qq_gateway.js`、`tests/test_weixin_rpc.js`、`tests/test_telegram_gateway.py::test_an_idle_child_is_stopped_and_the_next_message_starts_a_new_one`，三个都断言「超时后子进程真的被杀」且「下一条消息是新子进程」。
+
 ### `/update` 为什么必须重启
 
 桥接每次启动子进程时自动发现 Pi：先查 `PATH`，再查 `<agent 目录>/bin/pi`（`pi install` 把启动器放在这里，systemd 服务的默认 `PATH` 看不到它），也可以用 `pi-defaults.json` 的 `node` + `cli` 覆盖。启动后的进程仍运行旧版本，所以 `/update` 后要重启。
