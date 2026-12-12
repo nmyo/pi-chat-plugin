@@ -165,6 +165,11 @@ class Workflow(unittest.TestCase):
         self.assertIn('branches:', text, '推送到 main 要打包')
         self.assertIn('upload-artifact', text, '打完必须能下载，否则等于没打')
         self.assertIn('refs/tags/', text, 'tag 应该附到 Release 上')
+        # artifact 要登录、90 天过期，不是可发布的下载地址：每次 main 推送都得挂到
+        # Release 上，不能只在打 tag 时才发布。
+        self.assertIn('release=latest', text, 'main 推送要发布到常驻的 latest Release')
+        self.assertNotIn("if: startsWith(github.ref, 'refs/tags/')", text,
+                         '发布那一步不能只在 tag 上跑，main 推送也要发布')
         # 这个仓库是 sha256 对象格式：actions/checkout 先建 sha1 仓库再 fetch，必然
         # 报 mismatched algorithms（第 27 步以前就是这样失败的），只能用 git clone。
         steps = [line.strip() for line in text.splitlines()]

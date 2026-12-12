@@ -57,7 +57,15 @@ node "$BRIDGE/bridges/cli.js" selftest # 真的启动每个已配置的桥接，
 
 ### 从 zip 安装
 
-不装 git 也可以：每次推送到 `main`，`.github/workflows/package.yml` 会调用 `scripts/package.sh` 打一个 zip，在仓库的 Actions 页面该次运行的 Artifacts 里下载；打 `v*` 标签时同一个包会附到 Release 上，旁边有 `.sha256` 校验文件。
+不装 git 也可以：每次推送到 `main`，`.github/workflows/package.yml` 会调用 `scripts/package.sh` 打一个 zip 并发布到常驻的 `latest` Release 上；打 `v*` 标签时同一个包挂到同名 Release 上，两个互不覆盖。在仓库的 Releases 页面点开对应 Release 下载，或者：
+
+```bash
+gh release download latest --pattern '*latest.zip*'
+```
+
+仓库是私有的，下载 Release 附件同样要凭据（浏览器已登录，或 `gh auth login`）；匿名请求那个下载地址会得到 404，不是包坏了。
+
+`latest` 里只保留最新一次构建，每次两个文件：带版本与短提交的那个（对得上具体推送），和固定文件名的 `pi-chat-plugin-latest.zip`；各配一个 `.sha256`。同一个包也在该次运行页面的 Artifacts 里，但那需要登录、90 天后过期，不适合拿来当下载地址。
 
 ```bash
 sha256sum -c pi-chat-plugin-<版本>-<提交>.zip.sha256   # 可选：先核对

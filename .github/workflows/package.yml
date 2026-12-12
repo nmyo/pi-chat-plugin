@@ -70,17 +70,47 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-      - name: 附到 Release
-        # 同一个 tag 被重推时 Release 已存在，走 upload --clobber 而不是失败。
-        if: startsWith(github.ref, 'refs/tags/')
+      - name: 发布到 Release
+        # artifact 需要登录才能下载、90 天过期，算不上发布：想直接给一个下载地址就得挂在
+        # Release 上。main 上的构建滚到常驻的 latest，另外存一份固定文件名的副本，
+        # 地址可以长期引用；打 tag 时用真实 tag 名，两个 Release 互不覆盖。
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           set -eu
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$RUNNER_TEMP"/dist/*.zip "$RUNNER_TEMP"/dist/*.zip.sha256 --clobber
+          dist="$RUNNER_TEMP/dist"
+          case "$REF" in
+            refs/tags/*) release="$REF_NAME" ;;
+            *) release=latest ;;
+          esac
+          if [ "$release" = latest ]; then
+            # 固定文件名的那一份是给“长期可用的下载地址”用的，带提交号的另存一份，
+            # 两边都校验得出来。
+            cp "$dist"/*.zip "$dist/pi-chat-plugin-latest.zip"
+            (cd "$dist" && sha256sum pi-chat-plugin-latest.zip > pi-chat-plugin-latest.zip.sha256)
+          fi
+          assets="$dist/*.zip $dist/*.zip.sha256"
+          if gh release view "$release" >/dev/null 2>&1; then
+            if [ "$release" = latest ]; then
+              # latest 是滚动的：tag 不跟着挪，这个 Release 就永远指向第一个构建。
+              gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$release" \
+                -f sha="$SHA" -F force=true >/dev/null
+            fi
+            gh release upload "$release" $assets --clobber
+            if [ "$release" = latest ]; then
+              # 上一次构建的带提交号的包留着只会让人下错版本：latest 里只留这一次的。
+              keep=$(basename -a $assets)
+              gh release view "$release" --json assets --jq '.assets[].name' |
+                while read -r name; do
+                  [ -z "$name" ] && continue
+                  if printf '%s\n' "$keep" | grep -qxF "$name"; then continue; fi
+                  gh release delete-asset "$release" "$name" -y >/dev/null
+                done
+            fi
           else
-            gh release create "$TAG" "$RUNNER_TEMP"/dist/*.zip "$RUNNER_TEMP"/dist/*.zip.sha256 \
-              --title "$TAG" --notes "自动打包，提交 $GITHUB_SHA。"
+            gh release create "$release" $assets --target "$SHA" \
+              --title "$release" --notes "自动打包，提交 $SHA。"
           fi
