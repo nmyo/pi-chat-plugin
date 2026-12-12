@@ -21,6 +21,7 @@ from lib.config import config, read_settings
 from lib import builtin_command, model_command
 from shared import media, telegram_api, update as pi_update
 from shared.approval import Approvals
+from shared.child_lifecycle import idle_ms as child_idle_ms
 from shared.progress import ProgressTurn
 from shared.status import status_text as system_status
 
@@ -166,24 +167,6 @@ def live_media_labels():
     return [media.label_of(pending_media[key][1]) for key in live_media_codes()]
 
 
-CHILD_LIFECYCLE = json.loads((ROOT / 'shared' / 'child-lifecycle.json').read_text())
-
-
-def child_idle_seconds():
-    """How long the child may sit idle before it is stopped.
-
-    A broken override must not mean "stop the child at once": only a positive number
-    is taken, anything else falls back to the shared value.
-    """
-    try:
-        milliseconds = float(os.environ.get('PI_CHILD_IDLE_MS', ''))
-    except ValueError:
-        milliseconds = 0.0
-    if milliseconds <= 0:
-        milliseconds = float(CHILD_LIFECYCLE['idle_ms'])
-    return milliseconds / 1000.0
-
-
 class Pi:
     def __init__(self):
         self.process = None
@@ -203,7 +186,7 @@ class Pi:
         since = self._idle_since
         if since is None or self.process is None:
             return
-        if time.monotonic() - since >= child_idle_seconds():
+        if (time.monotonic() - since) * 1000 >= child_idle_ms():
             logging.info('空闲了，结束 Pi 子进程')
             self.discard()
     def start(self):
@@ -233,8 +216,8 @@ class Pi:
             except Exception as exc:
                 logging.error('Could not stop the Pi child (%s)', type(exc).__name__)
     def request(self, payload):
-        # A message that arrives just before the idle timer fires must cancel it: the
-        # timer would otherwise stop the child in the middle of this command.
+        # From here until the answer arrives the child is busy, so the idle clock is
+        # not running. Nothing else can stop it meanwhile: the poller is this thread.
         self.clear_idle()
         try:
             return self._request(payload)
@@ -298,8 +281,8 @@ class Pi:
     def set_model(self, provider, model_id):
         return self.request({'type': 'set_model', 'provider': provider, 'modelId': model_id})
     def ask(self, message, images=None):
-        # A message that arrives just before the idle timer fires must cancel it: the
-        # timer would otherwise stop the child in the middle of this turn.
+        # From here until the turn ends the child is busy, so the idle clock is not
+        # running. Nothing else can stop it meanwhile: the poller is this thread.
         self.clear_idle()
         try:
             return self._ask(message, images)
@@ -517,6 +500,24 @@ def handle_media(kind, value, caption=None, handling=None):
         busy.release()
 
 
+def free_bytes(directory):
+    """Free space on the filesystem `directory` lands on.
+
+    It may not exist yet; the answer then comes from the nearest ancestor that does,
+    which is the filesystem it will be created on. A statvfs that fails for another
+    reason reports no limit instead of refusing: the refusal wording promises a full
+    disk, which is not what happened, and the write that follows names the real cause.
+    """
+    path = Path(directory)
+    while True:
+        try:
+            return shutil.disk_usage(str(path)).free
+        except OSError:
+            if path.parent == path:
+                return float('inf')
+            path = path.parent
+
+
 def receive_media(kind, value):
     """Download an attachment to the uploads directory and return its path.
 
@@ -532,7 +533,7 @@ def receive_media(kind, value):
     size = info.get('file_size') or expected or 0
     if size > MAX_MEDIA_BYTES:
         return None, '这个文件超过了 %dMB，Telegram 不允许机器人下载。请压缩后重发。' % (MAX_MEDIA_BYTES // (1024 * 1024))
-    if shutil.disk_usage('/').free - size < MIN_FREE_BYTES:
+    if free_bytes(UPLOAD_DIR) - size < MIN_FREE_BYTES:
         return None, reply('disk_full')
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     target = UPLOAD_DIR / (info.get('file_unique_id', 'file') + suffix)

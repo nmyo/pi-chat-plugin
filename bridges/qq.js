@@ -192,13 +192,8 @@ const KNOWN_COMMANDS = COMMANDS.map(c => c.name);
 // reason the command catalog does: a second copy drifts, and the drift shows up as
 // one platform explaining a failure differently from the other.
 const REPLIES = JSON.parse(fs.readFileSync(path.join(ROOT, 'shared', 'replies.json'), 'utf8'));
-const CHILD_LIFECYCLE = JSON.parse(fs.readFileSync(path.join(ROOT, 'shared', 'child-lifecycle.json'), 'utf8'));
-// A broken override must not mean "stop the child at once": only a positive number
-// is taken, anything else falls back to the shared value.
-function childIdleMs() {
-  const parsed = Number(process.env.PI_CHILD_IDLE_MS);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : CHILD_LIFECYCLE.idle_ms;
-}
+// 阈值和覆盖值的解析各只有一处：两个 JS 桥接都从这里拿，写错的值回落共享值。
+const {idleMs: childIdleMs} = require('../shared/child-lifecycle');
 const builtinCommand = require('../lib/builtin-command');
 // The catalog's commands, then the Pi builtins chat can run (lib/builtin-command.js):
 // without the second half nobody would guess that /session works from a chat window.
@@ -567,6 +562,10 @@ function downloadTo(url, target, limitBytes) {
 // this download fits. The directory itself may not exist yet, and then the answer
 // comes from the nearest ancestor that does -- that is the filesystem it will be
 // created on.
+//
+// A statfs that fails for another reason reports no limit instead of refusing: the
+// refusal wording promises a full disk, which is not what happened, and the write
+// that follows fails with the real cause.
 function freeBytes(dir) {
   for (let target = dir; ; target = path.dirname(target)) {
     try {

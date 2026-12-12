@@ -25,6 +25,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from lib.config import config as bridge_config
 from unittest import mock
 from unittest.mock import patch
 
@@ -221,7 +222,10 @@ class Gateway:
 
     def __init__(self, case):
         self.case = case
-        self.dir = tempfile.mkdtemp(prefix='tg-gateway-')
+        # Under the home directory, not /tmp: this host's /tmp is a 484MB tmpfs, and
+        # the download path refuses to write when fewer than 2GB are free, so every
+        # media test would exercise the refusal instead of the download.
+        self.dir = tempfile.mkdtemp(prefix='tg-gateway-', dir=str(Path.home()))
         self.credentials = os.path.join(self.dir, 'chat-bridge', 'credentials')
         os.makedirs(self.credentials, mode=0o700)
         os.chmod(os.path.dirname(self.credentials), 0o700)
@@ -240,6 +244,11 @@ class Gateway:
         self.calls = []
         self.runs = []
         self.downloads = []
+        # Every filesystem the download path asked about. Uploads can sit on their
+        # own mount, so which one is asked is the whole of the free-space rule.
+        self.disk_usage_calls = []
+        # Set to a directory prefix to model a disk with nothing left on it.
+        self.scarce_under = None
         # None means "downloads work"; set to an exception to model an expired link.
         self.download_error = None
         self.getfile_size = 100
@@ -288,6 +297,15 @@ class Gateway:
                 'file_path': 'photos/x.jpg'}})
         return Response({'ok': True, 'result': True})
 
+    def disk_usage(self, path):
+        # The real call, so a directory that does not exist raises exactly as it does
+        # in the bridge and the walk up to the nearest ancestor stays under test.
+        path = str(path)
+        self.disk_usage_calls.append(path)
+        stat = os.statvfs(path)
+        free = 0 if self.scarce_under and path.startswith(self.scarce_under) else stat.f_bavail * stat.f_frsize
+        return type('Usage', (), {'free': free, 'total': free, 'used': 0})()
+
     def subprocess_run(self, args, **kwargs):
         self.runs.append(args)
         return type('Result', (), {'returncode': 0})()
@@ -307,9 +325,14 @@ class Gateway:
             # API calls go out on the bridge's kept-alive connection; downloads
             # above still use a bare urlopen. Both end up in this one stub.
             patch('shared.telegram_api._post', side_effect=self.urlopen),
+            patch('shutil.disk_usage', side_effect=self.disk_usage),
             patch('subprocess.run', side_effect=self.subprocess_run),
             patch('subprocess.Popen', FakeProcess),
             patch('lib.credential_path.config.agent_dir', Path(self.dir)),
+            # lib.config is a module-level singleton read at import, so without this
+            # every later gateway in the same process would write uploads into the
+            # first one's directory -- and the disk check would measure that filesystem.
+            patch.object(bridge_config, 'uploads_dir', Path(self.dir) / 'uploads'),
         ]
         for item in self._patches:
             item.start()
@@ -976,6 +999,22 @@ class TelegramGatewayTests(unittest.TestCase):
         text = gateway.wait_text('不允许机器人下载')
         self.assertIn('压缩', text)
         self.assertEqual(gateway.downloads, [], 'nothing may be downloaded past the limit')
+
+    def test_the_free_space_check_looks_at_the_downloads_filesystem(self):
+        gateway = self.gateway()
+        # Uploads can sit on their own mount, and then the root disk's free space says
+        # nothing about whether this download fits. The same rule as the QQ bridge, so
+        # a scarce uploads disk must refuse even though / has gigabytes left.
+        gateway.scarce_under = gateway.dir
+        gateway.message(1, photo=[{'file_id': 'p1', 'file_size': 100}])
+        gateway.wait_text('回复“处理”')
+        gateway.message(2, '处理')
+        gateway.wait_text('磁盘空间不够')
+        self.assertEqual(gateway.downloads, [], 'nothing may be downloaded onto a full disk')
+        self.assertTrue(gateway.disk_usage_calls, 'the download path must measure the disk it writes to')
+        for path in gateway.disk_usage_calls:
+            self.assertTrue(path.startswith(gateway.dir),
+                            '剩余空间必须查下载落地的那块盘，而不是根分区: %s' % path)
 
     def test_a_quoted_media_without_words_is_named_not_guessed(self):
         gateway = self.gateway()

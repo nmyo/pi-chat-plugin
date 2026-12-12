@@ -87,7 +87,7 @@
 - **图片另有 20MB 上限**（`shared/media-prompts.json` 的 `solver_image_mb`），两个平台相同。文件可以大，因为模型只拿到路径；图片不行，桥接会把整张图 base64 塞进一次 RPC 请求。QQ 的 5GB 附件闸若也用在图片上，一张满额图片会分配出约 6.7GB 的字符串并把服务打死。超限时只报一行原因，不编码、不送模型。测试：`tests/test_media.py` 断言 `solver_image_mb` 是 20 且不大于 Telegram 的下载上限；`tests/test_telegram_gateway.py::test_an_image_larger_than_the_solver_cap_is_not_encoded` 与 `tests/test_qq_gateway.js` 的 `img-huge` 段驱动真实处理器，断言超限图片**不进** RPC 请求且回复点名 20MB。
 
 - 超限在**下载前**拒绝，并用上报的大小判断。旧版本先调 `getFile`，靠异常发现超限，于是 20MB～5GB 的文件被正常受理、发确认码、用户回复后才失败。
-- 磁盘剩余低于 2GB 拒绝接收。
+- 磁盘剩余低于 2GB 拒绝接收。剩余空间按**文件落地的那块盘**算，不是根分区：上传目录可能单独挂载，这时根盘的余量说明不了这次下载装不装得下；目录还没建就走上去查最近的已存在祖先。测试：`tests/test_telegram_gateway.py::test_the_free_space_check_looks_at_the_downloads_filesystem`（上传盘设为 0 字节、根盘充足时必须拒绝）、`tests/test_qq_gateway.js` 的「一次上传只查一次剩余空间」。
 - 附言与文件一起交给模型，不会被丢弃。确认码后的要求同样保留，且与附言分开标注。
 - 解析规则只在 `shared/media.py` 的 `parse_confirmation` 写一次，`bridges/qq.js` 的 `parseConfirmation` 是逐字镜像，`tests/test_media.py::test_the_javascript_bridge_splits_the_same_way` 把两边钉在一起。
 - 确认提示里显示**附言和引用**，这是下载前最后一次能看到模型将收到什么的机会。
@@ -220,7 +220,9 @@
 
 **边界**：只在轮次结束后计时，所以正在跑的任务不会被中途掐断；会话在磁盘上，新子进程接着同一个会话。定时提醒是 systemd timer，不在子进程里，因此不受影响。QQ 与微信是 `setTimeout`，Telegram 没有额外线程——调度器在轮询循环里顺带看一眼（半分钟粒度足够）。
 
-**测试**：`tests/test_qq_gateway.js`、`tests/test_weixin_rpc.js`、`tests/test_telegram_gateway.py::test_an_idle_child_is_stopped_and_the_next_message_starts_a_new_one`，三个都断言「超时后子进程真的被杀」且「下一条消息是新子进程」。
+**阈值只有一处**：`shared/child-lifecycle.json` 是值，`PI_CHILD_IDLE_MS` 的解析各语言各只有一处（`shared/child-lifecycle.js`、`shared/child_lifecycle.py`）；写错的值（`0`、负数、`30min`、空串）回落到共享值，不会被当成「立刻结束」。
+
+**测试**：`tests/test_qq_gateway.js`、`tests/test_weixin_rpc.js`、`tests/test_telegram_gateway.py::test_an_idle_child_is_stopped_and_the_next_message_starts_a_new_one`，三个都断言「超时后子进程真的被杀」且「下一条消息是新子进程」；`tests/child_idle_cases.json` 一张表，`tests/test_child_idle.js` 与 `tests/test_child_idle.py` 各跑一遍，钉住两种语言对覆盖值的判定一致。
 
 ### `/update` 为什么必须重启
 

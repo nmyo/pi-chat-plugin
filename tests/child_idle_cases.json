@@ -1,0 +1,32 @@
+[
+  {
+    "why": "no override: the shared value",
+    "env": null,
+    "expect_ms": "shared"
+  },
+  {
+    "why": "a positive override wins",
+    "env": "90000",
+    "expect_ms": 90000
+  },
+  {
+    "why": "zero must not mean \"stop the child at once\"",
+    "env": "0",
+    "expect_ms": "shared"
+  },
+  {
+    "why": "a negative value is not a shorter limit",
+    "env": "-5000",
+    "expect_ms": "shared"
+  },
+  {
+    "why": "a unit suffix is not a number",
+    "env": "30min",
+    "expect_ms": "shared"
+  },
+  {
+    "why": "an empty override in a unit file means \"unset\"",
+    "env": "",
+    "expect_ms": "shared"
+  }
+]

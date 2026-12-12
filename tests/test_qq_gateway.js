@@ -684,7 +684,7 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   assert.notStrictEqual(child, idleChild, '下一条消息重新拉起子进程');
   assert.ok(/"message":"又一条消息"/.test(newInputFor(child)), '新消息送到新子进程: ' + newInputFor(child).slice(-200));
   child.stdout.write(JSON.stringify({type:'agent_settled'})+String.fromCharCode(10));
-  process.env.PI_CHILD_IDLE_MS = '';
+  delete process.env.PI_CHILD_IDLE_MS;
   await new Promise(r=>setTimeout(r,60));
 
   delete process.env.PI_PROGRESS_MS;

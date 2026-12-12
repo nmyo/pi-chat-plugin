@@ -1,13 +1,7 @@
 'use strict';
 const readline = require('node:readline');
 const approval = require('../shared/approval-protocol.json');
-const lifecycle = require('../shared/child-lifecycle.json');
-// A broken override must not mean "stop the child at once": only a positive number
-// is taken, anything else falls back to the shared value.
-const childIdleMs = () => {
-  const parsed = Number(process.env.PI_CHILD_IDLE_MS);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : lifecycle.idle_ms;
-};
+const {idleMs: childIdleMs} = require('../shared/child-lifecycle');
 // Every sentence both bridges can send in the same situation has one home; the
 // model answers are shared with the Telegram bridge through lib/model-command.js.
 const REPLIES = require('../shared/replies.json');

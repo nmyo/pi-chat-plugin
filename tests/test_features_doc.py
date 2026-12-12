@@ -40,7 +40,7 @@ class FeaturesDocument(unittest.TestCase):
 
     def test_every_test_file_it_names_exists(self):
         """A 'covered by' pointer to a deleted test is worse than no pointer."""
-        named = set(re.findall(r'tests/([A-Za-z0-9_]+\.(?:py|js|mjs))', self.text))
+        named = set(re.findall(r'tests/([A-Za-z0-9_]+\.(?:py|js|mjs))(?!\w)', self.text))
         self.assertGreater(len(named), 10, 'the document should name its tests')
         for name in sorted(named):
             path = ROOT / 'tests' / name
