@@ -22,8 +22,11 @@ class FakeWebSocket {
   message(data) { this.handlers.message({data: JSON.stringify(data)}); }
 }
 // Downloads write real files, so the uploads directory must be writable. It is a
-// temp directory, never the host's state dir.
-const uploadsRoot = fs.mkdtempSync(require('node:os').tmpdir() + '/qqgw-');
+// temp directory, never the host's state dir -- but not under os.tmpdir(): the
+// bridge refuses a download when the free space is under 2GB, and /tmp is a 484MB
+// tmpfs on this host, so every media test would be testing the refusal instead of
+// the download. The home directory is on the same filesystem as the state dir.
+const uploadsRoot = fs.mkdtempSync(require('node:os').homedir() + '/.qq-gateway-test-');
 process.env.PI_BRIDGE_UPLOADS_DIR = uploadsRoot;
 const path = require('node:path');
 const credentials = path.join(uploadsRoot,'chat-bridge','credentials');
@@ -55,6 +58,11 @@ const fakeFs = {...fs, readFileSync(path, ...args) {
   if (path.startsWith('/fake/')) return 'dummy';
   return fs.readFileSync(path, ...args);
 }};
+// 剩余空间要按下载落地的那个文件系统算：upload 目录可能在另一个挂载点上，根分区的
+// 空闲空间说明不了它。这里只记录查到哪儿，判断交给断言。
+const statfsCalls = [];
+fakeFs.statfsSync = (target, ...rest) => { statfsCalls.push(String(target)); return fs.statfsSync(target, ...rest); };
+
 function spawn() {
   child = new EventEmitter(); child.stdout = new PassThrough(); child.stdin = new PassThrough(); child.exitCode = null;
   child.kill = () => { child.exitCode = 0; child.emit('exit'); };
@@ -384,6 +392,33 @@ const tick = () => new Promise(r=>setTimeout(r,20));
     'the MIME type comes from the bytes, not the QQ tag');
   assert.strictEqual(Buffer.from(sentImage.images[0].data, 'base64').subarray(0, 4).toString('latin1'), '\x89PNG');
   assert.ok(/收到图片/.test(sentImage.message), 'the prompt is the shared image wording');
+
+  // --- the disk check looks at the downloads filesystem ------------------
+  // It used to statfs("/") twice: the wrong filesystem when uploads live on their
+  // own mount, and two syscalls for one answer.
+  const downloadsDir = path.join(uploadsRoot, 'qq');
+  // 上一轮的图片还在回答中；先把它收尾，否则「处理」会被当成忙时消息拒掉。
+  child.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'这是一只猫。'}]}})+String.fromCharCode(10));
+  child.stdout.write(JSON.stringify({type:'agent_settled'})+String.fromCharCode(10));
+  await new Promise(r=>setTimeout(r,80));
+  await clearPending();
+  statfsCalls.length = 0;
+  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'space-1',content:'',attachments:[{url:'https://example.invalid/download/a.png',size:PNG.length,content_type:'image'}],author:{user_openid:'owner'}}});
+  await new Promise(r=>setTimeout(r,80));
+  send('space-1-go','处理'); await new Promise(r=>setTimeout(r,250));
+  assert.equal(statfsCalls.length, 1, '一次上传只查一次剩余空间: ' + JSON.stringify(statfsCalls));
+  assert.ok(statfsCalls[0].startsWith(uploadsRoot), '查的是下载落地的那块盘，不是根分区: ' + statfsCalls[0]);
+  assert.ok(fs.existsSync(statfsCalls[0]), '查的目录必须存在，否则拿不到文件系统: ' + statfsCalls[0]);
+  // 下载目录先建好时就直接查它，而不是往上找。
+  fs.mkdirSync(downloadsDir, {recursive: true});
+  statfsCalls.length = 0;
+  child.stdout.write(JSON.stringify({type:'agent_settled'})+String.fromCharCode(10)); await new Promise(r=>setTimeout(r,80));
+  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'space-2',content:'',attachments:[{url:'https://example.invalid/download/a.png',size:PNG.length,content_type:'image'}],author:{user_openid:'owner'}}});
+  await new Promise(r=>setTimeout(r,80));
+  send('space-2-go','处理'); await new Promise(r=>setTimeout(r,250));
+  assert.deepEqual(statfsCalls, [downloadsDir], '目录已存在时查的就是它自己');
+  child.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'收到。'}]}})+String.fromCharCode(10));
+  child.stdout.write(JSON.stringify({type:'agent_settled'})+String.fromCharCode(10)); await new Promise(r=>setTimeout(r,80));
 
   // --- the instruction after the code reaches the model -------------------
   // "处理 e9f7265a，提取出兑换码" used to match nothing: the branch required the

@@ -540,10 +540,26 @@ function downloadTo(url, target, limitBytes) {
   });
 }
 
+// Free space is measured on the filesystem the file lands on. Uploads can sit on
+// their own mount, and then the root disk's free space says nothing about whether
+// this download fits. The directory itself may not exist yet, and then the answer
+// comes from the nearest ancestor that does -- that is the filesystem it will be
+// created on.
+function freeBytes(dir) {
+  for (let target = dir; ; target = path.dirname(target)) {
+    try {
+      const stat = fs.statfsSync(target);
+      return stat.bavail * stat.bsize;
+    } catch (err) {
+      if (err.code !== 'ENOENT' || path.dirname(target) === target) return Infinity;
+    }
+  }
+}
+
 async function receiveAttachment(att) {
   const declared = Number(att.size || 0);
   if (declared > MAX_MEDIA_BYTES) return {reason: '文件太大，无法接收。'};
-  const free = fs.statfsSync('/').bavail * fs.statfsSync('/').bsize;
+  const free = freeBytes(uploadsDir);
   if (free - declared < MIN_FREE_BYTES) return {reason: REPLIES.disk_full};
   if (!att.url) return {reason: '拿不到这个文件，请重发一次。'};
   fs.mkdirSync(uploadsDir, {recursive: true});
