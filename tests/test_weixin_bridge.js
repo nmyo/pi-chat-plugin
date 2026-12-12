@@ -1,7 +1,7 @@
 'use strict';
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {createHandler} = require('../bridges/weixin-core.js');
+const {createHandler, splitText} = require('../bridges/weixin-core.js');
 
 test('only authorized private text reaches Pi and reply goes to sender', async () => {
   const prompts = [], replies = [];
@@ -130,4 +130,26 @@ test('a turn that finishes first stays quiet', async () => {
 
 test('an approval prompt replaces the progress lines', async () => {
   assert.deepEqual(await progressRun({turnMs:500, prompted:() => true}), ['answer']);
+});
+
+// 一个表情是四个 UTF-8 字节，但两个 UTF-16 单元：按单元切会把一半留在上一段、
+// 一半留在下一段，微信那边收到的就是两个乱码。
+const lone = s => /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s);
+
+test('分段的长度按字算，表情不会被切成两半', () => {
+  // 开头一个 ASCII 字让后面每个表情都跨在奇数位上：3000 个单元的位置正好落在
+  // 某个表情中间，按单元切就一定会出现半个表情。
+  const text = 'a' + '😀'.repeat(4000);
+  const chunks = splitText(text);
+  assert.ok(chunks.length >= 2, '这段文本本来就该分段');
+  assert.equal(chunks.join(''), text, '拼回去必须一字不差');
+  for (const chunk of chunks) {
+    assert.equal(lone(chunk), false, '没有孤立的代理对: ' + JSON.stringify(chunk.slice(-2)));
+    assert.ok(Array.from(chunk).length <= 3000, '每段不超过平台上限');
+  }
+});
+
+test('短消息原样一段发出，不分段也不截断', () => {
+  assert.deepEqual(splitText('在'), ['在']);
+  assert.deepEqual(splitText('a'.repeat(3000)), ['a'.repeat(3000)]);
 });

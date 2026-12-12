@@ -5,7 +5,7 @@ const {spawn,execFile}=require('node:child_process');
 const {promisify}=require('node:util');
 const execFileAsync=promisify(execFile);
 const {config,readSettings}=require('../lib/config');
-const {createHandler}=require('./weixin-core');
+const {createHandler,splitText}=require('./weixin-core');
 const {WeixinPi}=require('./weixin-rpc');
 const {acquire}=require('./weixin-lock');
 const {validateCredentialPath}=require('../lib/credentials');
@@ -23,7 +23,7 @@ async function main() {
   const api=await import('./weixin-api.mjs');
   const release=acquire(platform.state_dir);
   const abort=new AbortController(); let context, busy=false, prompted=false; const active=new Set();
-  const send=async (msg,text)=>{ for(let i=0;i<text.length;i+=3000) await api.sendText(account,account.owner,msg.context_token,text.slice(i,i+3000),abort.signal); };
+  const send=async (msg,text)=>{ for(const chunk of splitText(text)) await api.sendText(account,account.owner,msg.context_token,chunk,abort.signal); };
   const pi=new WeixinPi({spawn:()=>spawn(config.node,[path.join(ROOT,'pi-launch.js'),'weixin'],{cwd:ROOT,stdio:['pipe','pipe','ignore'],env:process.env}),sendApproval:async text=>{prompted=true;if(!context) throw Error('no context');await send(context,text);}});
   const handler=createHandler({owner:account.owner,decide:text=>pi.decide(text),send,prompted:()=>prompted,status:async()=>{const {stdout}=await execFileAsync(config.python,[path.join(ROOT,'shared','status.py')],{timeout:10000});return stdout.trim();},ask:async (text,msg)=>{
     if(busy) return '任务正在处理中，请稍后再试。';

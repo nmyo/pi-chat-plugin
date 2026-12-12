@@ -13,6 +13,16 @@ const isCommand = text => /^\/[A-Za-z][A-Za-z0-9_-]*(\s|$)/.test(text);
 // sends are started here, where the waiting message is known; `prompted` says an
 // approval prompt already asked the user something. Both live in shared/.
 const {ProgressTurn} = require('../shared/progress.js');
+// WeChat takes 3000 characters per message. Counting in code points keeps an emoji
+// whole: split by UTF-16 units and each half becomes a replacement character on the
+// other side, which is what a chunk boundary landing inside one used to do.
+const MAX_CHARS = 3000;
+function splitText(text) {
+  const chars = Array.from(text || '');
+  const chunks = [];
+  for (let i = 0; i < chars.length; i += MAX_CHARS) chunks.push(chars.slice(i, i + MAX_CHARS).join(''));
+  return chunks.length ? chunks : [''];
+}
 function createHandler({owner, ask, send, status, newSession, model, builtin, decide = () => false, prompted = () => false}) {
   const askWithProgress = async (run, msg) => {
     const progress = new ProgressTurn(text => (prompted() ? undefined : send(msg, text))).start();
@@ -41,4 +51,4 @@ function createHandler({owner, ask, send, status, newSession, model, builtin, de
     if (answer) await send(msg, answer);
   };
 }
-module.exports = {createHandler};
+module.exports = {createHandler, splitText};
