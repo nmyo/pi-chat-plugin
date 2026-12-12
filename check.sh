@@ -23,6 +23,7 @@ fi
 "$NODE" --check lib/builtin-command.js
 "$NODE" --check shared/progress.js
 sh -n scripts/package.sh
+sh -n scripts/check-release-tag.sh
 "$NODE" tests/test_qq_gateway.js
 "$NODE" tests/test_qq_startup.js
 "$NODE" tests/test_progress.js

@@ -151,6 +151,36 @@ class ArchiveVerifier(unittest.TestCase):
         self.assertIn('pi-launch.js', result.stderr)
 
 
+class ReleaseTag(unittest.TestCase):
+    """tag 必须和 package.json 的 version 是同一个数字。"""
+
+    def setUp(self):
+        self.script = ROOT / 'scripts' / 'check-release-tag.sh'
+        self.version, = re.findall(r'"version"\s*:\s*"([^"]+)"',
+                                   (ROOT / 'package.json').read_text(encoding='utf-8'))
+
+    def check(self, tag):
+        return subprocess.run(['sh', str(self.script), tag], capture_output=True, text=True, timeout=60)
+
+    def test_a_matching_tag_passes(self):
+        for tag in (self.version, 'v' + self.version):
+            with self.subTest(tag=tag):
+                result = self.check(tag)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_tag_that_names_another_version_fails(self):
+        # 名字不同却照样发，就会发出「Release 叫 v9.9.9、包里编着 1.0.0」的包。
+        result = self.check('v9.9.9')
+        self.assertNotEqual(result.returncode, 0, 'tag 与 version 不一致时不该通过')
+        self.assertIn('9.9.9', result.stderr, '失败提示要说出 tag 里的数字')
+        self.assertIn(self.version, result.stderr, '失败提示要说出 package.json 里的数字')
+
+    def test_the_workflow_checks_a_tag_before_publishing(self):
+        text = '\n'.join(path.read_text(encoding='utf-8') for path in WORKFLOWS.glob('*.y*ml'))
+        self.assertIn('scripts/check-release-tag.sh', text)
+        self.assertIn('if: github.ref_type', text, '这项检查只在打 tag 时有意义，别在每次 main 推送都跑')
+
+
 class Workflow(unittest.TestCase):
     def setUp(self):
         self.files = sorted(WORKFLOWS.glob('*.y*ml')) if WORKFLOWS.is_dir() else []
@@ -168,8 +198,13 @@ class Workflow(unittest.TestCase):
         # artifact 要登录、90 天过期，不是可发布的下载地址：每次 main 推送都得挂到
         # Release 上，不能只在打 tag 时才发布。
         self.assertIn('release=latest', text, 'main 推送要发布到常驻的 latest Release')
-        self.assertNotIn("if: startsWith(github.ref, 'refs/tags/')", text,
+        # 发布那一步不能带 if：main 推送也要发布，不能只在 tag 上跑。
+        publish = text.split('- name: 发布到 Release')[-1]
+        self.assertNotIn('if:', publish.split('- name:')[0],
                          '发布那一步不能只在 tag 上跑，main 推送也要发布')
+        # 版本号只有一处；tag 与它不一致就不该出版本包。
+        self.assertIn('scripts/check-release-tag.sh', text,
+                      '打 tag 时必须校验 tag 与 package.json 的 version 一致')
         # 这个仓库是 sha256 对象格式：actions/checkout 先建 sha1 仓库再 fetch，必然
         # 报 mismatched algorithms（第 27 步以前就是这样失败的），只能用 git clone。
         steps = [line.strip() for line in text.splitlines()]

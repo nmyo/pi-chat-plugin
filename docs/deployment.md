@@ -81,6 +81,21 @@ workflow 用 `git clone` 而不是 `actions/checkout`：这个仓库是 sha256 �
 
 本地打同一个包：`sh scripts/package.sh [输出目录]`（默认 `dist/`，已忽略提交），再用 `python3 scripts/verify-archive.py <目录>` 校验——CI 的这两步就是这两个脚本，本地跑一遍等于跑了 CI 的打包和校验。它们和 CI 用的是同一份代码，`git archive HEAD` 打包，工作区里未提交的改动不会进去。
 
+### 发版：版本号只有一处
+
+版本号在 `package.json` 的 `version`，由发版的人改；tag 只是它的镜像。tag 与版本号不一致时 CI 直接失败（`scripts/check-release-tag.sh`），因为否则会发出「Release 叫 `v1.1.0`、包里编着 `1.0.0`」的包，而下载的人只看得到文件名和 Release 标题。
+
+发版流程：
+
+```bash
+# 1. 改 package.json 的 version，比如 1.1.0，提交并推送
+# 2. 同名 tag
+git tag -a v1.1.0 -m 'v1.1.0'
+git push origin v1.1.0
+```
+
+推 tag 时 CI 先校验 tag 名（去掉 `v` 前缀）与 `package.json` 的 `version` 逐字相同，再打包并附到同名 Release。推到 `main` 不改版本号：几个提交共用一个版本号是正常的，包名里带短提交号用来区分，`latest` Release 只保留最新一次构建。
+
 ## 2. Pi 启动参数
 
 桥接启动时先查服务环境的 `PATH`，再查 `<agent 目录>/bin/pi`，用这个启动器拉起 RPC 子进程；工作目录是当前用户主目录，agent 目录是 Pi 的 agent 目录，默认模型由 Pi 选择，无需手动设置启动参数。高级部署可用 `pi-defaults.json` 或平台配置的 `common` 覆盖自动值。

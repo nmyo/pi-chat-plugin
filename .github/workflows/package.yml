@@ -41,6 +41,12 @@ jobs:
             git clone --depth 1 --branch "$GITHUB_REF_NAME" \
               "https://github.com/${GITHUB_REPOSITORY}.git" .
 
+      - name: 校验 tag 与版本一致
+        # 版本号只有一处（package.json 的 version），tag 是它的镜像。不一致就是错的：
+        # 否则会发出「Release 叫 v1.1.0、包里编着 1.0.0」的包，下载的人看不出来。
+        if: github.ref_type == 'tag'
+        run: sh scripts/check-release-tag.sh "$GITHUB_REF_NAME"
+
       - name: 打包
         run: sh scripts/package.sh "$RUNNER_TEMP/dist"
 
