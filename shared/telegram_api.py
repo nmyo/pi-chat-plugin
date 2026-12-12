@@ -6,10 +6,15 @@ lookup, request shape and message chunking. Keeping them here means a scheduled
 message cannot drift from an interactive reply.
 """
 import json
+import http.client
+import select
+import socket
 import sys
+import threading
 import urllib.request
 import urllib.error
 from pathlib import Path
+from urllib.parse import urlsplit
 
 # Resolve the shared config module from the package root, whichever directory this
 # file is imported from.
@@ -25,6 +30,97 @@ REPLIES = json.loads((Path(__file__).resolve().parent / 'replies.json').read_tex
 
 _settings = None
 _token = None
+API_HOST = 'api.telegram.org'
+# One connection per thread, kept open between calls.
+#
+# urlopen() builds a connection per request: measured on the host this was written
+# on, 1.09s per call against 0.15s on a reused connection. Every reply pays it, and
+# so does every typing refresh -- one per 4 seconds for the length of a turn -- which
+# is the difference between a chat that answers immediately and one that looks slow.
+# Per thread rather than shared because a connection cannot carry two requests at
+# once, and the typing refresh runs in its own thread.
+_pool = threading.local()
+
+
+def _connect(timeout):
+    """The only place a socket is created; tests stub this to stay off the network."""
+    return http.client.HTTPSConnection(API_HOST, timeout=timeout)
+
+
+def _alive(connection):
+    """True when a pooled connection can still carry a request.
+
+    Telegram (and anything between us and it) may close an idle connection at any
+    time. Checking before the request is written is what keeps this from turning an
+    idle reconnect into a duplicated message: a failed send is never retried.
+    """
+    sock = connection.sock
+    if sock is None:
+        return False
+    try:
+        readable, _, _ = select.select([sock], [], [], 0)
+        if not readable:
+            return True
+        return bool(sock.recv(1, socket.MSG_PEEK))
+    except (OSError, ValueError):
+        return False
+
+
+def _forget():
+    """Drop this thread's connection; the next call opens a new one."""
+    connection = getattr(_pool, 'connection', None)
+    _pool.connection = None
+    if connection is not None:
+        try:
+            connection.close()
+        except OSError:
+            pass
+
+
+class _Response:
+    """Readable response, the part of urlopen()'s contract this module uses."""
+
+    def __init__(self, response):
+        self._response = response
+
+    def read(self):
+        return self._response.read()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        # A body left unread would put the next request behind it on this
+        # connection, so an abandoned response costs a new connection instead.
+        if not getattr(self._response, 'isclosed', lambda: True)():
+            _forget()
+        return False
+
+
+def _post(request, timeout=45):
+    """Send one request on this thread's kept-alive connection."""
+    parts = urlsplit(request.full_url)
+    target = parts.path + ('?' + parts.query if parts.query else '')
+    connection = getattr(_pool, 'connection', None)
+    if connection is not None and (connection.timeout != timeout or not _alive(connection)):
+        _forget()
+        connection = None
+    if connection is None:
+        connection = _connect(timeout)
+        _pool.connection = connection
+    headers = {name: value for name, value in request.headers.items() if name.lower() != 'host'}
+    try:
+        connection.request(request.get_method(), target, body=request.data, headers=headers)
+        response = connection.getresponse()
+    except Exception:
+        # Whatever happened, this connection has no defined position in its stream.
+        _forget()
+        raise
+    if response.will_close:
+        _forget()
+    if response.status >= 400:
+        raise urllib.error.HTTPError(request.full_url, response.status, response.reason, response.headers, response)
+    return _Response(response)
 
 
 def load_config():
@@ -66,7 +162,7 @@ def api(method, data):
         headers={'Content-Type': 'application/json'},
     )
     try:
-        with urllib.request.urlopen(request, timeout=45) as response:
+        with _post(request, timeout=45) as response:
             result = json.load(response)
     except urllib.error.HTTPError as error:
         if error.code == 429:

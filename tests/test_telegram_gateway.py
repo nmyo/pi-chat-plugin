@@ -304,6 +304,9 @@ class Gateway:
         self._patches = [
             env,
             patch('urllib.request.urlopen', side_effect=self.urlopen),
+            # API calls go out on the bridge's kept-alive connection; downloads
+            # above still use a bare urlopen. Both end up in this one stub.
+            patch('shared.telegram_api._post', side_effect=self.urlopen),
             patch('subprocess.run', side_effect=self.subprocess_run),
             patch('subprocess.Popen', FakeProcess),
             patch('lib.credential_path.config.agent_dir', Path(self.dir)),

@@ -66,7 +66,10 @@ class TelegramLogRedactionTests(unittest.TestCase):
         inline = json.dumps({'telegram':{'user_id':42,'token_file':token_file,'session_dir':'/tmp'}})
         env = patch.dict(os.environ, {'PI_BRIDGE_CONFIG': inline, 'PI_AGENT_DIR': agent})
         env.start()
-        with patch('builtins.open', side_effect=open_file), patch('urllib.request.urlopen', side_effect=urlopen), patch('time.sleep', no_sleep), patch('subprocess.Popen', side_effect=RuntimeError('SECRET_MARKER')):
+        # The credential directory is read from this module's config object, which is
+        # built at import time: without this patch the test only passes when some
+        # earlier test has not imported lib.config yet. Order is not a fixture.
+        with patch('builtins.open', side_effect=open_file), patch('shared.telegram_api._post', side_effect=urlopen), patch('lib.credential_path.config.agent_dir', Path(agent)), patch('time.sleep', no_sleep), patch('subprocess.Popen', side_effect=RuntimeError('SECRET_MARKER')):
             original = logging.getLogger()
             original.addHandler(handler)
             thread = threading.Thread(target=gateway, daemon=True); thread.start()

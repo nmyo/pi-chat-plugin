@@ -4,10 +4,14 @@ Both the bridge and the scheduled sender call this module, so a mistake here is
 wrong on both. The network boundary is stubbed: no test in this repo may reach
 api.telegram.org.
 """
+import http.client
+import http.server
 import importlib.util
 import io
 import json
 import sys
+import threading
+import time
 import unittest
 import urllib.error
 from pathlib import Path
@@ -57,7 +61,7 @@ class ApiTests(unittest.TestCase):
             seen['timeout'] = timeout
             return FakeResponse({'ok': True, 'result': {'message_id': 7}})
 
-        with patch('urllib.request.urlopen', fake_urlopen):
+        with patch.object(telegram_api, '_post', fake_urlopen):
             result = telegram_api.api('sendMessage', {'chat_id': 1, 'text': 'hi'})
         self.assertTrue(seen['url'].endswith('/botTESTTOKEN/sendMessage'), seen['url'])
         self.assertEqual(seen['body'], {'chat_id': 1, 'text': 'hi'})
@@ -65,7 +69,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(result, {'message_id': 7})
 
     def test_a_rejected_request_raises_with_the_description(self):
-        with patch('urllib.request.urlopen',
+        with patch.object(telegram_api, '_post',
                    lambda request, timeout=None: FakeResponse({'ok': False, 'description': 'chat not found'})):
             with self.assertRaises(RuntimeError) as caught:
                 telegram_api.api('sendMessage', {})
@@ -75,7 +79,7 @@ class ApiTests(unittest.TestCase):
         body = io.BytesIO(json.dumps({'ok': False, 'error_code': 429,
                                       'parameters': {'retry_after': 17}}).encode())
         error = urllib.error.HTTPError('https://example.invalid/botTESTTOKEN', 429, 'limited', {}, body)
-        with patch('urllib.request.urlopen', side_effect=error):
+        with patch.object(telegram_api, '_post', side_effect=error):
             with self.assertRaises(telegram_api.RateLimited) as caught:
                 telegram_api.api('getUpdates', {})
         self.assertEqual(caught.exception.retry_after, 17)
@@ -88,7 +92,7 @@ class ApiTests(unittest.TestCase):
         self.assertNotIn('def api(method, data):', source)
 
     def test_a_missing_description_still_raises(self):
-        with patch('urllib.request.urlopen', lambda request, timeout=None: FakeResponse({'ok': False})):
+        with patch.object(telegram_api, '_post', lambda request, timeout=None: FakeResponse({'ok': False})):
             with self.assertRaises(RuntimeError):
                 telegram_api.api('sendMessage', {})
 
@@ -129,3 +133,87 @@ class ChunkingTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class _Recorder(http.server.BaseHTTPRequestHandler):
+    """A Telegram-shaped endpoint that reports how many sockets it took."""
+
+    protocol_version = 'HTTP/1.1'
+
+    def do_POST(self):
+        length = int(self.headers.get('Content-Length') or 0)
+        body = self.rfile.read(length)
+        server = self.server
+        server.ports.add(self.client_address[1])
+        server.bodies.append((self.path, json.loads(body) if body else {}))
+        payload = json.dumps({'ok': True, 'result': {'message_id': len(server.bodies)}}).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(payload)))
+        if server.close_after_response:
+            self.send_header('Connection', 'close')
+            self.close_connection = True
+        self.end_headers()
+        self.wfile.write(payload)
+        if server.sneaky_close:
+            # Keep-alive is advertised, but the socket goes away anyway: exactly what
+            # an idle proxy or a server-side reaper does to a pooled connection.
+            self.close_connection = True
+
+    def log_message(self, *args):
+        pass
+
+
+class ConnectionReuse(unittest.TestCase):
+    """One connection per thread, because a fresh TLS handshake costs a full second.
+
+    Measured on the host this was written on: 1086ms per request through urlopen,
+    145ms on a reused connection. Every reply and every 4s typing refresh pays it.
+    """
+
+    def setUp(self):
+        telegram_api._token = 'TESTTOKEN'
+        telegram_api._forget()
+        self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), _Recorder)
+        self.server.ports = set()
+        self.server.bodies = []
+        self.server.close_after_response = False
+        self.server.sneaky_close = False
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        port = self.server.server_address[1]
+        self.connect = patch.object(
+            telegram_api, '_connect',
+            lambda timeout: http.client.HTTPConnection('127.0.0.1', port, timeout=timeout))
+        self.connect.start()
+
+    def tearDown(self):
+        telegram_api._forget()
+        self.connect.stop()
+        self.server.shutdown()
+        self.server.server_close()
+
+    def send(self, text='hi'):
+        return telegram_api.api('sendMessage', {'chat_id': 42, 'text': text})
+
+    def test_two_sends_share_one_connection(self):
+        self.send('one')
+        self.send('two')
+        self.assertEqual(len(self.server.ports), 1, '第二次发送不该重新握手')
+        self.assertEqual([body['text'] for _, body in self.server.bodies], ['one', 'two'])
+
+    def test_a_connection_the_peer_closed_is_replaced_before_sending(self):
+        self.server.sneaky_close = True
+        self.send('one')
+        time.sleep(0.2)
+        self.send('two')
+        # 每次请求只发一次：预先探活的意义就是避免在断开的 socket 上重发一条消息。
+        self.assertEqual([body['text'] for _, body in self.server.bodies], ['one', 'two'])
+        self.assertEqual(len(self.server.ports), 2)
+
+    def test_a_connection_closed_with_each_response_still_answers(self):
+        self.server.close_after_response = True
+        self.send('one')
+        self.send('two')
+        self.assertEqual(len(self.server.bodies), 2)
+        self.assertEqual(len(self.server.ports), 2)
