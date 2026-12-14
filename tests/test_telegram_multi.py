@@ -12,12 +12,7 @@ test_telegram_gateway.py) with `telegram.user_ids` set, so the assertions are ab
 what each chat received, not about which dictionary a value was stored in.
 """
 import json
-import logging
-import os
 import re
-import shutil
-import stat
-import tempfile
 import threading
 import time
 import unittest
@@ -235,114 +230,6 @@ def make_room_namespace():
     namespace = {'threading': threading, 'logging': __import__('logging')}
     exec(TELEGRAM[start:end], namespace)
     return namespace
-
-
-class UserAddCommand(unittest.TestCase):
-    """`/useradd` is the whitelist's only runtime door, so it is owner-only.
-
-    A guest who could add an account would grant a stranger a root shell; a write
-    that is claimed but not persisted would look like it worked until the next
-    restart.
-    """
-
-    def test_a_guest_cannot_add_an_account(self):
-        gateway = MultiGateway(self)
-        with gateway:
-            gateway.message(1, '/useradd 9', chat_id=GUEST)
-            gateway.wait_text(REPLIES['owner_only'])
-            # The refusal is real: the account is still not allowed.
-            gateway.message(2, 'hi', chat_id=9)
-            time.sleep(0.5)
-            self.assertEqual(gateway.sent_to(9), [], 'the refused account was added anyway')
-            self.assertEqual(FakeProcess.instances, [], 'the refused account reached the model')
-
-    def test_the_argument_is_checked(self):
-        gateway = MultiGateway(self)
-        with gateway:
-            gateway.message(1, '/useradd abc')
-            gateway.wait_text('这不是数字用户 ID')
-            gateway.message(2, '/useradd')
-            gateway.wait_text('当前允许的账号')
-            gateway.message(3, '/useradd 0')
-            time.sleep(0.4)
-            self.assertNotIn('已加入白名单', '\n'.join(gateway.sent))
-
-    def test_an_inline_configuration_says_there_is_nothing_to_write(self):
-        """The container path passes its config in the environment, not in a file."""
-        gateway = MultiGateway(self)
-        with gateway:
-            gateway.message(1, '/useradd 9')
-            gateway.wait_text('没有可以改的文件')
-            # Claiming success would be worse than refusing: the ID would vanish at
-            # the next restart.
-            gateway.message(2, 'hi', chat_id=9)
-            time.sleep(0.5)
-            self.assertEqual(gateway.sent_to(9), [], 'a refused add must not take effect')
-
-
-class UserAddPersistence(unittest.TestCase):
-    """The write itself: same file, same mode, other keys untouched."""
-
-    def helper(self, config_path):
-        start = TELEGRAM.index('def write_settings(')
-        end = TELEGRAM.index('def unknown_account(', start)
-        namespace = {
-            'os': os, 'json': json, 'stat': stat, 'tempfile': tempfile,
-            'Path': Path, 'logging': logging, 'USER_ID': OWNER,
-            'USERS': frozenset({OWNER}), 'MULTI': False,
-            'config': type('C', (), {'platform_config': config_path})(),
-            'read_settings': lambda: json.loads(config_path.read_text(encoding='utf-8')),
-        }
-        exec(TELEGRAM[start:end], namespace)
-        return namespace
-
-    def setUp(self):
-        self.dir = tempfile.mkdtemp(dir=str(Path.home()))
-        self.addCleanup(shutil.rmtree, self.dir, True)
-        self.path = Path(self.dir) / 'platforms.json'
-        self.path.write_text(json.dumps({'telegram': {
-            'user_id': OWNER, 'token_file': '/secret/token',
-            'session_dir': '/var/lib/pi-chat-bridge/sessions',
-        }, 'qq': {'session_dir': '/var/lib/pi-chat-bridge/qq-sessions'}}, ensure_ascii=False), encoding='utf-8')
-        os.chmod(self.path, 0o600)
-
-    def test_the_id_is_added_to_the_file_the_bridge_started_from(self):
-        namespace = self.helper(self.path)
-        text = namespace['add_user']('9')
-        self.assertIn('已加入白名单：9', text)
-        settings = json.loads(self.path.read_text(encoding='utf-8'))
-        self.assertEqual(settings['telegram']['user_ids'], [9])
-        # Nothing else in the file may move: this is the operator's config.
-        self.assertEqual(settings['telegram']['session_dir'], '/var/lib/pi-chat-bridge/sessions')
-        self.assertEqual(settings['telegram']['token_file'], '/secret/token')
-        self.assertEqual(settings['qq'], {'session_dir': '/var/lib/pi-chat-bridge/qq-sessions'})
-        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600,
-                         'the whitelist file must not become readable to others')
-        self.assertEqual(namespace['USERS'], frozenset({OWNER, 9}))
-        self.assertTrue(namespace['MULTI'], 'a second account needs its own session directory')
-        leftovers = [name for name in os.listdir(self.dir) if name != 'platforms.json']
-        self.assertEqual(leftovers, [], 'an atomic write leaves no temporary file behind')
-
-    def test_adding_twice_is_a_no_op_with_a_readable_answer(self):
-        namespace = self.helper(self.path)
-        namespace['add_user']('9')
-        first = self.path.read_text(encoding='utf-8')
-        self.assertIn('已经在白名单里', namespace['add_user']('9'))
-        self.assertEqual(self.path.read_text(encoding='utf-8'), first)
-
-    def test_a_broken_config_is_reported_instead_of_claimed(self):
-        self.path.write_text('{not json', encoding='utf-8')
-        os.chmod(self.path, 0o600)
-        namespace = self.helper(self.path)
-        text = namespace['add_user']('9')
-        self.assertIn('手动把 9 加进 telegram.user_ids', text)
-        self.assertEqual(namespace['USERS'], frozenset({OWNER}), 'a failed write must not whitelist')
-
-    def test_an_inline_configuration_is_refused_before_any_write(self):
-        with patch.dict(os.environ, {'PI_BRIDGE_CONFIG': '{}'}):
-            namespace = self.helper(self.path)
-            self.assertIn('没有可以改的文件', namespace['add_user']('9'))
-        self.assertNotIn('user_ids', json.loads(self.path.read_text(encoding='utf-8'))['telegram'])
 
 
 class ChildCapTest(unittest.TestCase):

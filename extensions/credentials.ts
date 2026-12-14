@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 
 const require = createRequire(import.meta.url);
-const { saveCredentials, terminalAllowed, preflightWeixin, registerWeixin } = require('../lib/credentials.js');
+const { saveCredentials, terminalAllowed, preflightWeixin, registerWeixin, telegramUsers, addTelegramUser } = require('../lib/credentials.js');
 const { config } = require('../lib/config.js');
 const { secretInput } = require('../lib/secret-input.js');
 const { createManager, preparePlatform } = require('../lib/service-manager.js');
@@ -48,6 +48,28 @@ export default function(pi: ExtensionAPI) {
   pi.registerCommand(command,{description:'在本机终端设置平台凭据',handler:async (args,ctx)=>{
    if(!terminalAllowed({mode:ctx.mode,stdinTTY:process.stdin.isTTY,stdoutTTY:process.stdout.isTTY,bridge:!!process.env.PI_PLATFORM})) {ctx.ui.notify('只能在本机交互终端设置凭据。','error');return;}
    if(['start','stop'].includes(args.trim())) {await control(ctx,platform,args.trim());return;}
+   // `/tg useradd <数字ID>`: who may talk to the bot, decided here rather than from a
+   // chat message. The bridge drops unknown accounts, so a person who cannot run this
+   // cannot let themselves in.
+   const parts=args.trim().split(/\s+/).filter(Boolean);
+   if(parts[0]==='useradd') {
+    if(platform!=='telegram') {ctx.ui.notify('只有 Telegram 支持多账号，QQ 和微信是一个凭据一个身份。','error');return;}
+    if(parts.length>2) {ctx.ui.notify('用法：/tg useradd <数字ID>，不带参数看当前名单。','error');return;}
+    if(process.getuid?.() !== 0) {ctx.ui.notify('请以管理员身份运行 Pi 后配置系统服务。','error');return;}
+    if(!parts[1]) {
+     try {const {owner,ids}=telegramUsers(config.platformConfig);ctx.ui.notify(`当前名单：${ids.join('、')}（主人 ${owner}）。用法：/tg useradd <数字ID>`,'info');}
+     catch(e) {ctx.ui.notify(`读不了名单：${e instanceof Error ? e.message : '未知错误'}。`,'error');}
+     return;
+    }
+    if(!/^\d+$/.test(parts[1]) || !Number.isSafeInteger(Number(parts[1])) || Number(parts[1])<=0) {ctx.ui.notify('账号必须是数字用户 ID：让对方给机器人发一条消息，日志里会出现「忽略未授权账号 <数字>」，那个数字就是。','error');return;}
+    try {
+     const {added,ids}=addTelegramUser({config:config.platformConfig,account:Number(parts[1])});
+     if(!added) {ctx.ui.notify(`${parts[1]} 已经在名单里了，不用重复添加。`,'info');return;}
+     ctx.ui.notify(`已加入白名单：${parts[1]}，现在允许 ${ids.join('、')}。正在重启 telegram 服务让它生效。`,'info');
+    } catch(e) {console.error('[credentials] 添加账号失败:',e instanceof Error?e.name:'未知错误');ctx.ui.notify('名单没写成，请检查平台配置和权限。','error');return;}
+    await control(ctx,'telegram','apply');
+    return;
+   }
    if(args.trim()) {ctx.ui.notify('请勿将凭据写在命令参数中。','error');return;}
    if(process.getuid?.() !== 0) {ctx.ui.notify('请以管理员身份运行 Pi 后配置系统服务。','error');return;}
    try {

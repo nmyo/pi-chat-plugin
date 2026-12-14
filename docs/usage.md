@@ -228,21 +228,16 @@ QQ 用文字回复：
 
 ## 给别人用（仅 Telegram）
 
-```
-/useradd 123456789
-```
+名单在服务器上改，不在聊天里：到 Pi 本机终端执行。
 
-把这个人加进可用名单，写进 `platforms.json` 的 `telegram.user_ids`，重启也还在，**不用重启服务**——他下一条私聊就被回答。只有主人能用；其他人发这条命令只会得到「这个命令只有机器人主人能用」。
+```
+/tg useradd 123456789     # 加进可用名单，然后重启 telegram 服务
+/tg useradd               # 看当前名单
+```
 
 不知道对方的数字 ID：让他先给机器人发一条消息（不会得到回复），`journalctl -u pi-telegram` 里会出现 `忽略未授权账号 <数字>`，那个数字就是。
 
-```
-/useradd
-```
-
-不带参数时列出当前名单，主人排第一个。
-
-每个名单里的人有自己的会话和子进程，忙碌、待处理文件、审批按钮互不影响；`/update` 和 `/restart` 仍然只有主人能用。想取消某人：把 ID 从 `telegram.user_ids` 里删掉并重启服务，他自己点不了这个命令。部署把配置放在环境变量里（`PI_BRIDGE_CONFIG`）时没有可写的文件，命令会明说并让你手改配置，不会假装成功。
+每个名单里的人有自己的会话和子进程，忙碌、待处理文件、审批按钮互不影响；`/update` 和 `/restart` 仍然只有主人能用。取消某人：把 ID 从 `platforms.json` 的 `telegram.user_ids` 里删掉并重启服务。
 
 ## 消息处理顺序
 
@@ -251,7 +246,7 @@ QQ 用文字回复：
 1. 审批回复（`同意`/`拒绝` 及其英文、单字母写法）—— 只对正在等待审批的任务生效
 2. 附件确认与处理（`处理`、`否`）
 3. 自然语言定时短语（`5分钟后提醒我开会`）—— 桥接自己解析，不依赖模型
-4. 内置命令：`/help`、`/start`、`/status`、`/reload`、`/restart`、`/update`、`/useradd`（Telegram）
+4. 内置命令：`/help`、`/start`、`/status`、`/reload`、`/restart`、`/update`
 5. `/new`、`/model` —— 桥接向 Pi 子进程发 RPC 请求（Pi 的同名命令是交互模式专属），成功与否看子进程的 `response`；任务运行中拒绝
 6. Pi 的其他内置命令——`/thinking`、`/name` 换成等价 RPC 调用；其余（`/session`、`/clone`、`/export`、`/compact`、`/tree`、`/fork`、`/resume`、`/quit` 等）直接说做不到；任务运行中拒绝
 7. 未知的斜杠命令 → 直接回 `无此命令。`，不会送到模型
@@ -320,6 +315,5 @@ systemctl status pi-once-<时间戳>.timer
 /restart                   重启当前平台
 /reload                    重新读取会话（不重启服务）
 /update                    更新 Pi 和插件并重启（加 keep 只更新）
-/useradd 数字ID            把一个人加进可用名单（仅 Telegram，仅主人）
 /help                      命令列表
 ```

@@ -14,7 +14,7 @@
 
 本机终端输入凭据时以 `*` 遮蔽显示。凭据目录默认在 Pi agent 目录的 `chat-bridge/credentials/`，目录权限 700、文件权限 600；审批门禁拒绝直接读取或修改该目录中的凭据。`/qq`、`/tg`、`/wx` 扩展命令仅供交互式本机终端，不能通过 RPC 平台调用；QQ 和 Telegram 各用一个文件原子替换凭据；从旧格式切换后，仅清理统一目录内未被其他平台引用的旧普通文件。保存后尝试启动或重启对应桥接。测试：`tests/test_credentials.js`、`tests/test_credential_commands.js`、`tests/test_credentials_terminal.js`。用 `pi install` 安装后自动发现扩展；运行中的终端执行 `/reload` 后可使用。隔离安装和 RPC 命令发现测试：`tests/test_pi_package_install.py`。
 
-本机 Pi 终端可用 `/tg start|stop`、`/qq start|stop`、`/wx start|stop` 控制对应 systemd 服务；首次设置凭据后尝试创建并启动服务，要求系统管理员权限。测试：`tests/test_service_manager.js`。
+本机 Pi 终端可用 `/tg start|stop`、`/qq start|stop`、`/wx start|stop` 控制对应 systemd 服务，用 `/tg useradd <数字ID>` 把账号加进 Telegram 可用名单；首次设置凭据后尝试创建并启动服务，要求系统管理员权限。测试：`tests/test_service_manager.js`。
 
 **审批门禁只在桥接里生效**：桥接启动 Pi 时会设置 `PI_PLATFORM`，门禁据此注册处理器；交互式终端没有该变量，门禁不注册任何处理器，否则在拿不到审批通道的情况下会拦下用户自己的每个工具调用。测试：`tests/test_approval_gate.mjs` 的「registers nothing outside a bridge」。
 
@@ -258,7 +258,7 @@
 
 **约束**：
 - 两个桥接的 `KNOWN_COMMANDS` 和 `/help` 文本都从这一个文件派生，不各自重抄。
-- 某个桥接实际实现的命令，必须在该文件里声明支持该平台，否则它不会出现在 `/help` 里，用户以为没有这个功能。反过来，声明了 `platforms` 但该平台没实现的命令（`/useradd` 只在 Telegram），其他平台的 `/help` 不列它，发出来按未知命令回答——声明与实现两边都要认这张表，否则 `/help` 会承诺一条命令，而它回「没有这个命令」。
+- 某个桥接实际实现的命令，必须在该文件里声明支持该平台，否则它不会出现在 `/help` 里，用户以为没有这个功能。
 - 帮助与菜单文本不得硬编码在桥接源码里。
 - 命令名不得占用 Pi 内置斜杠命令（`/new`、`/model`、`/compact`、`/reload`、`/resume`……）。Pi 的内置命令表由 `lib/pi-commands.js` 从已安装的 Pi 读出来核对：同名的只能是与内置能力等价的三个——`/new`、`/model` 走 RPC 直调 Pi（`new_session`、`get_available_models` + `set_model`），`/reload` 换子进程重读会话（Pi 的 `/reload` 只重载同一子进程内的扩展，语义不同）。其余命令若与内置撞名，检查失败。
 - Pi 的其余内置命令由第 8 节的路由表处理，不进本目录：本目录的命令是桥接或扩展实现的，路由表里的命令是 Pi 实现的。
@@ -317,12 +317,11 @@
 - 子进程上限 3 个：到上限时结束最久没用的**空闲**子进程，正在跑的不动；空闲 30 分钟的子进程本来也会自己退出（见第 9 节）。上限是内存保护，不是排队，所以第 4 个人照样有回答。
 - 只认私聊里 `from.id == chat.id` 的消息：群聊、频道、别人转发来的消息都不是本人在跟机器人说话。
 
-**添加与移除**：
-- `/useradd <数字ID>` 只有主人能用，写进 `platforms.json` 的 `telegram.user_ids`（原子替换，保留原文件权限与其他字段），并立即在内存里生效，不用重启；`MULTI` 同步重算，新人第一句话就拿到自己的会话目录。
-- `/useradd` 不带参数列出当前名单。参数不是数字时回「这不是数字用户 ID」并说明去日志里找 `<数字>`。
-- 配置来自环境变量（`PI_BRIDGE_CONFIG`）时没有可写的文件，命令明说并让人手改，不假装成功；写失败同样如实报告，且不在内存里放行。
-- 移除没有对应命令：把 ID 从 `telegram.user_ids` 删掉并重启服务——删名单里的自己不是一个能被别人按下的按钮。
-- QQ 和微信没有这条命令：`commands.json` 里声明 `platforms: ["telegram"]`，QQ 的 `/help` 不列它，发命令按未知命令回答，不会当成任务交给模型。
+**添加与移除**：在那个 Pi 本机终端里用 `/tg` 的子命令，不在聊天里——放人进来不该是聊天里能按的按钮。
+- `/tg useradd <数字ID>` 写进 `platforms.json` 的 `telegram.user_ids`（原子替换，保留原文件权限 600 与其他字段），然后重启 telegram 服务让桥接重新读名单；不带参数列出当前名单（主人不论是否在列表里都允许）。重复添加或加主人自己时如实说不用重复，不重启。
+- 参数不是数字时提示去日志里找 `<数字>`；`telegram.user_ids` 格式不对或还没设主人时直接报错，不改文件。
+- 移除没有子命令：把 ID 从 `telegram.user_ids` 删掉并重启服务。
+- QQ 和微信没有对应子命令：它们是一个凭据一个身份。
 
 **边界**：名单里的人拥有和主人一样的工具权限（以 root 执行），这是白名单本身的风险，代码不做进一步限制——别把不认识的人加进来。格式错误（字符串、0、负数、非列表）时桥接一行提示后退出 1，`doctor` 报 `telegram.user_ids` 失败，不会悄悄丢掉那条 ID。配置字段见 `docs/deployment.md` 第 3 节。
 

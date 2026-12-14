@@ -580,13 +580,6 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   for (const name of ['/compact', '/session', '/clone', '/export']) {
     assert.ok(!helpLines.includes(name), name + ' stays in the terminal, so it is not advertised');
   }
-  // /useradd is declared Telegram-only in the catalogue. QQ must answer it the way it
-  // answers any command it does not have, and /help must not advertise it: a help line
-  // for a command that answers "没有这个命令" is worse than no line.
-  assert.ok(!helpLines.includes('/useradd'), 'a Telegram-only command is not listed in QQ help');
-  send('useradd','/useradd 123456789'); await tick();
-  assert.ok(replies.some(r=>r.msg_id==='useradd' && r.content === UNKNOWN), 'a Telegram-only command is unknown on QQ: ' + JSON.stringify(replies.filter(r=>r.msg_id==='useradd')));
-  assert.ok(!/"useradd"/.test(input), 'a Telegram-only command never reaches Pi on QQ');
   // Built-ins must be answered before the unknown-command check, or /help would be
   // reported as 无此命令 on one platform only. Ordering is observed through the answer
   // itself, not through where the checks sit in the source: a source position says

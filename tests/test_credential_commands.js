@@ -109,3 +109,52 @@ test('invalid Telegram input leaves existing configuration untouched',()=>{
  assert.throws(()=>saveCredentials({agentDir:root,config,platform:'telegram',values:{token:'',userId:'bad'}}));
  assert.equal(fs.readFileSync(config,'utf8'),'{}');
 });
+test('adding an allowed Telegram account writes it to the config the bridge reads',()=>{
+ const {addTelegramUser,telegramUsers}=require('../lib/credentials');
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'pi-add-')),config=path.join(root,'platforms.json');
+ fs.writeFileSync(config,JSON.stringify({telegram:{session_dir:'/isolated',token_file:'/nowhere/token',user_id:42},qq:{session_dir:'/isolated'}}),{mode:0o600});
+ assert.deepEqual(telegramUsers(config).ids,[42],'the owner is allowed without being listed');
+ const result=addTelegramUser({config,account:7});
+ assert.equal(result.added,true);
+ assert.deepEqual(result.ids,[7,42]);
+ const settings=JSON.parse(fs.readFileSync(config,'utf8'));
+ assert.deepEqual(settings.telegram.user_ids,[7]);
+ // Nothing else in the operator's file may move, and the whitelist file must not get
+ // wider: it decides who may drive this machine through the bot.
+ assert.equal(settings.telegram.token_file,'/nowhere/token');
+ assert.equal(settings.qq.session_dir,'/isolated');
+ assert.equal(fs.statSync(config).mode&0o777,0o600);
+ assert.deepEqual(fs.readdirSync(root).filter(name=>name!=='platforms.json'),[],'an atomic write leaves no temporary file behind');
+ assert.deepEqual(telegramUsers(config).ids,[7,42],'the change survives a re-read, so a restart picks it up');
+});
+test('adding the owner or an existing account is a no-op',()=>{
+ const {addTelegramUser}=require('../lib/credentials');
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'pi-add-dup-')),config=path.join(root,'platforms.json');
+ fs.writeFileSync(config,JSON.stringify({telegram:{session_dir:'/isolated',user_id:42,user_ids:[7]}}),{mode:0o600});
+ const before=fs.readFileSync(config,'utf8');
+ assert.equal(addTelegramUser({config,account:7}).added,false);
+ assert.equal(addTelegramUser({config,account:42}).added,false);
+ assert.equal(fs.readFileSync(config,'utf8'),before);
+});
+test('a malformed whitelist or a missing owner is reported, not overwritten',()=>{
+ const {addTelegramUser,telegramUsers}=require('../lib/credentials');
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'pi-add-bad-')),config=path.join(root,'platforms.json');
+ for(const telegram of [{session_dir:'/isolated',user_id:42,user_ids:'7'},{session_dir:'/isolated',user_id:42,user_ids:[0]},{session_dir:'/isolated'},{session_dir:'/isolated',credentials_file:path.join(root,'missing.json')}]){
+  fs.writeFileSync(config,JSON.stringify({telegram}),{mode:0o600});
+  const before=fs.readFileSync(config,'utf8');
+  assert.throws(()=>telegramUsers(config));
+  assert.throws(()=>addTelegramUser({config,account:7}));
+  assert.equal(fs.readFileSync(config,'utf8'),before,'a rejected add must not rewrite the file');
+ }
+ assert.throws(()=>addTelegramUser({config,account:0}));
+ assert.throws(()=>addTelegramUser({config,account:1.5}));
+});
+test('the whitelist is read from the credentials file when the owner lives there',()=>{
+ const {addTelegramUser,telegramUsers}=require('../lib/credentials');
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'pi-add-cred-')),config=path.join(root,'platforms.json'),creds=path.join(root,'telegram.json');
+ fs.writeFileSync(creds,JSON.stringify({token:'t',userId:42}));
+ fs.writeFileSync(config,JSON.stringify({telegram:{session_dir:'/isolated',credentials_file:creds}}),{mode:0o600});
+ assert.deepEqual(telegramUsers(config).ids,[42]);
+ assert.deepEqual(addTelegramUser({config,account:7}).ids,[7,42]);
+ assert.deepEqual(JSON.parse(fs.readFileSync(config,'utf8')).telegram.user_ids,[7]);
+});
