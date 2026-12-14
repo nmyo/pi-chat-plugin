@@ -130,8 +130,8 @@ sudo install -m 600 /dev/null /etc/pi-chat-bridge/platforms.json
 ```
 
 - `/tg` 和 `/qq` 要求输入**授权身份**：只有该账号的私聊会被处理，其他消息一律忽略，务必填对。
-- **多人使用（仅 Telegram）**：在 `telegram` 段加 `"user_ids": [123456789, 987654321]`，列出额外允许的账号（数字 ID，主人 `user_id` 不用重复）；也可以在本机终端用 `/tg useradd <数字ID>` 写入这一段并重启 telegram 服务。每人一个 Pi 子进程和自己的 `session_dir/<id>`，忙碌、待处理附件、审批按钮按会话隔离；`/update` 和 `/restart` 仍然只有主人能用。没列进来的账号只在日志里留一行 `忽略未授权账号 <id>`，方便把它加进名单。QQ 和微信仍是单个 owner。
-- `user_ids` 格式错（不是数字列表、含 0 或负数、写成字符串）桥接会一行提示后退出 1，`doctor` 报 `telegram.user_ids` 失败。改动后重启服务生效，新会话目录会自动创建。
+- **多人使用**（三个平台都支持）：在对应平台段加 `"user_ids": [...]`，列出额外允许的账号，主人自己不用重复。Telegram 是数字 ID（`[123456789, 987654321]`，也可以在本机终端用 `/tg useradd <数字ID>` 写入并重启服务）；QQ 是 openid；微信是 from_user_id。每人一个 Pi 子进程和自己的 `session_dir/<id>`，忙碌、待处理附件、审批按钮按会话隔离；`/update` 和 `/restart` 仍然只有主人能用。没列进来的账号只在日志里留一行 `忽略未授权账号 <id>`，方便把它加进名单。QQ 和微信没有添加子命令，改完 `user_ids` 重启对应服务即可。
+- `user_ids` 格式错（写成字符串、项不是字符串、含空白或超长；Telegram 另外不接受 0 和负数）桥接会一行提示后退出 1，不会悄悄丢掉那一项；`doctor` 对 `telegram.user_ids` 另有检查。改动后重启服务生效，新会话目录会自动创建。
 - 各平台的 `session_dir` 必须不同，否则会共用一个会话历史。微信的 `account_file` 由 `/wx` 扫码后写入配置；示例文件名不要求手工创建。
 - `common` 可覆盖 `pi-defaults.json` 的同名键，用于按部署调整而不改文件。
 
@@ -422,7 +422,7 @@ pgrep -af "bridges/telegram.py"
 
 **收不到回复但服务是 active**
 
-确认发消息的账号就是 `user_id` / `user_openid_file` 里配置的身份，或者已经列进 `telegram.user_ids`。名单外的账号不回复，只在日志里留一行 `忽略未授权账号 <id>`——拿这个 ID 加进名单再重启即可。
+确认发消息的账号就是 `user_id` / `user_openid_file` 里配置的身份，或者已经列进对应平台的 `user_ids`（Telegram 数字 ID、QQ openid、微信 from_user_id）。名单外的账号不回复，只在日志里留一行 `忽略未授权账号 <id>`——拿这个 ID 加进名单再重启即可。
 
 **日志里看不到 token**
 

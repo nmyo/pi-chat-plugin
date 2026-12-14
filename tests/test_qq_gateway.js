@@ -691,6 +691,96 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   delete process.env.PI_PROGRESS_REMIND_MS;
 
   child.kill(); console.log('QQ gateway busy/approval regression passed');
+
+  // --- several accounts on one bot ---------------------------------------
+  // A second bridge instance, because the whitelist is read once at start: the one
+  // above runs without `user_ids` (the single-account shape), this one with a guest.
+  {
+    const siblings = [];
+    const exec2 = [];
+    const spawn2 = (command, args, options = {}) => {
+      const proc = new EventEmitter();
+      // The session directory a chat gets is decided by this variable, so the test
+      // has to see the environment the bridge actually spawns with.
+      proc.env = options.env || {}; proc.stdout = new PassThrough(); proc.stdin = new PassThrough(); proc.exitCode = null;
+      proc.kill = () => { proc.exitCode = 0; proc.emit('exit'); };
+      proc.written = '';
+      proc.stdin.on('data', b => { proc.written += b; });
+      siblings.push(proc);
+      return proc;
+    };
+    let socket2;
+    class Socket2 { static OPEN = 1; constructor() { socket2 = this; this.handlers = {}; this.readyState = 1; } addEventListener(n, f) { this.handlers[n] = f; } send() {} message(data) { this.handlers.message({data: JSON.stringify(data)}); } }
+    const context2 = {
+      ...context, WebSocket: Socket2,
+      require(name) {
+        if (name === 'child_process') return {spawn: spawn2, execFile: (file, args, options, callback) => { if (typeof options === 'function') callback = options; exec2.push({file, args}); callback(null, {stdout: '', stderr: ''}); }};
+        if (name === 'https') return https;
+        if (name === 'fs') return fakeFs;
+        if (name.startsWith('.')) return realRequire(require('node:path').resolve(context.__dirname, name));
+        return realRequire(name);
+      },
+    };
+    const singleConfig = process.env.PI_BRIDGE_CONFIG;
+    process.env.PI_BRIDGE_CONFIG = JSON.stringify({qq: {...qqConfig.qq, user_ids: ['guest']}});
+    try {
+      vm.runInNewContext(fs.readFileSync(__dirname+'/../bridges/qq.js','utf8'), context2, {filename:'qq-multi.js'});
+    } finally {
+      process.env.PI_BRIDGE_CONFIG = singleConfig;
+    }
+    // The gateway handshake is async: wait for the socket before sending.
+    const readyDeadline = Date.now() + 3000;
+    while (Date.now() < readyDeadline && !(socket2 && socket2.handlers.message)) await tick();
+    assert.ok(socket2 && socket2.handlers.message, 'the second bridge connected: ' + rejectedLogs.slice(-3).join(' | '));
+    const send2 = (id, content, author = 'owner') => socket2.message({t:'C2C_MESSAGE_CREATE', d:{id, content, author:{user_openid:author}}});
+    const settle = proc => proc.stdout.write(JSON.stringify({type:'agent_settled'})+'\n');
+    // Every account the whitelist names gets its own child and its own session
+    // directory; the owner is implicit, so an existing install changes nothing.
+    send2('m-owner', '你好'); await new Promise(r=>setTimeout(r,120));
+    assert.equal(siblings.length, 1, 'the first message starts one child');
+    assert.equal(siblings[0].env && siblings[0].env.PI_CHAT_USER, 'owner', 'the owner has a chat of their own');
+    assert.ok(/"message":"你好"/.test(siblings[0].written), 'the owner message reached the owner child');
+    // A stranger is dropped with one journal line naming the id and nothing else: no
+    // reply and no child, because a whitelist that answers is not a whitelist.
+    send2('m-stranger', '你好', 'stranger'); await new Promise(r=>setTimeout(r,120));
+    assert.ok(!replies.some(r => r.msg_id === 'm-stranger'), 'an unlisted account gets no reply');
+    assert.equal(siblings.length, 1, 'an unlisted account does not start a child');
+    assert.ok(rejectedLogs.some(l => l.includes('忽略未授权账号 stranger')), 'the id is logged so it can be added');
+    // Busy is per conversation: the owner's running turn must not refuse the guest.
+    const ownerTurn = siblings[0];
+    send2('m-guest', '帮我看下磁盘', 'guest'); await new Promise(r=>setTimeout(r,120));
+    assert.equal(siblings.length, 2, 'the guest gets a child of their own');
+    assert.equal(siblings[1].env && siblings[1].env.PI_CHAT_USER, 'guest', 'and a session directory of their own');
+    assert.notStrictEqual(siblings[1], ownerTurn, 'the guest does not share the owner child');
+    assert.ok(!ownerTurn.written.includes('帮我看下磁盘'), 'the guest message did not reach the owner child');
+    assert.ok(/"message":"帮我看下磁盘"/.test(siblings[1].written), 'the guest message reached the guest child: ' + siblings[1].written.slice(-120));
+    assert.ok(!replies.some(r => r.msg_id === 'm-guest' && r.content.includes('上一个任务还没结束')), 'a running turn elsewhere is not this chat\'s busy flag');
+    // The owner-only commands touch the whole install, so a guest cannot ask for them.
+    exec2.length = 0;
+    send2('m-restart', '/restart', 'guest'); await new Promise(r=>setTimeout(r,120));
+    assert.ok(replies.some(r => r.msg_id === 'm-restart' && r.content === REPLIES.owner_only), '/restart from a guest is refused: ' + JSON.stringify(replies.filter(r=>r.msg_id==='m-restart')));
+    assert.deepEqual(exec2.filter(c => c.file === '/usr/bin/systemctl'), [], 'a refused /restart does not restart anything');
+    exec2.length = 0;
+    send2('m-update', '/update', 'guest'); await new Promise(r=>setTimeout(r,150));
+    assert.ok(replies.some(r => r.msg_id === 'm-update' && r.content === REPLIES.owner_only), '/update from a guest is refused');
+    assert.deepEqual(exec2.filter(c => String(c.args && c.args[0] || '').endsWith('update.py')), [], 'a refused /update does not update anything');
+    // An approval prompt is only answerable in the conversation that was asked: the
+    // guest's running turn is the one that asks, and the owner's "同意" must not
+    // approve a command the guest asked for.
+    const guestChild = siblings[1];
+    guestChild.stdout.write(JSON.stringify({type:'extension_ui_request', id:'approval-1', method:'confirm', title: APPROVAL_TITLE, message:'rm -rf /tmp/x'})+'\n');
+    await new Promise(r=>setTimeout(r,150));
+    assert.ok(replies.some(r => r.msg_id === 'm-guest' && r.content.includes('同意')), 'the prompt goes to the chat that asked: ' + JSON.stringify(replies.filter(r=>r.msg_id==='m-guest')));
+    assert.ok(!replies.some(r => r.msg_id === 'm-owner' && r.content.includes('同意')), 'the prompt did not go to another chat');
+    send2('m-owner-yes', '同意', 'owner'); await new Promise(r=>setTimeout(r,120));
+    assert.ok(replies.some(r => r.msg_id === 'm-owner-yes' && r.content === REPLIES.approval_none), 'a forwarded approval is not the owner\'s to give');
+    assert.ok(!guestChild.written.includes('extension_ui_response'), 'the guest approval was not answered from another chat');
+    send2('m-guest-yes', '同意', 'guest'); await new Promise(r=>setTimeout(r,120));
+    assert.ok(guestChild.written.includes('"confirmed":true'), 'the asking chat can approve: ' + guestChild.written.slice(-200));
+    settle(guestChild); settle(ownerTurn);
+    await new Promise(r=>setTimeout(r,200));
+    console.log('QQ multi-user isolation passed');
+  }
   const errorLogs=[]; const originalError=console.error; console.error=(...args)=>errorLogs.push(args.map(String).join(' '));
   context.process={...process, exit(){}};
   const originalFetch=context.fetch;

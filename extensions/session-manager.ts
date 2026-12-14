@@ -88,7 +88,8 @@ async function createSchedule(kind: "once" | "daily", when: string, text: string
   // The reminder goes back to the chat that created it: a guest's timer that rang in
   // the owner's chat would show up where it was never asked for. Without a chat the
   // sender falls back to the configured owner, which is the single-user case.
-  const chatUser = /^\d+$/.test(process.env.PI_CHAT_USER || "") ? process.env.PI_CHAT_USER : "";
+  // Same rule as pi-launch.js: a plain token, never a path.
+  const chatUser = /^[A-Za-z0-9_-]{1,64}$/.test(process.env.PI_CHAT_USER || "") ? process.env.PI_CHAT_USER : "";
   const unitDir = "/etc/systemd/system";
   // A one-off timer stays loaded after it fires: systemd keeps it `active
   // (elapsed)` and its two files in /etc/systemd/system forever, so every reminder
@@ -105,8 +106,10 @@ async function createSchedule(kind: "once" | "daily", when: string, text: string
   const service = [
     "[Unit]", `Description=Pi scheduled ${kind} message`, "", "[Service]", "Type=oneshot",
     platform === "qq"
-      ? `Environment=PI_NOTIFY_TEXT=${JSON.stringify(text)}\nExecStart=${sender.args} ${sender.file} --notify`
-      : `ExecStart=${sender.args} ${sender.file}${chatUser ? ` --chat ${chatUser}` : ""} ${JSON.stringify(escapeSpecifiers(text))}`,
+      ? `Environment=PI_NOTIFY_TEXT=${JSON.stringify(text)}${chatUser ? `\nEnvironment=PI_NOTIFY_CHAT=${JSON.stringify(chatUser)}` : ""}\nExecStart=${sender.args} ${sender.file} --notify`
+      // notify.py takes the chat as an argument; the QQ sender reads Pi's chat from
+      // the environment above. Only a numeric id means anything to notify.py.
+      : `ExecStart=${sender.args} ${sender.file}${/^\d+$/.test(chatUser) ? ` --chat ${chatUser}` : ""} ${JSON.stringify(escapeSpecifiers(text))}`,
     selfClean, "", "",
   ].filter((line, i, all) => !(line === "" && all[i - 1] === "" && all[i - 2] === "")).join("\n");
   const timer = kind === "once"

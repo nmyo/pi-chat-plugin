@@ -5,7 +5,7 @@ const {createHandler, splitText} = require('../bridges/weixin-core.js');
 
 test('only authorized private text reaches Pi and reply goes to sender', async () => {
   const prompts = [], replies = [];
-  const handle = createHandler({owner:'owner', ask:async text => { prompts.push(text); return 'answer'; }, send:async (msg, text) => replies.push([msg.from_user_id, text])});
+  const handle = createHandler({users:['owner'], ask:async text => { prompts.push(text); return 'answer'; }, send:async (msg, text) => replies.push([msg.from_user_id, text])});
   const msg = {from_user_id:'owner', message_type:1, context_token:'ctx', item_list:[{type:1,text_item:{text:'hello'}}]};
   await handle({...msg, from_user_id:'intruder'});
   await handle({...msg, group_id:'group'});
@@ -14,9 +14,53 @@ test('only authorized private text reaches Pi and reply goes to sender', async (
   assert.deepEqual(replies,[['owner','answer']]);
 });
 
+test('every listed account is answered, in its own conversation', async () => {
+  // One bot, several people: the answer goes back to whoever asked, and the prompt
+  // reaches the model unchanged. Both ids are in the flat config list, which is the
+  // only thing that changed for an install that had one account.
+  const prompts = [], replies = [];
+  const handle = createHandler({users:['owner', 'guest'], ask:async (text, msg) => {
+    prompts.push(text); return 'answer for ' + msg.from_user_id;
+  }, send:async (msg, text) => replies.push([msg.from_user_id, text])});
+  const msg = from => ({from_user_id:from, message_type:1, context_token:'ctx-' + from, item_list:[{type:1, text_item:{text:'hello'}}]});
+  await handle(msg('owner'));
+  await handle(msg('guest'));
+  assert.deepEqual(prompts, ['hello', 'hello']);
+  assert.deepEqual(replies, [['owner', 'answer for owner'], ['guest', 'answer for guest']]);
+});
+
+test('an account that is not listed is dropped and its id is reported once', async () => {
+  // The bridge never answers an unknown account; the journal gets the id, because
+  // that is what an operator has to add to user_ids.
+  const seen = [], asked = [];
+  const handle = createHandler({users:['owner'], ask:async text => asked.push(text), send:async()=>{}, unknown:id => seen.push(id)});
+  const msg = from => ({from_user_id:from, message_type:1, context_token:'ctx', item_list:[{type:1, text_item:{text:'hello'}}]});
+  await handle(msg('stranger'));
+  await handle(msg('stranger'));
+  await handle(msg('owner'));
+  assert.deepEqual(asked, ['hello'], 'only the listed account reaches Pi');
+  assert.deepEqual(seen, ['stranger', 'stranger'], 'the core reports each message; the bridge dedupes the log line');
+});
+
+test('an approval answer is only a decision for the chat that was asked', async () => {
+  // Date: the decision callback sees the message, so the guest answering "同意"
+  // cannot approve the owner's command -- each conversation has its own child.
+  const decisions = [];
+  const handle = createHandler({users:['owner', 'guest'], ask:async () => new Promise(() => {}), send:async()=>{},
+    decide:(text, msg) => { decisions.push([msg.from_user_id, text]); return text === '同意'; }});
+  const msg = (from, text) => ({from_user_id:from, message_type:1, context_token:'ctx', item_list:[{type:1, text_item:{text}}]});
+  // The owner's turn is left running: that is when a guest could try to answer it.
+  const running = handle(msg('owner', 'do work'));
+  await handle(msg('guest', '同意'));
+  void running;
+  // decide() is asked about every message (it is what lets "同意" skip the model),
+  // so the point is that each call carries the chat it came from.
+  assert.deepEqual(decisions, [['owner', 'do work'], ['guest', '同意']], 'the decision is taken with the chat it came from');
+});
+
 test('approval replies can be delivered while a task is running', async () => {
  let resolve; const decisions=[];
- const handle=createHandler({owner:'owner', ask:()=>new Promise(r=>{resolve=r;}), send:async()=>{}, decide:text=>{decisions.push(text);return text==='同意';}});
+ const handle=createHandler({users:['owner'], ask:()=>new Promise(r=>{resolve=r;}), send:async()=>{}, decide:text=>{decisions.push(text);return text==='同意';}});
  const msg={from_user_id:'owner',message_type:1,context_token:'ctx',item_list:[{type:1,text_item:{text:'do work'}}]};
  const first=handle(msg); await handle({...msg,item_list:[{type:1,text_item:{text:'同意'}}]});
  assert.ok(decisions.includes('同意')); resolve('done'); await first;
@@ -24,14 +68,14 @@ test('approval replies can be delivered while a task is running', async () => {
 
 test('/new switches the session instead of asking the model', async () => {
   let asked=false, switched=0; const replies=[];
-  const handle=createHandler({owner:'owner',ask:async()=>{asked=true;return 'answer';},send:async (_msg,text)=>replies.push(text),newSession:async()=>{switched+=1;return '已开始新会话。';}});
+  const handle=createHandler({users:['owner'],ask:async()=>{asked=true;return 'answer';},send:async (_msg,text)=>replies.push(text),newSession:async()=>{switched+=1;return '已开始新会话。';}});
   await handle({from_user_id:'owner',message_type:1,context_token:'ctx',item_list:[{type:1,text_item:{text:'/new'}}]});
   assert.equal(asked,false); assert.equal(switched,1); assert.deepEqual(replies,['已开始新会话。']);
 });
 
 test('/model is answered by the bridge, not sent to Pi', async () => {
   let asked=false; const replies=[];
-  const handle=createHandler({owner:'owner',ask:async()=>{asked=true;return 'answer';},send:async (_msg,text)=>replies.push(text),model:async argument=>`argument=${argument}`});
+  const handle=createHandler({users:['owner'],ask:async()=>{asked=true;return 'answer';},send:async (_msg,text)=>replies.push(text),model:async argument=>`argument=${argument}`});
   const text = value => ({from_user_id:'owner',message_type:1,context_token:'ctx',item_list:[{type:1,text_item:{text:value}}]});
   await handle(text('/model 2'));
   await handle(text('/model'));
@@ -41,7 +85,7 @@ test('/model is answered by the bridge, not sent to Pi', async () => {
 
 test('a Pi builtin is answered through the builtin route, not the model', async () => {
   let asked=false; const seen=[], replies=[];
-  const handle=createHandler({owner:'owner',ask:async()=>{asked=true;return 'answer';},send:async (_msg,text)=>replies.push(text),
+  const handle=createHandler({users:['owner'],ask:async()=>{asked=true;return 'answer';},send:async (_msg,text)=>replies.push(text),
     builtin:async text=>{seen.push(text);return text==='/thinking'?'思考等级是 medium。':text==='/quit'?'/quit 只能在本机 Pi 终端里用，聊天里做不到。':null;}});
   const text = value => ({from_user_id:'owner',message_type:1,context_token:'ctx',item_list:[{type:1,text_item:{text:value}}]});
   await handle(text('/thinking'));
@@ -53,7 +97,7 @@ test('a Pi builtin is answered through the builtin route, not the model', async 
 
 test('a builtin route that answers nothing leaves an ordinary message for the model', async () => {
   const asked=[];
-  const handle=createHandler({owner:'owner',ask:async value=>{asked.push(value);},send:async()=>{},builtin:async text=>text.startsWith('/thinking')?'思考等级':null});
+  const handle=createHandler({users:['owner'],ask:async value=>{asked.push(value);},send:async()=>{},builtin:async text=>text.startsWith('/thinking')?'思考等级':null});
   const text = value => ({from_user_id:'owner',message_type:1,context_token:'ctx',item_list:[{type:1,text_item:{text:value}}]});
   await handle(text('帮我看看 /thinking 是什么'));
   assert.deepEqual(asked,['帮我看看 /thinking 是什么']);
@@ -64,21 +108,21 @@ test('a word that only starts with /model still reaches the model', async () => 
   // command at all (the tail is not a command name), so it stays an ordinary
   // message instead of being answered with either the model list or 没有这个命令.
   let asked='';
-  const handle=createHandler({owner:'owner',ask:async value=>{asked=value;},send:async()=>{},model:async ()=>{throw new Error('must not run');}});
+  const handle=createHandler({users:['owner'],ask:async value=>{asked=value;},send:async()=>{},model:async ()=>{throw new Error('must not run');}});
   await handle({from_user_id:'owner',message_type:1,context_token:'ctx',item_list:[{type:1,text_item:{text:'/model推荐什么'}}]});
   assert.equal(asked,'/model推荐什么');
 });
 
 test('status command runs locally without invoking model', async () => {
  let asked=false; const replies=[];
- const handle=createHandler({owner:'owner',ask:async()=>{asked=true;},send:async (_msg,text)=>replies.push(text),status:async()=> 'CPU 10%'});
+ const handle=createHandler({users:['owner'],ask:async()=>{asked=true;},send:async (_msg,text)=>replies.push(text),status:async()=> 'CPU 10%'});
  await handle({from_user_id:'owner',message_type:1,context_token:'ctx',item_list:[{type:1,text_item:{text:'/status'}}]});
  assert.equal(asked,false); assert.deepEqual(replies,['CPU 10%']);
 });
 
 test('empty or unsupported content never reaches Pi', async () => {
   let ran = false;
-  const handle = createHandler({owner:'owner',ask:async () => {ran=true;},send:async()=>{}});
+  const handle = createHandler({users:['owner'],ask:async () => {ran=true;},send:async()=>{}});
   await handle({from_user_id:'owner',message_type:1,context_token:'ctx',item_list:[{type:2}]});
   assert.equal(ran,false);
 });
@@ -88,7 +132,7 @@ test('a command this bridge does not have is answered here, not handed to the mo
   // the bash tool was asked to interpret a command, and `/help` got an invented
   // command list. The other two bridges answer 没有这个命令 locally.
   const asked = [], replies = [];
-  const handle = createHandler({owner:'owner',ask:async value=>{asked.push(value);return 'answer';},send:async(_msg,text)=>replies.push(text),builtin:async()=>null});
+  const handle = createHandler({users:['owner'],ask:async value=>{asked.push(value);return 'answer';},send:async(_msg,text)=>replies.push(text),builtin:async()=>null});
   const text = value => ({from_user_id:'owner',message_type:1,context_token:'ctx',item_list:[{type:1,text_item:{text:value}}]});
   for (const command of ['/help', '/start', '/update', '/restart', '/schedule once 5m x', '/help me']) {
     await handle(text(command));
@@ -113,7 +157,7 @@ async function progressRun({turnMs, delays = ['50', '150'], prompted = () => fal
   process.env.PI_PROGRESS_MS = delays[0];
   process.env.PI_PROGRESS_REMIND_MS = delays[1];
   const sent = [];
-  const handle = createHandler({owner:'owner', ask:turn(turnMs), send:async (_msg, text) => sent.push(text), prompted});
+  const handle = createHandler({users:['owner'], ask:turn(turnMs), send:async (_msg, text) => sent.push(text), prompted});
   try { await handle(askMsg('slow work')); } finally {
     delete process.env.PI_PROGRESS_MS; delete process.env.PI_PROGRESS_REMIND_MS;
   }

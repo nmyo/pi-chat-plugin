@@ -32,6 +32,14 @@ assert.match(onceBranch, /rm -f[^"]*\.service/, 'the service file is removed');
 assert.match(onceBranch, /rm -f[^"]*\.timer/, 'the timer file is removed');
 assert.match(onceBranch, /daemon-reload/, 'systemd is told the files are gone');
 
+// The reminder rings in the chat that created it. The QQ sender reads Pi's chat from
+// the environment (its notify path takes no argument), so without this line every
+// guest's timer rang in the owner's chat.
+assert.match(body, /Environment=PI_NOTIFY_CHAT=/, 'the QQ notification carries the chat that asked');
+// notify.py takes the chat as an argument and only understands numeric ids; the
+// other platforms' ids are not numbers, so a non-numeric chat must not be passed.
+assert.match(body, /\/\^\\d\+\$\/\.test\(chatUser\)/, 'only a numeric chat id is passed to notify.py');
+
 // A daily schedule must survive: it is meant to fire repeatedly.
 assert.match(body, /OnCalendar=\*-\*-\* /, 'a daily timer uses a calendar expression');
 assert.match(body, /Persistent=true/, 'a missed daily run is not skipped');

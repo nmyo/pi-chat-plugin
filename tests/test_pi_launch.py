@@ -103,8 +103,13 @@ class LaunchContractTests(unittest.TestCase):
 
             self.assertEqual(describe({}), str(base), 'a single account keeps the flat layout')
             self.assertEqual(describe({'PI_CHAT_USER': '7'}), str(base / '7'))
-            # The chat id becomes a path component, so anything but digits is ignored.
+            # QQ openids and WeChat ids are not numbers: the token rule has to accept
+            # them, or every guest shares the owner's session directory.
+            self.assertEqual(describe({'PI_CHAT_USER': 'Ab-9_x'}), str(base / 'Ab-9_x'))
+            # The chat id becomes a path component, so a path is still ignored.
             self.assertEqual(describe({'PI_CHAT_USER': '../etc'}), str(base))
+            self.assertEqual(describe({'PI_CHAT_USER': 'a/b'}), str(base))
+            self.assertEqual(describe({'PI_CHAT_USER': 'x' * 65}), str(base))
 
     def test_launch_falls_back_to_the_agent_bin_when_path_has_no_pi(self):
         # systemd services get the default PATH, which lacks the shell profile that

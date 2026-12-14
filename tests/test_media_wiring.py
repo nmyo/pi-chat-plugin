@@ -72,13 +72,15 @@ class PendingMediaKeepsCaption(unittest.TestCase):
 class QqTextWithAttachment(unittest.TestCase):
     def test_caption_and_attachment_coexist_in_the_confirm_prompt(self):
         """`if (!text)` dropped the attachment whenever the user wrote anything."""
-        body = QQ[QQ.index('async function handle(d)'):]
+        body = QQ[QQ.index('async function handle(d, state)'):]
         head = body[:body.index("if (text === '/restart')")]
         self.assertIn('attachmentOf(d)', head)
         self.assertNotIn('if (!text) {', head)
 
     def test_caption_survives_into_the_pending_entry(self):
-        self.assertIn('rememberMedia(att, d, text)', QQ)
+        # The offer is stored on the chat's own state: a module-level map let one
+        # account download a file that was sent to another.
+        self.assertIn('rememberMedia(state, att, d, text)', QQ)
         self.assertIn('caption: caption || \'\'', QQ)
 
     def test_download_uses_the_shared_prompt_not_a_bare_path(self):

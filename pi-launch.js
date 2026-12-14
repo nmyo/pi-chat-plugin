@@ -19,8 +19,10 @@ const baseSession = settings[platform]?.session_dir;
 // One Pi child per chat once the bridge allows several accounts: a shared session
 // directory with --continue resumes whichever conversation was written last, which
 // is another person's. A single-account install keeps the old layout untouched.
-// Only a numeric chat id is accepted, so this cannot address a directory outside it.
-const chatUser = /^\d+$/.test(process.env.PI_CHAT_USER || '') ? process.env.PI_CHAT_USER : '';
+// Only a plain token is accepted, so this cannot address a directory outside it:
+// Telegram ids are numeric, QQ openids and WeChat ids are not, and llm-visible
+// digests are only used when the id needs one (see lib/chat-state.js::chatToken).
+const chatUser = /^[A-Za-z0-9_-]{1,64}$/.test(process.env.PI_CHAT_USER || '') ? process.env.PI_CHAT_USER : '';
 const session = chatUser && baseSession ? path.join(baseSession, chatUser) : baseSession;
 if (!common.cli) {console.error(`找不到 Pi：PATH 和 ${config.agentDir}/bin 里都没有可执行文件，请先安装 Pi。`); process.exit(1);}
 if (!session || !['node','cli','work_dir','agent_dir'].every(k=>typeof common[k]==='string' && common[k])) {console.error('Pi 启动配置不完整，请检查平台会话目录和可选覆盖配置。'); process.exit(1);}

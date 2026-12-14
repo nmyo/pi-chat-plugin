@@ -11,6 +11,7 @@ const path = require('path');
 const ROOT = path.join(__dirname, '..');
 const {config: paths, readSettings} = require(path.join(ROOT, 'lib', 'config.js'));
 const {validateCredentialPath} = require(path.join(ROOT, 'lib', 'credentials.js'));
+const {allowedUsers, chatToken, ChatStates} = require(path.join(ROOT, 'lib', 'chat-state.js'));
 const modelCommand = require(path.join(ROOT, 'lib', 'model-command.js'));
 // Everything below assumes the host is configured. When it is not, say which
 // file is wrong and how to fix it, then stop: a stack trace on stderr reads as a
@@ -57,10 +58,42 @@ const config = startup.config;
 const appId = startup.appId;
 const secret = startup.secret;
 const owner = startup.owner;
+// One QQ bot is reachable by many accounts; the owner is still allowed without being
+// listed, so a single-account install keeps its configuration and its session
+// directory exactly as they were.
+let users;
+try {
+  users = allowedUsers(config, owner, 'qq');
+} catch (error) {
+  console.error(`[qq] ${error.message}`);
+  process.exit(1);
+}
+const MULTI = users.length > 1;
 let token, expires = 0, session, seq = null, ws, heartbeat, ack = true;
-let taskBusy = false;
 const seen = new Map();
+// Keyed by a random code, but each entry remembers which conversation asked: a
+// forwarded approval prompt must not let a stranger answer for someone else.
 const pendingApprovals = new Map();
+// Everything one conversation owns. A second account made the module-level copies
+// shared: one busy flag refused another person's message, and one set of pending
+// files let anybody claim somebody else's photo.
+const states = new ChatStates({
+  max: 3,
+  // Never in the middle of a turn: the child keeps the answer being waited for.
+  create: id => ({id, child: new Pi(id), busy: false, activeMessage: null, pendingMedia: new Map(), lastUsed: Date.now()}),
+  dispose: state => state.child.discard(),
+  // A child with a request in flight owns the answer being waited for, even for the
+  // commands that are not a task (/new, /model): their replies arrive on its stream.
+  active: state => state.busy || Boolean(state.child.pending),
+});
+// One line per unknown account, id only: names are personal data and the journal is
+// read by whoever sets the host up. The id is what they need to add to user_ids.
+const unknownAccounts = new Set();
+function unknownAccount(id) {
+  if (!id || unknownAccounts.has(id)) return;
+  unknownAccounts.add(id);
+  console.error(`[qq] 忽略未授权账号 ${id}`);
+}
 // A command is a slash followed by letters only; "/etc/hosts" is a path.
 const isCommand = text => /^\/[A-Za-z][A-Za-z0-9_-]*$/.test(text.split(/\s+/)[0] || '');
 // The approval protocol is shared with the gate and the Telegram bridge so the
@@ -147,7 +180,9 @@ function parseConfirmation(text) {
 // AMBIGUOUS when several are waiting, and null when none is: choosing between two
 // would download the wrong file.
 const AMBIGUOUS = Symbol('ambiguous');
-const liveMediaCodes = () => [...pendingMedia.keys()];
+// Scoped to the chat that is asking: a code from another conversation is not this
+// user's file to claim, and counting it would call an unambiguous "处理" ambiguous.
+const liveMediaCodes = state => [...state.pendingMedia.keys()];
 // Shared with the Telegram bridge (shared/media.py::select_pending) so the two cannot
 // disagree about which file "处理 2" means. A bare number is "#N", arrival order.
 function selectPending(selector, live) {
@@ -161,10 +196,10 @@ function selectPending(selector, live) {
   }
   return live.includes(selector) ? selector : null;
 }
-const liveMediaCode = selector => selectPending(selector, liveMediaCodes());
+const liveMediaCode = (state, selector) => selectPending(selector, liveMediaCodes(state));
 // The waiting files in arrival order, named so the list can be counted.
-const liveMediaLabels = () => liveMediaCodes()
-  .map(code => MEDIA_PROMPTS.kinds[mediaKindOf(pendingMedia.get(code).att.content_type)].label);
+const liveMediaLabels = state => liveMediaCodes(state)
+  .map(code => MEDIA_PROMPTS.kinds[mediaKindOf(state.pendingMedia.get(code).att.content_type)].label);
 // The decline words overlap the approval denial words ("否", "n", "no"), so a caller
 // must offer this only while an attachment is actually waiting.
 const isDecline = text => MEDIA_PROMPTS.decline_words
@@ -207,7 +242,6 @@ const APPROVAL_HINT = APPROVAL.label + '\n';
 // have. Listing them means a new RPC method falls through to the visible refusal
 // instead of being silently answered with a fabricated response.
 const INTERACTIVE_METHODS = new Set(APPROVAL.interactive_methods);
-let activeMessage = null;
 // Replies are sent after the model finishes, which routinely takes longer than the
 // global fetch pool keeps an idle connection (measured: reuse stops at ~4s, and a
 // stuck reply then costs a new DNS lookup and TLS handshake, 0.7-1.6s). A dedicated
@@ -260,10 +294,13 @@ function nextSeq(msgId) {
   if (replySeq.size > 500) replySeq.delete(replySeq.keys().next().value);
   return next;
 }
-async function postReply(auth, msgId, seq, content) {
-  return http('https://api.bot.qq.com/v2/users/'+encodeURIComponent(owner)+'/messages', {method:'POST',headers:{Authorization:'QQBot '+auth,'Content-Type':'application/json'},body:JSON.stringify({msg_type:0,msg_id:msgId,msg_seq:seq,content})});
+async function postReply(auth, to, msgId, seq, content) {
+  return http('https://api.bot.qq.com/v2/users/'+encodeURIComponent(to)+'/messages', {method:'POST',headers:{Authorization:'QQBot '+auth,'Content-Type':'application/json'},body:JSON.stringify({msg_type:0,msg_id:msgId,msg_seq:seq,content})});
 }
 async function reply(msg, text) {
+  // The answer goes back to whoever asked, not to the owner: with several accounts
+  // a hardcoded recipient delivers one person's answer into another's chat.
+  const to = msg.author?.user_openid || owner;
   const auth = await getToken();
   // Last resort, as in the Telegram sender: an empty message is rejected by the API,
   // and the same sentence is what the other platform would have said.
@@ -285,12 +322,12 @@ async function reply(msg, text) {
   for (const chunk of chunks) {
     const seq = nextSeq(msg.id);
     try {
-      await postReply(auth, msg.id, seq, chunk);
+      await postReply(auth, to, msg.id, seq, chunk);
     } catch (err) {
       // A failed passive reply is retried once with a fresh sequence number; the
       // reason is a fixed category so no message content reaches the log.
       console.error('Reply send failed, retrying: ' + (err && err.code ? err.code : 'request'));
-      await postReply(auth, msg.id, nextSeq(msg.id), chunk);
+      await postReply(auth, to, msg.id, nextSeq(msg.id), chunk);
     }
   }
 }
@@ -298,16 +335,22 @@ async function reply(msg, text) {
 // Scheduled QQ messages cannot reply to a user message (the passive id expires),
 // so they use the active-send endpoint. It requires the bot to have been granted
 // active-message permission; failure is reported, never silently dropped.
-async function notifyActive(text) {
+async function notifyActive(text, to) {
   const auth = await getToken();
-  const url = 'https://api.bot.qq.com/v2/users/' + encodeURIComponent(owner) + '/messages';
+  // A reminder goes to the chat that created it; without a chat it is the owner,
+  // which is the single-account case and the shape an old unit file still has.
+  const url = 'https://api.bot.qq.com/v2/users/' + encodeURIComponent(to || owner) + '/messages';
   // An active message has no msg_id to answer with, so it stays a single message:
   // the same clamp drops the tail and says so instead of cutting mid-sentence.
   return http(url, {method:'POST',headers:{Authorization:'QQBot '+auth,'Content-Type':'application/json'},body:JSON.stringify({msg_type:0,content:fitOne(text)})});
 }
 
 class Pi {
-  constructor() { this.proc = null; this.pending = null; this.idleTimer = null; }
+  // One child per chat: a shared child resumes whichever session was written last,
+  // which is another person's conversation.
+  constructor(chat) { this.chat = chat; this.proc = null; this.pending = null; this.idleTimer = null; }
+  // The chat's own record, without touching the LRU order: it is already alive here.
+  get state() { return states.get(this.chat); }
   // Between messages the child is only the Pi runtime's memory: nothing in it is
   // needed to answer the next one, because a message starts a fresh child anyway
   // when this one is gone. Same operation as /reload's discard, on a timer.
@@ -328,6 +371,9 @@ class Pi {
     // from BRIDGE_ENV below. HOME stays as given so Pi finds its own agent dir.
     const env={HOME:process.env.HOME||'/root',PATH:process.env.PATH||'/usr/local/bin:/usr/bin:/bin',LANG:process.env.LANG||'C.UTF-8',PI_APPROVAL_HOST_READY:'1'};
     for (const key of BRIDGE_ENV) if (process.env[key] !== undefined) env[key]=process.env[key];
+    // Only several accounts need their own session directory: a single-account setup
+    // keeps the old flat layout, including its existing conversation.
+    if (MULTI) env.PI_CHAT_USER = chatToken(this.chat);
     this.proc=spawn(paths.node,args,{cwd:ROOT,env,stdio:['pipe','pipe','ignore']});
     const proc=this.proc;
     readline.createInterface({input:proc.stdout,crlfDelay:Infinity}).on('line',line=>{
@@ -343,7 +389,7 @@ class Pi {
         // same way.
         else if(!INTERACTIVE_METHODS.has(e.method)) {}
         // The title may carry a reason line; match the prefix, never the whole string.
-        else if(e.method==='confirm' && typeof e.title==='string' && e.title.startsWith(APPROVAL_TITLE) && activeMessage && typeof e.message==='string') {
+        else if(e.method==='confirm' && typeof e.title==='string' && e.title.startsWith(APPROVAL_TITLE) && this.state.activeMessage && typeof e.message==='string') {
           // One QQ message, so the whole operation is visible before any decision.
           // Checked before sending: a request that cannot be shown is refused
           // explicitly instead of being delivered in a truncated form.
@@ -361,8 +407,8 @@ class Pi {
             pendingApprovals.delete(code);
             if(proc.stdin.writable) proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:e.id,confirmed:false})+'\n');
           }, APPROVAL_TTL_MS);
-          pendingApprovals.set(code,{id:e.id,proc,timer});
-          reply(activeMessage,prompt).catch(()=>{
+          pendingApprovals.set(code,{id:e.id,proc,timer,chat:this.chat});
+          reply(this.state.activeMessage,prompt).catch(()=>{
             const entry=pendingApprovals.get(code);
             if(entry){clearTimeout(entry.timer);pendingApprovals.delete(code);if(proc.stdin.writable)proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:e.id,confirmed:false})+'\n');}
           });
@@ -457,8 +503,8 @@ class Pi {
       const p=this.pending={resolve,timer,text:[],errors:[],progress:null};
       // The waiting message is the one to answer: notices and the answer share its
       // passive window, and reply() counts them together.
-      if (activeMessage) {
-        const waiting=activeMessage;
+      const waiting = this.state.activeMessage;
+      if (waiting) {
         p.progress=new ProgressTurn(text=>{
           if(this.pending!==p) return;
           return reply(waiting,text).catch(()=>console.error('Progress notice failed'));
@@ -476,8 +522,8 @@ const pi = new Pi();
 // Pi's builtin commands (/session, /thinking, /name ...) are dispatched by the
 // terminal, not by RPC: lib/builtin-command.js turns each one into the same job over
 // RPC, or into a sentence saying the host terminal is needed.
-const builtinAnswer = route => builtinCommand.answer({
-  replies: REPLIES, route, call: payload => pi.command(payload),
+const builtinAnswer = (state, route) => builtinCommand.answer({
+  replies: REPLIES, route, call: payload => state.child.command(payload),
 });
 // One status implementation for both bridges, so the numbers and wording match.
 async function systemStatus() {
@@ -499,25 +545,26 @@ const uploadsDir = paths.uploadsFor('qq');
 const MAX_MEDIA_BYTES = 5 * 1024 ** 3;
 const SOLVER_IMAGE_BYTES = (MEDIA_PROMPTS.solver_image_mb || 20) * 1024 * 1024;
 const MIN_FREE_BYTES = 2 * 1024 ** 3;
-// An attachment is only downloaded after the user asks for it.
-const pendingMedia = new Map();
+// An attachment is only downloaded after the user asks for it. Each chat keeps its
+// own offers: one shared map let anybody in the whitelist download a file that was
+// sent to somebody else.
 const MEDIA_TTL_MS = 5 * 60_000;
 
-function rememberMedia(att, msg, caption) {
+function rememberMedia(state, att, msg, caption) {
   const token = crypto.randomBytes(4).toString('hex');
-  const timer = setTimeout(() => pendingMedia.delete(token), MEDIA_TTL_MS);
-  pendingMedia.set(token, {att, msg, caption: caption || '', timer});
-  if (pendingMedia.size > 20) {
-    const [oldToken, old] = pendingMedia.entries().next().value;
-    clearTimeout(old.timer); pendingMedia.delete(oldToken);
+  const timer = setTimeout(() => state.pendingMedia.delete(token), MEDIA_TTL_MS);
+  state.pendingMedia.set(token, {att, msg, caption: caption || '', timer});
+  if (state.pendingMedia.size > 20) {
+    const [oldToken, old] = state.pendingMedia.entries().next().value;
+    clearTimeout(old.timer); state.pendingMedia.delete(oldToken);
   }
   return token;
 }
 
-function takeMedia(token) {
-  const entry = pendingMedia.get(token);
+function takeMedia(state, token) {
+  const entry = state.pendingMedia.get(token);
   if (!entry) return null;
-  pendingMedia.delete(token); clearTimeout(entry.timer);
+  state.pendingMedia.delete(token); clearTimeout(entry.timer);
   return entry;
 }
 
@@ -612,8 +659,13 @@ function scheduleFromText(text) {
   return '/schedule once ' + delays + ' ' + message;
 }
 
-async function handle(d) {
-  if (!d || d.author?.user_openid !== owner || !d.id) return;
+async function handle(d, state) {
+  if (!d || !d.id) return;
+  const from = d.author?.user_openid;
+  if (!users.includes(from)) return unknownAccount(from);
+  // A busy flag belongs to the conversation: one account's turn must not refuse
+  // another account's message.
+  const taskBusy = () => state.busy;
   const text=(d.content||'').trim();
   const att = attachmentOf(d);
   if (!text && !att) return reply(d, MEDIA_PROMPTS.unsupported);
@@ -625,10 +677,12 @@ async function handle(d) {
     const size = Number(att.size || 0);
     if (size > MAX_MEDIA_BYTES) return reply(d, '文件太大，无法接收。');
     if (!att.url) return reply(d, '拿不到这个文件，请重发一次。');
-    const token = rememberMedia(att, d, text);
+    const token = rememberMedia(state, att, d, text);
     return reply(d, confirmPrompt(att.content_type, size, token, text));
   }
   if (text === '/restart') {
+    // Restarting the service drops every conversation, not just this one.
+    if (from !== owner) return reply(d, REPLIES.owner_only);
     await reply(d, REPLIES.restarting);
     await execFileAsync('/usr/bin/systemctl', ['--no-block','restart','pi-qq.service']);
     return;
@@ -640,13 +694,15 @@ async function handle(d) {
     // that must not be dropped. Acknowledged first, because the restart ends the
     // process. The update itself is `pi update` via shared/update.py, run as a
     // separate process so a bridge redeploy cannot leave two implementations.
-    if (taskBusy) return reply(d, BUSY_TEXT);
+    // Updating replaces the install for everybody, so only the owner may ask.
+    if (from !== owner) return reply(d, REPLIES.owner_only);
+    if (taskBusy()) return reply(d, BUSY_TEXT);
     const keep = /(^|\s)(keep|--keep|--no-restart)(\s|$)/.test(text);
-    taskBusy = true;
+    state.busy = true;
     try {
       await reply(d, REPLIES.updating);
     } catch (err) {
-      taskBusy = false;
+      state.busy = false;
       throw err;
     }
     (async () => {
@@ -670,25 +726,25 @@ async function handle(d) {
         await execFileAsync('/usr/bin/systemctl', ['--no-block','restart','pi-qq.service']);
       } catch { await reply(d, REPLIES.update_failed.replace('{reason}', '失败')
           .replace('{seconds}', '0').replace('{summary}', REPLIES.unknown_error)).catch(()=>{}); }
-      finally { taskBusy = false; }
+      finally { state.busy = false; }
     })();
     return;
   }
   if (text === '/new') {
     // A new conversation, same child and model. Refused mid-turn: switching would
     // throw away the answer the user is still waiting for.
-    if (taskBusy) return reply(d, BUSY_TEXT);
-    return reply(d, await pi.newSession());
+    if (taskBusy()) return reply(d, BUSY_TEXT);
+    return reply(d, await state.child.newSession());
   }
   if (/^\/model(\s|$)/.test(text)) {
     // Pi's own /model is an interactive selector, so the list and the switch are
     // asked for over RPC. Refused mid-turn: the answer being waited for would land
     // under a different model.
-    if (taskBusy) return reply(d, BUSY_TEXT);
+    if (taskBusy()) return reply(d, BUSY_TEXT);
     const argument = text.replace(/^\/model\s*/, '').trim();
-    const snapshot = await pi.modelSnapshot();
+    const snapshot = await state.child.modelSnapshot();
     if (!snapshot) return reply(d, REPLIES.backend_down);
-    return reply(d, await modelCommand.answer({replies: REPLIES, snapshot, argument, setModel: (provider, id) => pi.setModel(provider, id)}));
+    return reply(d, await modelCommand.answer({replies: REPLIES, snapshot, argument, setModel: (provider, id) => state.child.setModel(provider, id)}));
   }
   if (text === '/reload') {
     // Refresh only the Pi child: it reads its session once at start, so a repaired
@@ -696,21 +752,21 @@ async function handle(d) {
     // socket and the running-task state all survive, unlike /restart.
     // Known commands reach handle() without the busy check, so this guard lives
     // here: replacing a child mid-turn would discard the answer being waited for.
-    if (taskBusy) return reply(d, BUSY_TEXT);
-    pi.discard();
-    pi.start();
+    if (taskBusy()) return reply(d, BUSY_TEXT);
+    state.child.discard();
+    state.child.start();
     return reply(d, REPLIES.reloaded);
   }
   if (text === '/start') return reply(d, REPLIES.connected);
   if (text === '/status') return reply(d, await systemStatus());
-  activeMessage = d;
+  state.activeMessage = d;
   try {
-    const answer = await pi.ask(text);
+    const answer = await state.child.ask(text);
     await reply(d, answer);
   } catch {
     // The task outcome must always be visible; details stay out of the chat.
     await reply(d, '这次没跑成，再发一次试试。').catch(()=>{});
-  } finally { activeMessage = null; }
+  } finally { state.activeMessage = null; }
 }
 async function connect() {
   const auth=await getToken();
@@ -735,45 +791,52 @@ async function connect() {
       // Parsed once: the branch test and the body must agree, and re-parsing in the
       // body is how they come to disagree after an edit.
       const confirmation=parseConfirmation(text);
-      if (!d || d.author?.user_openid !== owner || !d.id || seen.has(d.id)) return;
+      if (!d || !d.id) return;
+      // Unknown accounts are dropped, with one journal line naming the id so the
+      // whitelist can be filled in; anything else is a stranger driving the shell.
+      if (!users.includes(d.author?.user_openid)) return unknownAccount(d.author?.user_openid);
+      if (seen.has(d.id)) return;
       seen.set(d.id, Date.now()); if (seen.size > 1000) seen.delete(seen.keys().next().value);
+      // Everything below is one conversation's: its busy flag, its child, its
+      // pending files and the message an approval prompt belongs to.
+      const state = states.get(d.author.user_openid);
       // A waiting attachment claims "处理" and the decline words before anything else
       // looks at the message: "否" is also an approval denial word, so an approval
       // branch placed first answered a declined photo with "现在没有待处理的审批".
       // Declining first means the words mean what the user is currently being asked.
-      const declineMedia = liveMediaCodes().length > 0 && isDecline(word);
-      const confirmMedia = liveMediaCodes().length > 0 && !!confirmation;
+      const declineMedia = liveMediaCodes(state).length > 0 && isDecline(word);
+      const confirmMedia = liveMediaCodes(state).length > 0 && !!confirmation;
       if (declineMedia) {
         // Declining has to *remove* the offers. Replying "已忽略" while the entries
         // stayed in pendingMedia meant the same file could still be downloaded with a
         // later bare "处理" -- a decision that does not take effect is worse than no
         // decision. Every offer goes, because "否" answers the question being asked.
-        for (const code of liveMediaCodes()) takeMedia(code);
+        for (const code of liveMediaCodes(state)) takeMedia(state, code);
         reply(d, REPLIES.declined).catch(()=>console.error('Media reply failed'));
         return;
       } else if (confirmMedia) {
         // No code means "the file I just sent"; several waiting makes that ambiguous,
         // and guessing would download the wrong one.
-        const code = liveMediaCode(confirmation.code);
+        const code = liveMediaCode(state, confirmation.code);
         if (code === AMBIGUOUS) {
-          const labels = liveMediaLabels();
+          const labels = liveMediaLabels(state);
           reply(d, MEDIA_PROMPTS.ambiguous
             .split('{count}').join(String(labels.length))
             .split('{listed}').join(labels.map((label, i) => (i + 1) + '. ' + label).join('、')))
             .catch(()=>console.error('Media reply failed'));
           return;
         }
-        if (taskBusy) {
+        if (state.busy) {
           reply(d, BUSY_TEXT).catch(()=>console.error('Busy reply failed'));
           return;
         }
-        const entry = code ? takeMedia(code) : null;
+        const entry = code ? takeMedia(state, code) : null;
         if (!entry) {
           reply(d, confirmation.code === null ? REPLIES.no_pending_media
             : REPLIES.stale_media).catch(()=>console.error('Media reply failed'));
           return;
         }
-        taskBusy = true;
+        state.busy = true;
         (async () => {
           const received = await receiveAttachment(entry.att);
           if (!received.path) return reply(d, received.reason);
@@ -800,16 +863,18 @@ async function connect() {
           try {
             // The caption is part of the prompt: it is the user's real question, and
             // dropping it answers something they never asked.
-            await reply(d, await pi.ask(
+            await reply(d, await state.child.ask(
               mediaPrompt(entry.att.content_type, received.path, entry.caption, confirmation.handling),
               images));
           } catch {
             await reply(d, '这次没跑成，再发一次试试。');
           }
-        })().catch(()=>console.error('Media processing failed')).finally(()=>{ taskBusy = false; });
+        })().catch(()=>console.error('Media processing failed')).finally(()=>{ state.busy = false; });
       } else if(APPROVE_WORDS.includes(word) || DENY_WORDS.includes(word)) {
         const allow=APPROVE_WORDS.includes(word);
-        const entry=[...pendingApprovals].find(([,v])=>v.proc===pi.proc);
+        // Only the conversation the prompt was sent to can answer it: a forwarded
+        // "同意" must not approve somebody else's command.
+        const entry=[...pendingApprovals].find(([,v])=>v.proc===state.child.proc && v.chat===state.id);
         if(!entry) { reply(d, REPLIES.approval_none).catch(()=>console.error('Approval reply failed')); return; }
         pendingApprovals.delete(entry[0]); clearTimeout(entry[1].timer);
         if(entry[1].proc.stdin.writable) entry[1].proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:entry[1].id,confirmed:allow})+'\n');
@@ -825,11 +890,11 @@ async function connect() {
       } else if (scheduleCommand) {
         // A short natural-language reminder is answered by the bridge itself, so it
         // does not depend on the model choosing to call /schedule.
-        if (taskBusy) { reply(d, BUSY_TEXT).catch(()=>console.error('Busy reply failed')); return; }
-        taskBusy = true;
-        handle({...d, content: scheduleCommand})
+        if (state.busy) { reply(d, BUSY_TEXT).catch(()=>console.error('Busy reply failed')); return; }
+        state.busy = true;
+        handle({...d, content: scheduleCommand}, state)
           .catch(()=>console.error('Schedule request failed'))
-          .finally(()=>{ taskBusy = false; });
+          .finally(()=>{ state.busy = false; });
       } else if (text.split(/\s+/)[0] === '/help') {
         // Built-ins are answered before the unknown-command check, in the order the
         // Telegram bridge uses, so one message gets one answer on either platform.
@@ -842,11 +907,11 @@ async function connect() {
         // read each other's lines.
         (async () => {
           const route = builtinCommand.route(text);
-          if (route.action && taskBusy) { await reply(d, BUSY_TEXT); return; }
-          if (route.action) taskBusy = true;
-          try { await reply(d, await builtinAnswer(route)); }
+          if (route.action && state.busy) { await reply(d, BUSY_TEXT); return; }
+          if (route.action) state.busy = true;
+          try { await reply(d, await builtinAnswer(state, route)); }
           catch { console.error('Builtin command reply failed'); }
-          finally { if (route.action) taskBusy = false; }
+          finally { if (route.action) state.busy = false; }
         })();
       } else if (isCommand(text) && !KNOWN_COMMANDS.includes(text.split(/\s+/)[0])) {
         // Unknown slash commands are answered locally; they never reach Pi.
@@ -855,18 +920,18 @@ async function connect() {
         // Commands handled locally remain available; commands sent to Pi need the
         // same exclusive task slot as ordinary messages.
         if (['/start', '/status', '/reload', '/new', '/model', '/update', '/restart'].includes(text.split(/\s+/)[0])) {
-          handle(d).catch(()=>console.error('Message processing failed'));
-        } else if (taskBusy) {
+          handle(d, state).catch(()=>console.error('Message processing failed'));
+        } else if (state.busy) {
           reply(d, BUSY_TEXT).catch(()=>console.error('Busy reply failed'));
         } else {
-          taskBusy = true;
-          handle(d).catch(()=>console.error('Message processing failed')).finally(()=>{ taskBusy = false; });
+          state.busy = true;
+          handle(d, state).catch(()=>console.error('Message processing failed')).finally(()=>{ state.busy = false; });
         }
-      } else if (taskBusy) {
+      } else if (state.busy) {
         reply(d,BUSY_TEXT).catch(e=>console.error('Busy reply failed'));
       } else {
-        taskBusy = true;
-        handle(d).catch(e=>console.error('Message processing failed')).finally(()=>{ taskBusy = false; });
+        state.busy = true;
+        handle(d, state).catch(e=>console.error('Message processing failed')).finally(()=>{ state.busy = false; });
       }
     }
   });
@@ -902,7 +967,9 @@ function scheduleConnect(attempt = 0) {
 // A scheduled unit runs this same file with --notify and PI_NOTIFY_TEXT, so the
 // sender is the bridge itself rather than a second implementation.
 if (typeof module !== 'undefined' && typeof require !== 'undefined' && require.main === module && process.argv.includes('--notify') && process.env.PI_NOTIFY_TEXT) {
-  notifyActive(process.env.PI_NOTIFY_TEXT)
+  // A scheduled reminder carries the chat that asked for it, so it does not ring in
+  // the owner's window; without one it is the single-account case.
+  notifyActive(process.env.PI_NOTIFY_TEXT, process.env.PI_NOTIFY_CHAT)
     .then(()=>process.exit(0))
     .catch(err=>{ console.error('Scheduled send failed: ' + (err && err.message ? err.message.slice(0, 20) : 'error')); process.exit(1); });
 } else {

@@ -23,26 +23,35 @@ function splitText(text) {
   for (let i = 0; i < chars.length; i += MAX_CHARS) chunks.push(chars.slice(i, i + MAX_CHARS).join(''));
   return chunks.length ? chunks : [''];
 }
-function createHandler({owner, ask, send, status, newSession, model, builtin, decide = () => false, prompted = () => false}) {
+// `users` is the whitelist the bridge read at start: the owner plus whoever the
+// platform config names. Everything a conversation owns is reached through the
+// message, because several accounts share one poll loop but not one child.
+function createHandler({users = [], ask, send, status, newSession, model, builtin, decide = () => false, prompted = () => false, unknown = () => {}}) {
   const askWithProgress = async (run, msg) => {
-    const progress = new ProgressTurn(text => (prompted() ? undefined : send(msg, text))).start();
+    const progress = new ProgressTurn(text => (prompted(msg) ? undefined : send(msg, text))).start();
     try { return await run(); } finally { progress.stop(); }
   };
   return async msg => {
-    if (!owner || msg.from_user_id !== owner || msg.group_id || msg.message_type !== 1 || !msg.context_token) return;
+    if (!msg || msg.group_id || msg.message_type !== 1 || !msg.context_token) return;
+    // An unlisted account is dropped without a reply; the bridge logs its id once so
+    // the whitelist can be filled in.
+    if (!users.includes(msg.from_user_id)) {
+      if (msg.from_user_id) unknown(msg.from_user_id);
+      return;
+    }
     const items = msg.item_list || [];
     if (!items.length || items.some(item => item.type !== 1)) return;
     const text = items.map(item => item.text_item?.text || '').join('\n').trim();
-    if (!text || decide(text)) return;
+    if (!text || decide(text, msg)) return;
     // Pi's builtin commands (/session, /thinking, /name ...) are dispatched by the
     // terminal and by nothing over RPC: `builtin` answers those, and returns null for
     // text that is not one of them.
-    const answered = builtin ? await builtin(text) : null;
+    const answered = builtin ? await builtin(text, msg) : null;
     const answer = text === '/status' && status ? await status()
-      : text === '/new' && newSession ? await newSession()
+      : text === '/new' && newSession ? await newSession(msg)
       // /model is answered here because Pi's own /model is an interactive selector:
       // the bridge asks the child for the list and the switch over RPC.
-      : /^\/model(\s|$)/.test(text) && model ? await model(text.replace(/^\/model\s*/, '').trim())
+      : /^\/model(\s|$)/.test(text) && model ? await model(text.replace(/^\/model\s*/, '').trim(), msg)
       : answered !== null && answered !== undefined ? answered
       // Anything left that looks like a command is not one this bridge has: it is
       // answered here so it never reaches the model as a task.

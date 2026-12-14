@@ -226,18 +226,16 @@ QQ 用文字回复：
 
 请求失败时不需要手动 /reload：桥接会丢弃那个子进程，下一条消息自动用新进程。
 
-## 给别人用（仅 Telegram）
+## 给别人用
 
-名单在服务器上改，不在聊天里：到 Pi 本机终端执行。
+名单在服务器上改，不在聊天里。三个平台都支持，差别只在 ID 的形状：
 
-```
-/tg useradd 123456789     # 加进可用名单，然后重启 telegram 服务
-/tg useradd               # 看当前名单
-```
+- Telegram（数字 ID）：在 Pi 本机终端执行 `/tg useradd 123456789`，它会写进 `platforms.json` 的 `telegram.user_ids` 并重启 telegram 服务；`/tg useradd` 不带参数看当前名单。
+- QQ（openid）和微信（from_user_id）：手动在 `platforms.json` 的 `qq.user_ids` / `weixin.user_ids` 里加一项，再重启对应服务。
 
-不知道对方的数字 ID：让他先给机器人发一条消息（不会得到回复），`journalctl -u pi-telegram` 里会出现 `忽略未授权账号 <数字>`，那个数字就是。
+不知道对方的 ID：让他先给机器人发一条消息（不会得到回复），`journalctl -u pi-telegram`（或 `pi-qq`、`pi-weixin`）里会出现 `忽略未授权账号 <id>`，那个就是。
 
-每个名单里的人有自己的会话和子进程，忙碌、待处理文件、审批按钮互不影响；`/update` 和 `/restart` 仍然只有主人能用。取消某人：把 ID 从 `platforms.json` 的 `telegram.user_ids` 里删掉并重启服务。
+每个名单里的人有自己的会话和子进程，忙碌、待处理文件、审批按钮互不影响；`/update` 和 `/restart` 仍然只有主人能用。取消某人：把 ID 从 `user_ids` 里删掉并重启服务。
 
 ## 消息处理顺序
 
