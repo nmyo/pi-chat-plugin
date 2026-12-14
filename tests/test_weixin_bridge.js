@@ -14,24 +14,25 @@ test('only authorized private text reaches Pi and reply goes to sender', async (
   assert.deepEqual(replies,[['owner','answer']]);
 });
 
-test('every listed account is answered, in its own conversation', async () => {
-  // One bot, several people: the answer goes back to whoever asked, and the prompt
-  // reaches the model unchanged. Both ids are in the flat config list, which is the
-  // only thing that changed for an install that had one account.
+test('a bot answers the account that scanned it, and only that one', async () => {
+  // 微信不是“一个机器人一份名单”：一个账号对应一个机器人，桥接传进来的 users 就是
+  // 那个账号的 owner。所以第二个人在这里不是“名单里没写”，而是根本没这个机器人——
+  // 要服务他就得再扫一次码，那是另一个账号、另一个进程内的另一套状态。
   const prompts = [], replies = [];
-  const handle = createHandler({users:['owner', 'guest'], ask:async (text, msg) => {
+  const handle = createHandler({users:['wxid_owner'], ask:async (text, msg) => {
     prompts.push(text); return 'answer for ' + msg.from_user_id;
   }, send:async (msg, text) => replies.push([msg.from_user_id, text])});
   const msg = from => ({from_user_id:from, message_type:1, context_token:'ctx-' + from, item_list:[{type:1, text_item:{text:'hello'}}]});
-  await handle(msg('owner'));
-  await handle(msg('guest'));
-  assert.deepEqual(prompts, ['hello', 'hello']);
-  assert.deepEqual(replies, [['owner', 'answer for owner'], ['guest', 'answer for guest']]);
+  await handle(msg('wxid_owner'));
+  await handle(msg('wxid_guest'));
+  assert.deepEqual(prompts, ['hello'], 'the scanned account is the only one served');
+  assert.deepEqual(replies, [['wxid_owner', 'answer for wxid_owner']]);
 });
 
-test('an account that is not listed is dropped and its id is reported once', async () => {
-  // The bridge never answers an unknown account; the journal gets the id, because
-  // that is what an operator has to add to user_ids.
+test('an account that is not the scanned one is dropped and its id is reported once', async () => {
+  // The journal gets the id because that is the only way the operator learns that
+  // somebody else's account is talking to this bot; there is no whitelist to add it
+  // to -- the fix is a second scan, not a config edit.
   const seen = [], asked = [];
   const handle = createHandler({users:['owner'], ask:async text => asked.push(text), send:async()=>{}, unknown:id => seen.push(id)});
   const msg = from => ({from_user_id:from, message_type:1, context_token:'ctx', item_list:[{type:1, text_item:{text:'hello'}}]});
@@ -43,8 +44,8 @@ test('an account that is not listed is dropped and its id is reported once', asy
 });
 
 test('an approval answer is only a decision for the chat that was asked', async () => {
-  // Date: the decision callback sees the message, so the guest answering "同意"
-  // cannot approve the owner's command -- each conversation has its own child.
+  // Date: the decision callback sees the message, so another id answering "同意"
+  // cannot approve the owner's command -- the decision is keyed by the chat.
   const decisions = [];
   const handle = createHandler({users:['owner', 'guest'], ask:async () => new Promise(() => {}), send:async()=>{},
     decide:(text, msg) => { decisions.push([msg.from_user_id, text]); return text === '同意'; }});

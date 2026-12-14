@@ -14,6 +14,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const {config, readSettings} = require('../lib/config');
+const {readAccounts} = require('../lib/weixin-accounts');
 const diagnose = require('../lib/diagnose');
 
 const ROOT = path.join(__dirname, '..');
@@ -192,9 +193,26 @@ async function selftestCommand(options) {
       entries.push({platform, started: false, reason: `未知平台 ${platform}`});
       continue;
     }
-    if (platform === 'weixin' && settings.weixin?.state_dir && fs.existsSync(path.join(settings.weixin.state_dir, 'bridge.lock'))) {
-      entries.push({platform, started: false, reason: '微信状态目录中存在桥接锁；请先确认服务已停止并检查残留锁，再运行自检'});
-      continue;
+    // 每个微信账号有自己的状态目录和自己的锁：只查平台段上的 state_dir 会在多账号
+    // 时看不到另一个机器人已经有一个进程在跑。
+    if (platform === 'weixin') {
+      let states = [];
+      try { states = readAccounts(settings.weixin).map(entry => entry.state_dir); }
+      catch (error) {
+        // 没有账号就没有目录可查，也没有东西可启动：让它去 spawn 只会得到同一句错误
+        // 加上一个退出码，自检的用处是提前说清楚哪里要改。
+        entries.push({platform, started: false, reason: `微信账号读不出来：${error.message}`});
+        continue;
+      }
+      if (!states.length) {
+        entries.push({platform, started: false, reason: '微信还没有绑定账号：在本机终端用 /wx 扫码绑定一个'});
+        continue;
+      }
+      const locked = states.find(dir => fs.existsSync(path.join(dir, 'bridge.lock')));
+      if (locked) {
+        entries.push({platform, started: false, reason: `微信账号状态目录 ${locked} 中存在桥接锁；请先确认服务已停止并检查残留锁，再运行自检`});
+        continue;
+      }
     }
     const script = platform === 'telegram'
       ? [config.python, path.join(ROOT, 'bridges', 'telegram.py')]

@@ -8,51 +8,49 @@ const {config,readSettings}=require('../lib/config');
 const {createHandler,splitText}=require('./weixin-core');
 const {WeixinPi}=require('./weixin-rpc');
 const {acquire}=require('./weixin-lock');
+const {poll}=require('./weixin-poll');
+const {readAccounts}=require('../lib/weixin-accounts');
 const {validateCredentialPath}=require('../lib/credentials');
-const {allowedUsers, chatToken, unknownTracker, ChatStates}=require('../lib/chat-state');
+const {unknownTracker, ChatStates}=require('../lib/chat-state');
 const modelCommand=require('../lib/model-command');
 const builtinCommand=require('../lib/builtin-command');
 const REPLIES=require('../shared/replies.json');
 const ROOT=path.join(__dirname,'..');
-async function main() {
-  const settings=readSettings(), platform=settings.weixin;
-  if(!platform?.account_file || !platform?.session_dir || !platform?.state_dir) throw Error('微信配置缺少 account_file、session_dir 或 state_dir，请查阅 README。');
-  const account=JSON.parse(fs.readFileSync(validateCredentialPath(config.agentDir,platform.account_file),'utf8'));
-  if(!account.owner || !account.token || !account.baseUrl) throw Error('微信账号文件不完整，请先扫码绑定。');
-  fs.mkdirSync(platform.state_dir,{recursive:true,mode:0o700});
-  const cursorPath=path.join(platform.state_dir,'cursor.json');
-  const api=await import('./weixin-api.mjs');
-  const release=acquire(platform.state_dir);
-  const abort=new AbortController(); const active=new Set();
-  // One account is reachable by several people; the owner stays allowed without
-  // being listed, so a single-account install keeps its configuration.
-  let users;
-  try { users=allowedUsers(platform,account.owner,'weixin'); }
-  catch (error) { console.error(`[weixin] ${error.message}`); process.exitCode=1; return; }
-  const MULTI=users.length>1;
-  // One child, one session directory and one busy flag per conversation. Held at
-  // module level they were shared: a second account resumed the first account's
-  // conversation, and its message was refused while that turn ran.
+
+// 一个微信账号就是一个机器人：这份账号文件带的是那次扫码得到的 token 和 owner，不
+// 是"一个机器人服务的人名单"。所以这里一个账号建一个轮询、一个会话目录、一个子进程
+// 池；配置里有几个账号就起几个，全都跑在同一个进程、同一个 systemd 单元里。
+function openAccount(entry, {api, abort}) {
+  const account=JSON.parse(fs.readFileSync(validateCredentialPath(config.agentDir,entry.account_file),'utf8'));
+  if(typeof account.owner!=='string' || !account.owner || !account.token || !account.baseUrl) {
+    throw Error(`微信账号文件 ${entry.account_file} 不完整，请在本机终端用 /wx 重新扫码绑定。`);
+  }
+  fs.mkdirSync(entry.session_dir,{recursive:true,mode:0o700});
+  fs.mkdirSync(entry.state_dir,{recursive:true,mode:0o700});
+  // Two processes on one account would answer the same message twice and fight over
+  // the cursor; the lock is per account, not per process.
+  const release=acquire(entry.state_dir);
+  const cursorPath=path.join(entry.state_dir,'cursor.json');
+  const users=[account.owner];
+  // The bot only ever talks to the account that scanned it, so every conversation is
+  // that account and the pool holds one child. It stays a pool because closing and
+  // replumbing the child is what /new and shutdown need.
   const states=new ChatStates({
-    max:3,
+    max:1,
     create:id=>{
       const chat={id,busy:false,context:undefined,prompted:false};
       chat.pi=new WeixinPi({
         spawn:()=>{
           const env={...process.env};
-          // One account keeps the old flat session directory, including the
-          // conversation it already has.
-          if(MULTI) env.PI_CHAT_USER=chatToken(id);
+          // 这个 bot 的会话目录就写在账号条目里：同一个进程里的另一个 bot 有另一个。
+          env.PI_SESSION_DIR=entry.session_dir;
           return spawn(config.node,[path.join(ROOT,'pi-launch.js'),'weixin'],{cwd:ROOT,stdio:['pipe','pipe','ignore'],env});
         },
-        // The prompt belongs to the conversation that started the turn: it goes back
-        // to that chat, and only that chat can answer it.
         sendApproval:async text=>{chat.prompted=true;if(!chat.context) throw Error('no context');await send(chat.context,text);},
       });
       return chat;
     },
     dispose:chat=>chat.pi.close(),
-    // A child with a request in flight owns the answer someone is waiting for.
     active:chat=>chat.busy||Boolean(chat.pi.pending||chat.pi.approval),
   });
   const stateOf=msg=>states.get(msg.from_user_id);
@@ -87,18 +85,43 @@ async function main() {
     if(!snapshot) return REPLIES.backend_down;
     return modelCommand.answer({replies:REPLIES,snapshot,argument,setModel:(provider,id)=>chat.pi.setModel(provider,id)});
   }});
-  for(const signal of ['SIGTERM','SIGINT','SIGHUP']) process.once(signal,()=>abort.abort());
-  let cursor='';
-  try {
-    try {cursor=JSON.parse(fs.readFileSync(cursorPath,'utf8')).cursor||'';} catch(e) {if(e.code!=='ENOENT') throw e;}
-    console.log('[weixin] 桥接已启动');
-    while(!abort.signal.aborted) {
-      let batch;
-      try {batch=await api.getUpdates(account,cursor,abort.signal);} catch {if(abort.signal.aborted) break; console.error('[weixin] 接收失败，5 秒后重试'); await new Promise(resolve=>setTimeout(resolve,5000));continue;}
-      if(typeof batch.get_updates_buf==='string') {const tmp=path.join(platform.state_dir,`cursor.${process.pid}.tmp`);fs.writeFileSync(tmp,JSON.stringify({cursor:batch.get_updates_buf}),{mode:0o600,flag:'wx'});fs.renameSync(tmp,cursorPath);cursor=batch.get_updates_buf;}
-      for(const msg of batch.msgs||[]) {const task=handler(msg).catch(()=>console.error('[weixin] 消息处理或回复失败'));active.add(task);task.finally(()=>active.delete(task));}
-    }
-  } finally {abort.abort();for(const chat of states.all()) chat.pi.close();await Promise.allSettled([...active]);release();}
+  return {
+    owner:account.owner,
+    // 收消息、存光标、分发。账号之间唯一的共享是这个进程本身。
+    run:()=>poll({account,cursorPath,api,onMessage:handler,abort,log:(message)=>console.error(`[weixin] ${message}`)}),
+    close:()=>{try {for(const chat of states.all()) chat.pi.close();} finally {release();}},
+  };
 }
-if(require.main===module) main().catch(()=>{console.error('[weixin] 启动失败：请检查平台配置、账号文件和状态目录');process.exitCode=1;});
-module.exports={main};
+
+// `api` 和 `abort` 可以注入，测试才能在不开真实网络、不依赖信号的前提下走完整个启动
+// 流程：这里最容易出错的地方恰恰是"配置里有三个账号时是不是三个都起来了"。
+async function main({api: injectedApi, abort: injectedAbort} = {}) {
+  const settings=readSettings(), platform=settings.weixin;
+  let entries;
+  try { entries=readAccounts(platform); }
+  catch (error) { console.error(`[weixin] ${error.message}`); process.exitCode=1; return; }
+  const api=injectedApi || await import('./weixin-api.mjs');
+  const abort=injectedAbort || new AbortController();
+  const servers=[];
+  try {
+    // Everything is opened before anything starts listening: an account whose file is
+    // missing should stop the service from claiming it is ready, not leave the other
+    // accounts half-served with a silent gap.
+    for(const entry of entries) servers.push(openAccount(entry,{api,abort}));
+  } catch (error) {
+    for(const server of servers) server.close();
+    console.error(`[weixin] ${error.message}`);
+    process.exitCode=1;
+    return;
+  }
+  console.log(`[weixin] 桥接已启动（${servers.length} 个账号）`);
+  try { await Promise.all(servers.map(server=>server.run())); }
+  finally { for(const server of servers) server.close(); }
+}
+
+if(require.main===module) {
+  const abort=new AbortController();
+  for(const signal of ['SIGTERM','SIGINT','SIGHUP']) process.once(signal,()=>abort.abort());
+  main({abort}).catch(()=>{console.error('[weixin] 启动失败：请检查平台配置、账号文件和状态目录');process.exitCode=1;});
+}
+module.exports={main,openAccount};

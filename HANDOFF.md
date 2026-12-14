@@ -22,7 +22,9 @@ agent 无法替你做的事只有一件——它不能凭空得到凭据。
 
 `user_id` / `openid` 是**白名单**：只有这个账号发消息机器人会理，其他账号的消息不回复。这是唯一的身份验证，填错了就等于机器人对你不响应。
 
-三个平台都可以再允许几个人一起用：在对应平台段的 `user_ids` 里列出额外的账号（`telegram` 是数字 ID、`qq` 是 openid、`weixin` 是 from_user_id；凭据里的账号不用重复）。每人一个独立的子进程和会话，忙碌、待处理文件、审批按钮互不影响。名单里所有人平等，没有管理员账号，`/update` 和 `/restart` 谁都能用。加账号写进 `user_ids` 再重启；查看和移除用本机终端的 `/tg`、`/qq`、`/wx` 的 `user` / `deluser`。详见 `docs/features.md` 第 14 节。
+Telegram 和 QQ 是一个机器人服务几个人：在对应平台段的 `user_ids` 里列出额外的账号（`telegram` 是数字 ID、`qq` 是 openid；凭据里的账号不用重复）。每人一个独立的子进程和会话，忙碌、待处理文件、审批按钮互不影响。名单里所有人平等，没有管理员账号，`/update` 和 `/restart` 谁都能用。加账号写进 `user_ids` 再重启；查看和移除用本机终端的 `/tg`、`/qq` 的 `user` / `deluser`。详见 `docs/features.md` 第 14 节。
+
+微信是一个账号对应一个机器人，没有名单：要给第二个人用，就在他的微信上再发一次 `/wx` 扫码，配置里多一条 `weixin.accounts`（自己的 `session_dir` 和 `state_dir`），同一个 `pi-weixin` 服务里跑几台机器人。`/wx user` 列账号，`/wx deluser <账号ID>` 删一台，最后一台不能删。旧的单账号顶层写法仍然有效。
 
 拿 token 的地方：Telegram 找 [@BotFather](https://t.me/BotFather)，`/newbot` 走完流程就给你。QQ 在 QQ 开放平台的机器人管理后台。
 

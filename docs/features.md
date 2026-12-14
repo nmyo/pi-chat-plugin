@@ -14,13 +14,13 @@
 
 本机终端输入凭据时以 `*` 遮蔽显示。凭据目录默认在 Pi agent 目录的 `chat-bridge/credentials/`，目录权限 700、文件权限 600；审批门禁拒绝直接读取或修改该目录中的凭据。`/qq`、`/tg`、`/wx` 扩展命令仅供交互式本机终端，不能通过 RPC 平台调用；QQ 和 Telegram 各用一个文件原子替换凭据；从旧格式切换后，仅清理统一目录内未被其他平台引用的旧普通文件。保存后尝试启动或重启对应桥接。测试：`tests/test_credentials.js`、`tests/test_credential_commands.js`、`tests/test_credentials_terminal.js`。用 `pi install` 安装后自动发现扩展；运行中的终端执行 `/reload` 后可使用。隔离安装和 RPC 命令发现测试：`tests/test_pi_package_install.py`。
 
-本机 Pi 终端可用 `/tg start|stop`、`/qq start|stop`、`/wx start|stop` 控制对应 systemd 服务，用 `/tg user` 看哪些账号被允许（加账号写 `user_ids`，见第 14 节）；首次设置凭据后尝试创建并启动服务，要求系统管理员权限。测试：`tests/test_service_manager.js`。
+本机 Pi 终端可用 `/tg start|stop`、`/qq start|stop`、`/wx start|stop` 控制对应 systemd 服务，用 `/tg user` 看哪些账号被允许（Telegram、QQ 加账号写 `user_ids`，微信是一账号一机器人、再扫码即新增，见第 14 节）；首次设置凭据后尝试创建并启动服务，要求系统管理员权限。测试：`tests/test_service_manager.js`。
 
 **审批门禁只在桥接里生效**：桥接启动 Pi 时会设置 `PI_PLATFORM`，门禁据此注册处理器；交互式终端没有该变量，门禁不注册任何处理器，否则在拿不到审批通道的情况下会拦下用户自己的每个工具调用。测试：`tests/test_approval_gate.mjs` 的「registers nothing outside a bridge」。
 
 ## 微信桥接
 
-微信桥接通过独立进程、独立会话和 Pi RPC 接收绑定者的私聊文本；支持 `/status`、`/new`、`/model`、`/thinking` 和 `/name`，未支持的斜杠命令直接提示，不交给模型。微信暂不支持定时任务，不能回退到其他平台发送；`/status` 使用共享系统状态实现，不调用模型。审批请求通过微信送达，授权回复只处理当前待审批请求。消息游标先于执行保存，崩溃可能丢失未处理消息；暂不支持附件及其他平台完整命令。通过 Pi 本机终端的 `/wx` 扫码绑定或重新绑定；重新绑定在扫码成功后原子替换现有账号文件，失败时保留原文件，但微信侧可能已使旧绑定失效。旧的独立扫码入口已停用。测试：`tests/test_weixin_bridge.js`、`tests/test_weixin_rpc.js`、`tests/test_weixin_login.js`。
+微信桥接通过独立进程、独立会话和 Pi RPC 接收绑定者的私聊文本；支持 `/status`、`/new`、`/model`、`/thinking` 和 `/name`，未支持的斜杠命令直接提示，不交给模型。微信暂不支持定时任务，不能回退到其他平台发送；`/status` 使用共享系统状态实现，不调用模型。审批请求通过微信送达，授权回复只处理当前待审批请求。消息游标先于执行保存，崩溃可能丢失未处理消息；暂不支持附件及其他平台完整命令。通过 Pi 本机终端的 `/wx` 扫码绑定：一个微信账号对应一个机器人，每次扫码新增一个账号（新的账号文件、自己的会话目录和状态目录），已有的不动，同一个 `pi-weixin` 进程里一起跑；扫码失败不写配置。旧的独立扫码入口已停用。多账号的配置形状和删除方式见第 14 节。测试：`tests/test_weixin_bridge.js`、`tests/test_weixin_accounts.js`、`tests/test_weixin_rpc.js`、`tests/test_weixin_login.js`。
 
 ## 1. 文字对话
 
@@ -293,7 +293,7 @@
 | `init --json` | 探测本机路径写配置骨架 | 不覆盖已有文件（除非 `--force`）；不生成任何凭据值，`user_id` 写 0 当占位 |
 | `selftest --json` | 真启动桥接并观察几秒；默认包含已配置的微信 | 只证明「进程能起来」，不证明端到端收发；跑完不留进程。微信锁存在时不启动第二个实例并报告未验证；确认服务停止及锁状态后再测。桥接启动依赖系统 `flock`，可自动恢复 PID 不存在的残留锁，但 PID 存在或锁内容无效时保守拒绝启动 |
 
-`--platform telegram|qq|weixin` 可限定范围。**必须找人的三件事**：申请凭据（BotFather / QQ 开放平台）、填写凭据值、决定授权白名单——`needs_human` 会精确点名。白名单的具体行为与格式见第 14 节。
+`--platform telegram|qq|weixin` 可限定范围。**必须找人的三件事**：申请凭据（BotFather / QQ 开放平台）、填写凭据值、决定授权白名单——`needs_human` 会精确点名。Telegram 与 QQ 的白名单、微信的多账号（一个微信账号一个机器人）见第 14 节。
 
 对应测试：`tests/test_cli_agent.py`（19 项，驱动真实 CLI 子进程）、`tests/test_agent_setup_doc.py`（13 项，把 `docs/agent-setup.md` 的承诺与真实输出比对，含 `package.json` 的 `pi.extensions` 清单）、`tests/test_startup_config.py`（7 项，未配置主机给一行提示而不是栈追踪）。
 
@@ -306,9 +306,12 @@
 
 ## 14. 多个账号
 
-**触发**：在 `platforms.json` 对应平台段里列出额外允许的账号——`telegram.user_ids`（数字 ID）、`qq.user_ids`（openid）、`weixin.user_ids`（from_user_id）。凭据里配置的那个账号总能用，不用写进列表。
+两个平台一种形状，微信是另一种，因为平台本身不一样：
 
-**行为**（三个平台一致）：
+- **Telegram、QQ：一个机器人，服务几个人。** 触发方式是在 `platforms.json` 对应平台段里列出额外允许的账号——`telegram.user_ids`（数字 ID）、`qq.user_ids`（openid）。凭据里配置的那个账号总能用，不用写进列表。
+- **微信：一个账号对应一个机器人。** 扫码拿到的 token 和 owner 就是那个微信账号本身，机器人没有「还可以回答别人」这一层；而且一个 `state_dir` 上的锁只允许一个桥接进程（锁文件就在那台机器人的状态目录里），所以两台机器人也不能挤进同一个状态目录。于是微信的配置是一份账号列表 `weixin.accounts: [{account_file, session_dir, state_dir}, …]`，一个桥接进程里跑几台机器人，每台自己的会话目录、状态目录、游标和锁。**`weixin.user_ids` 不再存在**：写了它桥接直接报错，提示改用 `/wx` 再扫码——两块重叠的「谁可以说话」只会让人以为不扫码也能放人进来。
+
+**行为**（Telegram、QQ）：
 - 只有名单里的账号得到回复。名单外的账号不处理，只在 journal 留一行 `忽略未授权账号 <id>`——只记 ID，不记名字，方便把 ID 加进名单。
 - 每个账号一条 Pi 子进程，会话目录是 `session_dir/<id>`：共用同一个目录时 `--continue` 会续到别人刚写的会话。会话目录名不合法时用 ID 的摘要，不把两个 ID 归一成同一个目录。
 - 忙碌状态、待处理附件、审批按钮、进度提示、输入中指示全部按会话隔离。一个人跑长任务时，另一个人照常提问，不会再收到「上一个任务还没结束」。
@@ -317,19 +320,26 @@
 - 子进程上限 3 个：到上限时结束最久没用的**空闲**子进程，正在跑的不动；正好在处理这条消息的那个进程永远不动。空闲的子进程本来也会自己退出（见第 9 节）。上限是内存保护，不是排队，所以第 4 个人照样有回答。
 - 只认私聊：Telegram 认 `from.id == chat.id`，微信过滤 `group_id`，QQ 只收 C2C 事件。
 
+**行为**（微信，逐条仍有，但主语是「这台机器人」）：
+- 每台机器人只回答扫码那个账号，别人的消息不处理、只在 journal 留一行 `忽略未授权账号 <id>`。想让第二个人用，只能再扫一次码——那是另一台机器人，有自己的一份会话目录和游标，两边的对话不会混。
+- 每台机器人一个 Pi 子进程上限、一份忙碌状态、一份待处理附件、一套审批按钮，和第 9 节的空闲退出一致；一台在跑长任务不影响另一台。
+- 桥接启动时先把所有账号都打开成功（读到 owner、建好两个目录、拿到锁）才开始收消息；任何一个账号的文件坏了就整体退出 1，不会带着半套配置跑。
+
 **添加与移除**：都在 Pi 本机终端里做，不在聊天里——放谁进来决定谁能以 root 身份驾驶这台机器，不该是聊天窗口里能按的按钮。三个平台的命令形状一样，只是平台前缀不同。
 
-- 加账号没有子命令：和第一次设置一样，把账号写进 `platforms.json` 对应段的 `user_ids`（多选题，但写的动作只有这一个），再重启对应服务让桥接重新读名单。`/tg`、`/qq`、`/wx` 后面跟字就是打错了，会给出用法并指出账号写在哪个字段，不写文件、不重启。
-- `/tg deluser <ID>`、`/qq deluser <ID>`、`/wx deluser <ID>`：从名单里删掉并重启；不在名单里的 ID 如实说没东西可删、不重启；凭据里配置的账号不在名单里，删它等于换人，直接拒绝并说明要改凭据。
-- `/tg user`、`/qq user`、`/wx user`：列出当前名单和凭据里的账号，不做任何改动，也不需要管理员权限。
+- **Telegram、QQ 加账号没有子命令**：和第一次设置一样，把账号写进 `platforms.json` 对应段的 `user_ids`（多选题，但写的动作只有这一个），再重启对应服务让桥接重新读名单。`/tg`、`/qq` 后面跟字就是打错了，会给出用法并指出账号写在哪个字段，不写文件、不重启。
+- **微信加机器人也没有子命令**：再发一次 `/wx` 扫码，扫完就把新账号追加进 `weixin.accounts`（新账号的文件名每次不同，不覆盖正在跑的那台），提示里会说现在共几台。
+- `/tg deluser <ID>`、`/qq deluser <ID>`：从名单里删掉并重启；不在名单里的 ID 如实说没东西可删、不重启；凭据里配置的账号不在名单里，删它等于换人，直接拒绝并说明要改凭据。
+- `/wx deluser <账号ID>`：删掉的是一整台机器人（账号条目连着它的两个目录），只留文件本身，提示里给出文件路径以便再扫或归档；不在已绑定账号里的 ID 不重启；**最后一台不能删**——删完服务就没有机器人可跑。
+- `/tg user`、`/qq user` 列出当前名单和凭据里的账号，`/wx user` 列出已绑定的微信账号（几台机器人、各自的账号 ID）；都不做改动，也不需要管理员权限。
 - 不带子命令时行为不变：`/tg` 问 token 和账号，`/qq` 问 AppID、AppSecret 和 openid，`/wx` 出扫码链接。`deluser` 少了 ID 或多了参数时给出用法，不改文件。
 - 旧写法 `userdel` / `list` 仍被接受，效果相同——改名不该让已经形成习惯的人撞墙。
-- 参数不是账号形状时给出找 ID 的方法（QQ、微信是 `journalctl -u pi-qq` / `pi-weixin` 里的 `忽略未授权账号 <id>`），不改文件；`user_ids` 格式不对或还没读到账号时直接报错，不改文件。
-- 聊天里没有加账号的命令，也没有 `/adduser`：这不是客人能看见的按钮，改名单只在服务器上进行。
+- 参数不是账号形状时给出找 ID 的方法（Telegram、QQ 是 `journalctl -u pi-telegram` / `pi-qq` 里的 `忽略未授权账号 <id>`；微信不靠日志，`/wx user` 就列着），不改文件；`user_ids` / `weixin.accounts` 格式不对时直接报错，不改文件。
+- 聊天里没有加账号的命令，也没有 `/adduser`：这不是客人能看见的按钮，改名单、加机器人都只在服务器上进行。
 
-**边界**：名单里所有人权限相同，都以 root 执行，没有主人/客人之分，也没有只属于某个账号的命令；这是白名单本身的风险，代码不做进一步限制——别把不认识的人加进来。格式错误（不是列表、项不是字符串、含空白或超长）时桥接一行提示后退出 1，不会悄悄丢掉那条 ID。三个平台的格式错误都另有 `doctor` 检查（阻断项）。配置字段见 `docs/deployment.md` 第 3 节。
+**边界**：名单里所有人权限相同，都以 root 执行，没有主人/客人之分，也没有只属于某个账号的命令；这是白名单本身的风险，代码不做进一步限制——别把不认识的人加进来。格式错误（不是列表、项不是字符串、含空白或超长）时桥接一行提示后退出 1，不会悄悄丢掉那条 ID；`weixin.accounts` 里写坏的条目会点名是第几个账号的哪个字段。两处格式错误都另有 `doctor` 检查（阻断项，两台机器人共用 `state_dir` 也算错）。配置字段见 `docs/deployment.md` 第 3 节。
 
-**测试**：`tests/test_telegram_multi.py`（别人忙时不受影响、各自一个子进程和一份会话目录、陌生人被忽略、任何被允许的账号都能重启或更新、按钮跨会话无效、附件待处理不跨会话、到上限只淘汰最久没用的空闲子进程）、`tests/test_qq_gateway.js`（第二个账号各自一个子进程、忙碌互不影响、陌生人被忽略、转发来的审批请求无效、`/restart` 与 `/update` 任何被允许的账号都能用）、`tests/test_weixin_bridge.js`（名单内各自回复本人、名单外不处理且报告 ID、审批只对提问的会话生效）、`tests/test_credential_args.mjs`（终端上打错子命令给出用法而不是去问凭据、空参数仍去问凭据/扫码）、`tests/test_chat_state.js`（ID 到目录名的映射不会撞车、名单格式错、只淘汰空闲会话）、`tests/test_whitelist_commands.js`（三个平台的 deluser/user 走同一套解析：写盘后重启、凭据里的账号与不在名单里的不重启、拒绝非法 ID 且不改文件、非 root 不能删但能看、`adduser` 只给用法、旧写法仍认）、`tests/test_credential_commands.js`（名单从文件读、删除时落盘后权限与其他字段不变、凭据里的账号来自凭据文件、删掉后桥接不再回复）、`tests/test_pi_launch.py`（会话目录按 chat 拆开，非数字的 chat 值也认，路径形状仍被忽略）、`tests/test_schedule_cleanup.mjs`（提醒送到账号本身而不是会话目录名，非数字 id 不交给 notify.py）、`tests/test_notify.py`（`--chat` 路由与格式错误退出 2）、`tests/test_startup_config.py`（名单格式错给一行提示）。
+**测试**：`tests/test_telegram_multi.py`（别人忙时不受影响、各自一个子进程和一份会话目录、陌生人被忽略、任何被允许的账号都能重启或更新、按钮跨会话无效、附件待处理不跨会话、到上限只淘汰最久没用的空闲子进程）、`tests/test_qq_gateway.js`（第二个账号各自一个子进程、忙碌互不影响、陌生人被忽略、转发来的审批请求无效、`/restart` 与 `/update` 任何被允许的账号都能用）、`tests/test_weixin_bridge.js`（扫码那个账号被回复、别人不处理且报告 ID、审批只对提问的会话生效）、`tests/test_weixin_accounts.js`（旧单账号布局仍是一台机器人、`weixin.user_ids` 被拒、坏条目点名第几个账号的哪个字段、两台机器人的目录与游标不会共用、一个桥接进程里开两台各自的锁、同一个状态目录的第二台被拒、一台读失败不影响另一台且不丢游标）、`tests/test_credential_args.mjs`（终端上打错子命令给出用法而不是去问凭据、空参数仍去问凭据/扫码）、`tests/test_chat_state.js`（ID 到目录名的映射不会撞车、名单格式错、只淘汰空闲会话）、`tests/test_whitelist_commands.js`（三个平台的 deluser/user 走同一套解析：写盘后重启、凭据里的账号与不在名单里的不重启、拒绝非法 ID 且不改文件、非 root 不能删但能看、`adduser` 只给用法、旧写法仍认；微信删的是一整台机器人、最后一台被拒、`/wx user` 列账号而不是名单）、`tests/test_credential_commands.js`（名单从文件读、删除时落盘后权限与其他字段不变、凭据里的账号来自凭据文件、删掉后桥接不再回复）、`tests/test_pi_launch.py`（会话目录按 chat 拆开，非数字的 chat 值也认，路径形状仍被忽略）、`tests/test_schedule_cleanup.mjs`（提醒送到账号本身而不是会话目录名，非数字 id 不交给 notify.py）、`tests/test_notify.py`（`--chat` 路由与格式错误退出 2）、`tests/test_startup_config.py`（名单格式错给一行提示）。
 
 ## 数据保留与清理
 

@@ -15,7 +15,10 @@ const piOnPath = () => (process.env.PATH || '').split(path.delimiter).filter(Boo
 const findPi = () => [...piOnPath(), path.join(config.agentDir,'bin','pi')].find(file=>{try {fs.accessSync(file,fs.constants.X_OK); return fs.statSync(file).isFile();} catch {return false;}});
 const common = {node:process.execPath, cli:findPi(), work_dir:require('os').homedir(), agent_dir:config.agentDir, ...overrides, ...(settings.common || {})};
 const directPi = !overrides.cli && !settings.common?.cli;
-const baseSession = settings[platform]?.session_dir;
+// A bridge may know a directory platforms.json does not: WeChat runs one account per
+// scanned bot in one process, so the platform entry has no single session directory
+// and the bridge passes the account's own one in. Nothing else sets this.
+const baseSession = (platform==='weixin' && process.env.PI_SESSION_DIR) || settings[platform]?.session_dir;
 // One Pi child per chat once the bridge allows several accounts: a shared session
 // directory with --continue resumes whichever conversation was written last, which
 // is another person's. A single-account install keeps the old layout untouched.

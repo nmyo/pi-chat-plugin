@@ -102,7 +102,7 @@ git push origin v1.1.0
 
 ## 3. 平台凭据
 
-凭据由 Pi 本机终端命令存放在 agent 目录的 `chat-bridge/credentials/`，`platforms.json` 只记录路径。用 `/tg`、`/qq` 输入凭据或 `/wx` 扫码；输入以星号遮蔽。保存后尝试准备配置并启动或重启对应桥接。重新扫码前停止微信服务，旧绑定可能失效。
+凭据由 Pi 本机终端命令存放在 agent 目录的 `chat-bridge/credentials/`，`platforms.json` 只记录路径。用 `/tg`、`/qq` 输入凭据或 `/wx` 扫码；输入以星号遮蔽。保存后尝试准备配置并启动或重启对应桥接。微信每次扫码都是新增一个机器人（新的账号文件、自己的会话目录和状态目录），已有的账号不受影响，新账号在服务重启后开始收消息。
 
 `platforms.json`：
 
@@ -130,8 +130,24 @@ sudo install -m 600 /dev/null /etc/pi-chat-bridge/platforms.json
 ```
 
 - `/tg` 和 `/qq` 要求输入**授权身份**：只有该账号的私聊会被处理，其他消息一律忽略，务必填对。
-- **多人使用**（三个平台都支持）：在对应平台段加 `"user_ids": [...]`，列出额外允许的账号；凭据里配置的那个账号总能用，不用重复。Telegram 是数字 ID（`[123456789, 987654321]`），QQ 是 openid（`["8A1B2C..."]`），微信是 from_user_id；加账号就是往 `user_ids` 里写一项再重启服务（`systemctl restart pi-telegram` 或 `/tg start` 那套）；本机终端的 `user` 查看当前名单，`deluser` 移除一项并重启（凭据里那个账号删不掉）。每人一个 Pi 子进程和自己的 `session_dir/<id>`，忙碌、待处理附件、审批按钮按会话隔离；名单里所有人平等，`/update` 和 `/restart` 谁都能用。没列进来的账号只在日志里留一行 `忽略未授权账号 <id>`，方便把它加进名单。也可以直接手改 `user_ids` 再重启对应服务。
-- `user_ids` 格式错（写成字符串、项不是字符串、含空白或超长；Telegram 另外不接受 0 和负数）桥接会一行提示后退出 1，不会悄悄丢掉那一项；`doctor` 对三个平台的 `user_ids` 都会检查。改动后重启服务生效，新会话目录会自动创建。
+- **Telegram、QQ 多人使用**：在对应平台段加 `"user_ids": [...]`，列出额外允许的账号；凭据里配置的那个账号总能用，不用重复。Telegram 是数字 ID（`[123456789, 987654321]`），QQ 是 openid（`["8A1B2C..."]`）；加账号就是往 `user_ids` 里写一项再重启服务（`systemctl restart pi-telegram` 或 `/tg start` 那套）；本机终端的 `user` 查看当前名单，`deluser` 移除一项并重启（凭据里那个账号删不掉）。每人一个 Pi 子进程和自己的 `session_dir/<id>`，忙碌、待处理附件、审批按钮按会话隔离；名单里所有人平等，`/update` 和 `/restart` 谁都能用。没列进来的账号只在日志里留一行 `忽略未授权账号 <id>`，方便把它加进名单。也可以直接手改 `user_ids` 再重启对应服务。
+- **微信没有名单，只有账号**：一个微信账号对应一个机器人（扫码拿到的就是那个账号的 token 和 owner），所以加一个机器人就是再发一次 `/wx` 扫码，配置随之变成账号列表，每个账号一条、各有自己的两个目录：
+
+  ```json
+  "weixin": {
+    "accounts": [
+      {"account_file": "/root/.pi/agent/chat-bridge/credentials/weixin-1a2b.json",
+       "session_dir": "/var/lib/pi-chat-bridge/weixin-sessions/weixin-1a2b",
+       "state_dir": "/var/lib/pi-chat-bridge/weixin/weixin-1a2b"},
+      {"account_file": "/root/.pi/agent/chat-bridge/credentials/weixin-3c4d.json",
+       "session_dir": "/var/lib/pi-chat-bridge/weixin-sessions/weixin-3c4d",
+       "state_dir": "/var/lib/pi-chat-bridge/weixin/weixin-3c4d"}
+    ]
+  }
+  ```
+
+  只有一个机器人的旧写法（顶层 `account_file` / `session_dir` / `state_dir`）仍然有效，被当作唯一那个账号，不必手改。`weixin.user_ids` 已经取消：写了它桥接会报错并提示改用 `/wx` 再扫码。两台机器人**不能共用 `state_dir`**（游标和进程锁都会打架），`doctor` 把重复路径判为阻断项。`/wx user` 列已绑定的账号，`/wx deluser <账号ID>` 删掉一台（账号文件保留，路径会打印出来），最后一台不能删。
+- `user_ids` 格式错（写成字符串、项不是字符串、含空白或超长；Telegram 另外不接受 0 和负数）桥接会一行提示后退出 1，不会悄悄丢掉那一项；`doctor` 对 Telegram、QQ 的 `user_ids` 和微信的每个账号都会检查。改动后重启服务生效，新会话目录会自动创建。
 - 各平台的 `session_dir` 必须不同，否则会共用一个会话历史。微信的 `account_file` 由 `/wx` 扫码后写入配置；示例文件名不要求手工创建。
 - `common` 可覆盖 `pi-defaults.json` 的同名键，用于按部署调整而不改文件。
 
@@ -422,7 +438,7 @@ pgrep -af "bridges/telegram.py"
 
 **收不到回复但服务是 active**
 
-确认发消息的账号就是 `user_id` / `user_openid_file` 里配置的身份，或者已经列进对应平台的 `user_ids`（Telegram 数字 ID、QQ openid、微信 from_user_id）。名单外的账号不回复，只在日志里留一行 `忽略未授权账号 <id>`——拿这个 ID 加进名单再重启即可。
+确认发消息的账号就是 `user_id` / `user_openid_file` 里配置的身份，或者已经列进对应平台的 `user_ids`（Telegram 数字 ID、QQ openid）。名单外的账号不回复，只在日志里留一行 `忽略未授权账号 <id>`——拿这个 ID 加进名单再重启即可。微信没有名单：某个账号收不到回复，通常是它压根不在这台机器人的 `accounts` 里，需要在那个账号上再扫码加一台（`/wx user` 看现有账号，`/wx deluser` 删一台）。
 
 **日志里看不到 token**
 

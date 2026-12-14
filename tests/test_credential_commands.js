@@ -99,10 +99,17 @@ test('failed legacy cleanup keeps new configuration usable and reports the failu
  assert.deepEqual(JSON.parse(fs.readFileSync(cfg.credentials_file)),{token:'new',userId:43});
  assert.equal(fs.readFileSync(old,'utf8'),'old');
 });
-test('wechat configuration is checked before scanning',()=>{
+test('wechat preflight accepts a config with no account yet and refuses a broken one',()=>{
+ // 第一次扫码之前配置里本来就没有账号，所以“还没有账号”不是失败；失败的是已经写坏的
+ // accounts，或者还在用已经被去掉的 user_ids。
  const {preflightWeixin}=require('../lib/credentials');
- const root=fs.mkdtempSync(path.join(os.tmpdir(),'pi-creds-')),config=path.join(root,'platforms.json');fs.writeFileSync(config,'{}');
- assert.throws(()=>preflightWeixin({agentDir:root,config}),/会话和状态/);
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'pi-creds-')),config=path.join(root,'platforms.json');
+ fs.writeFileSync(config,'{}');
+ assert.ok(preflightWeixin({agentDir:root,config}).endsWith(path.join('chat-bridge','credentials')));
+ fs.writeFileSync(config,JSON.stringify({weixin:{accounts:'nope'}}),{mode:0o600});
+ assert.throws(()=>preflightWeixin({agentDir:root,config}),/weixin\.accounts/);
+ fs.writeFileSync(config,JSON.stringify({weixin:{account_file:'/nowhere/a.json',user_ids:['wxid_x']}}),{mode:0o600});
+ assert.throws(()=>preflightWeixin({agentDir:root,config}),/user_ids/);
 });
 test('invalid Telegram input leaves existing configuration untouched',()=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'pi-creds-')),config=path.join(root,'platforms.json');fs.writeFileSync(config,'{}');
@@ -171,13 +178,13 @@ test('the whitelist is read from the credentials file when the owner lives there
  assert.deepEqual(platformUsers(config,'telegram').ids,[42]);
  assert.throws(()=>removePlatformUser({config,platform:'telegram',account:42}),/凭据里配置的账号/,'the owner is not in the list');
 });
-test('QQ and WeChat accounts are removed from the same list Telegram uses',()=>{
- // The two platforms name accounts with openids and from_user_ids, not numbers, so the
- // only difference is the shape the list stores -- and the owner still comes from the
- // credentials file, never from the list.
+test('QQ accounts are removed from the same list Telegram uses',()=>{
+ // QQ names accounts with openids, not numbers, so the only difference is the shape the
+ // list stores -- and the owner still comes from the credentials file, never from the
+ // list. WeChat has no list at all (see the account tests below).
  const {removePlatformUser,platformUsers}=require('../lib/credentials');
  const {allowedUsers}=require('../lib/chat-state');
- for(const [platform,accountFile,owner,guest] of [['qq','qq-credentials.json','8A1B2C',"D4E5F6"],['weixin','weixin.json','wxid_owner','wxid_guest']]){
+ for(const [platform,accountFile,owner,guest] of [['qq','qq-credentials.json','8A1B2C',"D4E5F6"]]){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),`pi-add-${platform}-`)),config=path.join(root,'platforms.json');
   const file=path.join(root,accountFile);
   fs.writeFileSync(file,JSON.stringify({owner,token:'t',appid:'a',secret:'s',baseUrl:'u'}));
@@ -199,20 +206,59 @@ test('QQ and WeChat accounts are removed from the same list Telegram uses',()=>{
   assert.deepEqual(allowedUsers(JSON.parse(fs.readFileSync(config,'utf8'))[platform],owner,platform),[owner],'the removed account is no longer answered');
  }
 });
-test('removing the owner is refused and removing an absent account changes nothing',()=>{
- const {removePlatformUser}=require('../lib/credentials');
- const root=fs.mkdtempSync(path.join(os.tmpdir(),'pi-del-')),config=path.join(root,'platforms.json');
- fs.writeFileSync(config,JSON.stringify({weixin:{session_dir:'/st',state_dir:'/sd',account_file:path.join(root,'a.json')},weixin_account:null}),{mode:0o600});
- fs.writeFileSync(path.join(root,'a.json'),JSON.stringify({owner:'wxid_owner',token:'t',baseUrl:'u'}));
- const before=fs.readFileSync(config,'utf8');
- // The owner is not in the list, so a delete aimed at it is a credentials change, not
- // a whitelist edit; doing it here would silently lock the real owner out.
- assert.throws(()=>removePlatformUser({config,platform:'weixin',account:'wxid_owner'}),/凭据里配置的账号/);
- const absent=removePlatformUser({config,platform:'weixin',account:'wxid_nobody'});
- assert.equal(absent.removed,false);
- assert.equal(fs.readFileSync(config,'utf8'),before,'an absent account is not a reason to rewrite');
+test('a scanned wechat account is appended, and the existing one keeps its directories',()=>{
+ // 扫码就是加一个机器人：配置里原有的那个还是原来那个（目录不动，对话不丢），新的
+ // 拿自己的会话目录和状态目录。
+ const {registerWeixin,credentialDirectory}=require('../lib/credentials');
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'pi-wx-add-')),config=path.join(root,'platforms.json'),stateDir=path.join(root,'state');
+ const dir=credentialDirectory(root);
+ const first=path.join(dir,'weixin-1a2b.json');
+ fs.writeFileSync(first,JSON.stringify({owner:'wxid_1',token:'t',baseUrl:'u'}),{mode:0o600});
+ // 没有配置过的情况：第一次扫码得到的就是第一个账号。
+ fs.writeFileSync(config,'{}',{mode:0o600});
+ assert.equal(registerWeixin({agentDir:root,config,file:first,stateDir}).accounts,1);
+ const one=JSON.parse(fs.readFileSync(config,'utf8')).weixin;
+ assert.deepEqual(one.accounts,[{account_file:first,
+  session_dir:path.join(stateDir,'weixin-sessions','weixin-1a2b'),
+  state_dir:path.join(stateDir,'weixin','weixin-1a2b')}]);
+ assert.equal(fs.statSync(config).mode&0o777,0o600,'the file that holds the bots keeps its mode');
+
+ // 已经有一台的安装：原来那台留在原位，新的排在后面。
+ fs.writeFileSync(config,JSON.stringify({weixin:{account_file:'/old/a.json',session_dir:'/keep/sessions',state_dir:'/keep/state'}}),{mode:0o600});
+ const second=path.join(dir,'weixin-3c4d.json');
+ fs.writeFileSync(second,JSON.stringify({owner:'wxid_2',token:'t',baseUrl:'u'}),{mode:0o600});
+ assert.equal(registerWeixin({agentDir:root,config,file:second,stateDir}).accounts,2);
+ const two=JSON.parse(fs.readFileSync(config,'utf8')).weixin;
+ assert.deepEqual(two.accounts[0],{account_file:'/old/a.json',session_dir:'/keep/sessions',state_dir:'/keep/state'},
+  'the legacy trio becomes the first account, with its own directories');
+ assert.equal(two.account_file,undefined,'the old top-level key is not left behind to be read as a second bot');
+ assert.equal(two.accounts[1].account_file,second);
+ assert.equal(two.accounts[1].session_dir,path.join(stateDir,'weixin-sessions','weixin-3c4d'),'a new bot gets its own session directory');
+ assert.equal(two.accounts[1].state_dir,path.join(stateDir,'weixin','weixin-3c4d'),'and its own state directory, so the two cursors cannot mix');
+ assert.throws(()=>registerWeixin({agentDir:root,config,file:second,stateDir}),/已经在配置里/);
 });
-test('a QQ or WeChat id that cannot be an account is rejected before the file is touched',()=>{
+
+test('removing a wechat bot takes the account out and refuses the last one',()=>{
+ const {removeWeixinAccount}=require('../lib/credentials');
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'pi-wx-del-')),config=path.join(root,'platforms.json');
+ const a=path.join(root,'a.json'),b=path.join(root,'b.json');
+ fs.writeFileSync(a,JSON.stringify({owner:'wxid_a',token:'t',baseUrl:'u'}));
+ fs.writeFileSync(b,JSON.stringify({owner:'wxid_b',token:'t',baseUrl:'u'}));
+ fs.writeFileSync(config,JSON.stringify({weixin:{accounts:[
+  {account_file:a,session_dir:'/sa',state_dir:'/da'},
+  {account_file:b,session_dir:'/sb',state_dir:'/db'},
+ ]}}),{mode:0o600});
+ assert.equal(removeWeixinAccount({config,account:'wxid_nobody'}).removed,false,'an absent account is not a reason to rewrite the file');
+ const removed=removeWeixinAccount({config,account:'wxid_b'});
+ assert.equal(removed.removed,true);
+ assert.deepEqual(removed.owners,['wxid_a']);
+ assert.deepEqual(JSON.parse(fs.readFileSync(config,'utf8')).weixin.accounts.map(entry=>entry.account_file),[a],
+  'the whole account goes, not just a name in a list');
+ assert.throws(()=>removeWeixinAccount({config,account:'wxid_a'}),/最后一个微信账号/,
+  'removing the last bot leaves the service with nothing to run, so it is refused');
+ assert.deepEqual(JSON.parse(fs.readFileSync(config,'utf8')).weixin.accounts.length,1);
+});
+test('a QQ id that cannot be an account is rejected before the file is touched',()=>{
  const {removePlatformUser}=require('../lib/credentials');
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'pi-add-token-')),config=path.join(root,'platforms.json');
  fs.writeFileSync(path.join(root,'q.json'),JSON.stringify({owner:'OWNER',appid:'a',secret:'s'}));
@@ -225,7 +271,7 @@ test('a QQ or WeChat id that cannot be an account is rejected before the file is
  assert.throws(()=>removePlatformUser({config,platform:'qq',account:'a b'}),/忽略未授权账号/,
   'the hint says where the real id comes from');
 });
-test('a malformed QQ or WeChat whitelist names the field instead of being ignored',()=>{
+test('a malformed QQ whitelist names the field instead of being ignored',()=>{
  const {removePlatformUser,platformUsers}=require('../lib/credentials');
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'pi-add-shape-')),config=path.join(root,'platforms.json');
  fs.writeFileSync(path.join(root,'q.json'),JSON.stringify({owner:'OWNER',appid:'a',secret:'s'}));

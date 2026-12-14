@@ -110,6 +110,15 @@ class LaunchContractTests(unittest.TestCase):
             self.assertEqual(describe({'PI_CHAT_USER': '../etc'}), str(base))
             self.assertEqual(describe({'PI_CHAT_USER': 'a/b'}), str(base))
             self.assertEqual(describe({'PI_CHAT_USER': 'x' * 65}), str(base))
+            # 微信一个账号一台机器人：platforms.json 的 weixin 段没有唯一的 session_dir，
+            # 目录由桥接按账号传进来（只认 weixin，别的平台传了也不采信）。
+            self.assertEqual(describe({'PI_SESSION_DIR': str(root / 'wx-a')}), str(base),
+                             'PI_SESSION_DIR is a WeChat bridge signal, not a general override')
+            result = subprocess.run([NODE, str(ROOT / 'pi-launch.js'), '--describe', 'weixin'],
+                                    env=dict(env, PI_SESSION_DIR=str(root / 'wx-a')), capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            args = json.loads(result.stdout)['args']
+            self.assertEqual(args[args.index('--session-dir') + 1], str(root / 'wx-a'))
 
     def test_launch_falls_back_to_the_agent_bin_when_path_has_no_pi(self):
         # systemd services get the default PATH, which lacks the shell profile that

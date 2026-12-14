@@ -83,7 +83,9 @@ test('a mistyped subcommand lists what the command does, for all three platforms
       // Adding is not a subcommand any more: the usage has to point at the file and
       // at the two words that do exist, not at a command that was removed.
       assert.match(shown, /^用法：/, `/${name} ${args} was not answered with the usage: ${shown}`);
-      assert.match(shown, /user_ids/, `/${name} ${args} did not say where an account is added: ${shown}`);
+      // 微信没有名单：加一台机器人就是再扫一次码，用法里必须这么说。
+      if (name === 'wx') assert.match(shown, /直接发 \/wx 扫码/, `/${name} ${args} did not say how a bot is added: ${shown}`);
+      else assert.match(shown, /user_ids/, `/${name} ${args} did not say where an account is added: ${shown}`);
       assert.match(shown, /deluser/, `/${name} ${args} did not name the command that removes one: ${shown}`);
       assert.match(shown, new RegExp(`/${name} user `), 'the usage names the list command');
       // The wording this replaced ("请勿在命令参数中输入凭据。") only said what not to
@@ -99,11 +101,18 @@ test('a mistyped subcommand lists what the command does, for all three platforms
 });
 
 test('the subcommands themselves reach the whitelist', async () => {
-  // An account is put in the file by hand -- the documented way, and the same file
-  // the setup writes -- so what the terminal must do is read it back and remove from it.
+  // Telegram and QQ keep a list of people in the file -- the documented way, and the
+  // same file the setup writes. WeChat keeps accounts: the second bot below is what a
+  // second scan would have written.
   const settings = JSON.parse(fs.readFileSync(platforms, 'utf8'));
-  settings.weixin.user_ids = ['wxid_guest'];
   settings.telegram.user_ids = [807354928];
+  const guest = path.join(dir, 'account-guest');
+  fs.writeFileSync(guest, JSON.stringify({owner: 'wxid_guest', token: 't',
+                                           baseUrl: 'https://ilinkai.weixin.qq.com'}));
+  settings.weixin = {accounts: [
+    {account_file: path.join(dir, 'account'), session_dir: sessions + '-wx', state_dir: sessions + '-wx-state'},
+    {account_file: guest, session_dir: sessions + '-wx-guest', state_dir: sessions + '-wx-guest-state'},
+  ]};
   fs.writeFileSync(platforms, JSON.stringify(settings, null, 2), { mode: 0o600 });
 
   // Telegram ids are numbers, so a word is refused with the hint instead of being
@@ -111,23 +120,30 @@ test('the subcommands themselves reach the whitelist', async () => {
   assert.match(await run('tg', 'deluser not-a-number'), /数字用户 ID/);
   assert.deepEqual(JSON.parse(fs.readFileSync(platforms, 'utf8')).telegram.user_ids, [807354928]);
 
-  assert.match(await run('wx', 'deluser wxid_guest'), /已从白名单移除/);
-  assert.deepEqual(JSON.parse(fs.readFileSync(platforms, 'utf8')).weixin.user_ids, []);
-  // Everybody is equal: the configured account is refused the same way on every platform.
-  // telegram: 42 comes from the token file; qq: OWNER from the openid file; weixin: from
-  // the account file the scan writes.
-  for (const [name, id] of [['tg', '42'], ['qq', 'OWNER'], ['wx', 'wxid_owner']]) {
+  // A WeChat delete takes the whole bot out, and only that one.
+  assert.match(await run('wx', 'deluser wxid_guest'), /已删除微信账号 wxid_guest/);
+  const remaining = JSON.parse(fs.readFileSync(platforms, 'utf8')).weixin.accounts;
+  assert.deepEqual(remaining.map((entry) => entry.account_file), [path.join(dir, 'account')],
+                   'the guest bot is gone and the first one still points at its own directories');
+  // Telegram and QQ: the configured account is not in the list and cannot be deleted.
+  // WeChat: the same account is the only bot left, and removing it would leave the
+  // service with nothing to run.
+  for (const [name, id] of [['tg', '42'], ['qq', 'OWNER']]) {
     assert.match(await run(name, `deluser ${id}`), /凭据里配置的账号/, `/${name} lets its own account be deleted`);
   }
-  // `/wx user` is the list; `/qq user` and `/tg user` answer the same way.
-  for (const name of ['tg', 'qq', 'wx']) {
+  assert.match(await run('wx', 'deluser wxid_owner'), /最后一个微信账号/, '/wx lets the last bot be deleted');
+  // Every platform answers the list question with the colon, and says where accounts
+  // come from -- the file for the two lists, the scan for WeChat.
+  for (const name of ['tg', 'qq']) {
     const listed = await run(name, 'user');
-    // The colon matters: the usage line also says "看当前名单", so a message that
-    // merely mentions the list is not the list.
     assert.match(listed, /当前名单：/, `/${name} user did not list the accounts: ${listed}`);
     assert.match(listed, /user_ids/, `/${name} user did not say where an account is added`);
   }
-  assert.deepEqual(controls.map(([platform]) => platform), ['weixin'], 'only the one real delete restarts a service');
+  const bots = await run('wx', 'user');
+  assert.match(bots, /当前微信账号：wxid_owner/, '/wx user lists the bots that exist');
+  assert.doesNotMatch(bots, /当前名单：/, '/wx has no whitelist to list');
+  assert.deepEqual(controls.map(([platform]) => platform), ['weixin'], 'only the one delete that happened restarts a service');
+  assert.deepEqual(controls[0], ['weixin', 'apply'], 'deleting a bot applies it, not merely starts the service');
 });
 
 test('an empty command still asks for the credentials, or for the WeChat scan', async () => {

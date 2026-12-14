@@ -43,22 +43,21 @@ export default function(pi: ExtensionAPI) {
   if(args.trim()) {ctx.ui.notify(usage('weixin'),'error');return;}
   if(process.getuid?.() !== 0) {ctx.ui.notify('请以管理员身份运行 Pi 后配置系统服务。','error');return;}
   try { preparePlatform({platform:'weixin',file:config.platformConfig,stateDir:config.stateDir}); } catch(e) {console.error('[credentials] 平台配置失败:',e instanceof Error ? e.name : '未知错误');ctx.ui.notify('无法准备微信配置，请检查管理员权限。','error');return;}
-  if(!await ctx.ui.confirm('扫码可能使现有微信绑定失效','请先停止微信桥接服务；确认继续扫码吗？')) return;
+  if(!await ctx.ui.confirm('扫码会新增一个微信机器人','一个微信账号对应一个机器人：这次扫码得到的是一个新的账号，已有的账号继续照旧服务。继续扫码吗？')) return;
   let file: string | undefined;
   try {
    const agentDir=process.env.PI_AGENT_DIR || process.env.PI_CODING_AGENT_DIR || join(homedir(),'.pi','agent');
    const dir=preflightWeixin({agentDir,config:config.platformConfig});
-   const settings=JSON.parse(require('node:fs').readFileSync(config.platformConfig,'utf8'));
-   const current=settings.weixin?.account_file;
-   if(current && join(dir,require('node:path').basename(current))!==current) throw Error('现有微信账号不在统一凭据目录');
-   file=current || join(dir,`weixin-${require('node:crypto').randomBytes(8).toString('hex')}.json`);
+   // Every scan is a new bot and therefore a new account file. Reusing the old path
+   // would overwrite the credentials of a bot that is still running.
+   file=join(dir,`weixin-${require('node:crypto').randomBytes(8).toString('hex')}.json`);
    const api=await import('../bridges/weixin-api.mjs');
    const {login}=require('../bridges/weixin-login.js');
-   await login({file,api,replace:!!current,print:(message:string)=>ctx.ui.notify(message,'info'),input:async(prompt:string)=>await secret(ctx,prompt)});
-   registerWeixin({agentDir,config:config.platformConfig,file});
-   ctx.ui.notify('微信绑定已保存。','info');
+   await login({file,api,print:(message:string)=>ctx.ui.notify(message,'info'),input:async(prompt:string)=>await secret(ctx,prompt)});
+   const {accounts}=registerWeixin({agentDir,config:config.platformConfig,file,stateDir:config.stateDir});
+   ctx.ui.notify(`微信账号已保存，现在共 ${accounts} 个机器人。`,'info');
    await control(ctx,'weixin','apply');
-  } catch(e) {console.error('[credentials] 微信绑定失败:',e instanceof Error ? e.name : '未知错误');ctx.ui.notify(file && require('node:fs').existsSync(file) ? `扫码账号已保存但配置更新失败；请将微信 account_file 指向 ${file}，然后启动服务。` : '微信绑定失败，请检查网络及平台配置。','error');}
+  } catch(e) {console.error('[credentials] 微信绑定失败:',e instanceof Error ? e.name : '未知错误');ctx.ui.notify(file && require('node:fs').existsSync(file) ? `扫码账号已保存但配置更新失败；请把 ${file} 加进 platforms.json 的 weixin.accounts，然后重启服务。` : '微信绑定失败，请检查网络及平台配置。','error');}
  }});
  for (const [command, platform] of [['qq','qq'],['tg','telegram']] as const) {
   pi.registerCommand(command,{description:'在本机终端设置平台凭据',handler:async (args,ctx)=>{

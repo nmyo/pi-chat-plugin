@@ -7,12 +7,23 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {whitelistCommand}=require('../lib/whitelist');
 const {allowedUsers}=require('../lib/chat-state');
-function sandbox(platform,{owner='OWNER',userIds}={}) {
+function sandbox(platform,{owner='OWNER',userIds,accounts}={}) {
  const root=fs.mkdtempSync(path.join(os.tmpdir(),`pi-wl-${platform}-`));
  const config=path.join(root,'platforms.json'),file=path.join(root,`${platform}-credentials.json`);
  const account={owner,...(platform==='telegram'?{token:'t',userId:Number(owner)}:{token:'t',appid:'a',secret:'s'})};
  fs.writeFileSync(file,JSON.stringify(account));
- const section={session_dir:path.join(root,'sessions'),...(platform==='telegram'?{credentials_file:file}:{}),...(platform==='qq'?{credentials_file:file}:{}),...(platform==='weixin'?{account_file:file}:{})};
+ // 微信不是名单：每个账号就是一台机器人，各有自己的三个路径。`accounts` 给的就是
+ // 已经绑定的那些账号的 owner；不给时用单账号的旧布局。
+ let section;
+ if(platform==='weixin' && accounts) {
+  section={accounts:accounts.map((id,index)=>{
+   const accountFile=path.join(root,`weixin-${index}.json`);
+   fs.writeFileSync(accountFile,JSON.stringify({owner:id,token:'t',baseUrl:'https://ilinkai.weixin.qq.com'}));
+   return {account_file:accountFile,session_dir:path.join(root,`sessions-${index}`),state_dir:path.join(root,`state-${index}`)};
+  })};
+ } else {
+  section={session_dir:path.join(root,'sessions'),...(platform==='telegram'?{credentials_file:file}:{}),...(platform==='qq'?{credentials_file:file}:{}),...(platform==='weixin'?{account_file:file}:{})};
+ }
  const settings={conversation:{session_dir:'/conversation'},[platform]:section};
  fs.writeFileSync(config,JSON.stringify(settings),{mode:0o600});
  if(userIds!==undefined) {
@@ -35,21 +46,46 @@ test('removing an account takes it out and restarts, and the bridge stops answer
  assert.deepEqual(allowedUsers(box.section(),'OWNER','qq'),['OWNER'],'a restarted bridge no longer answers the removed account');
 });
 
-test('the configured account and unknown accounts are not deleted or written',async()=>{
- const box=sandbox('weixin',{owner:'wxid_owner',userIds:['wxid_guest']});
- const before=fs.readFileSync(box.config,'utf8');
- await box.run('deluser wxid_owner');
- assert.equal(box.restarts(),0);
- assert.equal(fs.readFileSync(box.config,'utf8'),before,'refusing must not rewrite the whitelist');
- assert.match(box.messages[0].message,/凭据里配置的账号/);
- // Refusing the configured account is a decision, not a failed write: saying
- // "名单没写成" would send the operator looking for a permissions problem.
- assert.doesNotMatch(box.messages[0].message,/没写成/);
+test('removing a wechat bot takes the whole account out, and the last one is refused',async()=>{
+ // 微信没有名单：删掉的是那台机器人的账号，不是一个名字。最后一个不能删——删完服务
+ // 就没有机器人可跑了。
+ const box=sandbox('weixin',{accounts:['wxid_owner','wxid_guest']});
+ const before=JSON.parse(fs.readFileSync(box.config,'utf8')).weixin.accounts;
+ assert.equal(await box.run('deluser wxid_guest'),true);
+ const after=JSON.parse(fs.readFileSync(box.config,'utf8')).weixin.accounts;
+ assert.equal(after.length,1,'the account entry is gone: the bot stops answering');
+ assert.equal(after[0].account_file,before[0].account_file,'the other bot is untouched');
+ assert.equal(after[0].session_dir,before[0].session_dir,'including its own directories');
+ assert.equal(box.restarts(),1,'the running bridge has to read the new list');
+ assert.match(box.messages[0].message,/已删除微信账号 wxid_guest/);
+ assert.match(box.messages[0].message,/账号文件 .* 还在/,'the credential file is reported, not silently deleted');
+
+ const kept=fs.readFileSync(box.config,'utf8');
  await box.run('deluser wxid_nobody');
- assert.equal(box.restarts(),0);
- assert.match(box.messages[1].message,/不在名单里/);
- assert.doesNotMatch(box.messages[1].message,/凭据里配置的账号/,'an absent id is not the configured one');
- assert.equal(fs.readFileSync(box.config,'utf8'),before);
+ assert.match(box.messages[1].message,/不在已绑定的微信账号里/);
+ assert.equal(box.restarts(),1,'an absent account is not a reason to restart');
+ assert.equal(fs.readFileSync(box.config,'utf8'),kept);
+
+ await box.run('deluser wxid_owner');
+ assert.match(box.messages[2].message,/最后一个微信账号/, 'removing the only remaining bot is refused');
+ assert.equal(box.messages[2].level,'error');
+ assert.equal(box.restarts(),1);
+ assert.equal(fs.readFileSync(box.config,'utf8'),kept,'a refused delete writes nothing');
+});
+
+test('/wx user lists the bots, not a whitelist',async()=>{
+ const box=sandbox('weixin',{accounts:['wxid_owner','wxid_guest']});
+ assert.equal(await box.run('user'),true);
+ assert.match(box.messages[0].message,/当前微信账号：wxid_owner、wxid_guest/);
+ assert.match(box.messages[0].message,/一个微信账号对应一个机器人/,'the list says why there is no名单');
+ assert.match(box.messages[0].message,/再发一次 \/wx 扫码/,'and how a bot is added');
+ assert.doesNotMatch(box.messages[0].message,/user_ids/,'WeChat has no user_ids to point at');
+ assert.equal(box.restarts(),0,'reading is not a change');
+ const empty=sandbox('weixin',{});
+ fs.unlinkSync(JSON.parse(fs.readFileSync(empty.config,'utf8')).weixin.account_file);
+ // 配置里一个账号都没有时不是错误，只是还没扫码。
+ const list=await whitelistCommand({platform:'weixin',parts:['user'],config:empty.config,notify:(m,l)=>empty.messages.push({message:m,level:l}),restart:async()=>{}});
+ assert.equal(list,true);
 });
 
 test('there is no adduser: adding is the setup, and the command says where the account goes',async()=>{
@@ -57,14 +93,15 @@ test('there is no adduser: adding is the setup, and the command says where the a
  // wrong thing. Adding is not a maintenance subcommand -- the account is written in
  // `user_ids`, the same file the first setup is described by -- so the command has to
  // say that instead of guessing at a secret.
- for(const box of [sandbox('weixin',{owner:'wxid_owner'}),sandbox('qq',{owner:'OWNER'}),sandbox('telegram',{owner:'42'})]) {
+ for(const [platform,box] of [['weixin',sandbox('weixin',{owner:'wxid_owner'})],['qq',sandbox('qq',{owner:'OWNER'})],['telegram',sandbox('telegram',{owner:'42'})]]) {
   const before=fs.readFileSync(box.config,'utf8');
   for(const args of ['adduser GUEST','useradd GUEST','add 7','adduser']) {
    assert.equal(await box.run(args),true,`${args} was handed to the credential prompt`);
    const message=box.messages.at(-1).message;
    assert.match(message,/^用法：/,`${args} was not answered with the usage: ${message}`);
-   assert.match(message,/user_ids/,`${args} did not say where an account is added`);
    assert.match(message,/deluser/,`${args} did not name the command that does exist`);
+   if(platform==='weixin') assert.match(message,/直接发 \/wx 扫码/,`${args} did not say how a bot is added`);
+   else assert.match(message,/user_ids/,`${args} did not say where an account is added`);
    assert.doesNotMatch(message,/凭据不能写在参数里|请勿/,'a wrong word is not a credential problem');
   }
   assert.equal(box.restarts(),0,'a rejected command restarts nothing');
@@ -73,13 +110,13 @@ test('there is no adduser: adding is the setup, and the command says where the a
 });
 
 test('a malformed id is rejected with the place the real id can be found',async()=>{
- const box=sandbox('weixin',{owner:'wxid_owner',userIds:['wxid_guest']});
+ // 微信的账号 ID 不是从日志里找：那是机器人自己的账号，`/wx user` 直接列出来。
+ const box=sandbox('weixin',{accounts:['wxid_owner']});
  const before=fs.readFileSync(box.config,'utf8');
  await box.run(`deluser ${'x'.repeat(129)}`);
  assert.equal(box.restarts(),0,'nothing to restart when nothing was written');
  assert.equal(fs.readFileSync(box.config,'utf8'),before);
- assert.match(box.messages[0].message,/忽略未授权账号 <id>/);
- assert.match(box.messages[0].message,/pi-weixin/);
+ assert.match(box.messages[0].message,/\/wx user/, 'the hint says where the real id comes from');
  const tg=sandbox('telegram',{owner:'42'});
  assert.equal(await tg.run('deluser abc'),true);
  assert.match(tg.messages[0].message,/数字用户 ID/);

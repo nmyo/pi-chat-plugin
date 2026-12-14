@@ -80,15 +80,32 @@ class CliContract(unittest.TestCase):
 
 class DoctorReportsReadiness(CliContract):
     def test_default_selftest_includes_configured_weixin_without_competing_with_lock(self):
+        # 一个账号一台机器人，所以锁在账号自己的状态目录里；自检必须看那一个，否则
+        # 服务明明在跑，自检却会再起一个进程去抢锁。
         wx = self.state / 'wx'
         wx.mkdir(parents=True)
         (wx / 'bridge.lock').write_text(str(os.getpid()))
-        self.write_config({'weixin': {'state_dir': str(wx)}})
+        account = self.dir / 'account.json'
+        account.write_text(json.dumps({'token': 't', 'owner': 'wxid_a',
+                                       'baseUrl': 'https://ilinkai.weixin.qq.com'}), encoding='utf-8')
+        self.write_config({'weixin': {'account_file': str(account),
+                                      'session_dir': str(self.state / 'weixin-sessions'),
+                                      'state_dir': str(wx)}})
         result = self.cli('selftest', '--json', '--timeout', '1')
         report = json.loads(result.stdout)
         entry = next(x for x in report['platforms'] if x['platform'] == 'weixin')
         self.assertFalse(entry['started'])
         self.assertIn('锁', entry['reason'])
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_weixin_selftest_says_no_account_is_bound_instead_of_starting_one(self):
+        # 没扫码之前启动只会立刻退出，那对“自检”是没有信息量的；说清楚缺什么才算。
+        self.write_config({'weixin': {'session_dir': str(self.state / 'weixin-sessions')}})
+        result = self.cli('selftest', '--json', '--timeout', '1')
+        entry = next(x for x in json.loads(result.stdout)['platforms'] if x['platform'] == 'weixin')
+        self.assertFalse(entry['started'])
+        self.assertIn('还没有绑定账号', entry['reason'])
+        self.assertIn('/wx', entry['reason'])
         self.assertNotEqual(result.returncode, 0)
 
     def test_init_uses_pi_credential_directory(self):
