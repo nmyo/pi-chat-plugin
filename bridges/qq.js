@@ -681,8 +681,9 @@ async function handle(d, state) {
     return reply(d, confirmPrompt(att.content_type, size, token, text));
   }
   if (text === '/restart') {
-    // Restarting the service drops every conversation, not just this one.
-    if (from !== owner) return reply(d, REPLIES.owner_only);
+    // Restarting the service drops every conversation, not just this one. Any
+    // allowed account may ask: everyone in the whitelist already runs as root, so a
+    // separate rank here would only be a rank, not a boundary.
     await reply(d, REPLIES.restarting);
     await execFileAsync('/usr/bin/systemctl', ['--no-block','restart','pi-qq.service']);
     return;
@@ -694,8 +695,8 @@ async function handle(d, state) {
     // that must not be dropped. Acknowledged first, because the restart ends the
     // process. The update itself is `pi update` via shared/update.py, run as a
     // separate process so a bridge redeploy cannot leave two implementations.
-    // Updating replaces the install for everybody, so only the owner may ask.
-    if (from !== owner) return reply(d, REPLIES.owner_only);
+    // Updating replaces the install for everybody, and any allowed account may ask
+    // for it: the whitelist is the boundary, not a second rank inside it.
     if (taskBusy()) return reply(d, BUSY_TEXT);
     const keep = /(^|\s)(keep|--keep|--no-restart)(\s|$)/.test(text);
     state.busy = true;

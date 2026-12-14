@@ -228,14 +228,21 @@ QQ 用文字回复：
 
 ## 给别人用
 
-名单在服务器上改，不在聊天里。三个平台都支持，差别只在 ID 的形状：
+名单在服务器上改，不在聊天里：到 Pi 本机终端执行，三个平台各有一套命令。
 
-- Telegram（数字 ID）：在 Pi 本机终端执行 `/tg useradd 123456789`，它会写进 `platforms.json` 的 `telegram.user_ids` 并重启 telegram 服务；`/tg useradd` 不带参数看当前名单。
-- QQ（openid）和微信（from_user_id）：手动在 `platforms.json` 的 `qq.user_ids` / `weixin.user_ids` 里加一项，再重启对应服务。
+```
+/tg useradd 123456789     # Telegram：加数字 ID，写进 telegram.user_ids 并重启服务
+/qq useradd <openid>      # QQ：加 openid，写进 qq.user_ids 并重启服务
+/wx useradd <账号ID>      # 微信：加 from_user_id，写进 weixin.user_ids 并重启服务
 
-不知道对方的 ID：让他先给机器人发一条消息（不会得到回复），`journalctl -u pi-telegram`（或 `pi-qq`、`pi-weixin`）里会出现 `忽略未授权账号 <id>`，那个就是。
+/tg userdel 123456789     # 删掉，同样重启服务；凭据里的账号删不掉
+/tg useradd               # 不带参数看当前名单
+```
 
-每个名单里的人有自己的会话和子进程，忙碌、待处理文件、审批按钮互不影响；`/update` 和 `/restart` 仍然只有主人能用。取消某人：把 ID 从 `user_ids` 里删掉并重启服务。
+不知道对方的 ID：让他先给机器人发一条消息（不会得到回复），`journalctl -u pi-telegram`（或 `pi-qq`、`pi-weixin`）里会出现 `忽略未授权账号 <id>`，那个就是。凭据里配置的那个账号不在名单里也能用，也删不掉——换它等于换凭据。
+
+每个名单里的人有自己的会话和子进程，忙碌、待处理文件、审批按钮互不影响。名单里所有人平等：没有管理员账号，`/update` 和 `/restart` 谁都能用，因为每个被放进来的人本来就能以 root 驾驶这台机器，再加一层等级只会让账号不好换人。
+
 
 ## 消息处理顺序
 

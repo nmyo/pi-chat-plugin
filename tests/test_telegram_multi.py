@@ -21,7 +21,7 @@ from unittest.mock import patch
 
 from tests.test_telegram_gateway import (
     APPROVAL, APPROVAL_TITLE, BUSY_TEXT, MEDIA_PROMPTS, REPLIES,
-    STARTUP_TEXT, FakeProcess, Gateway,
+    STARTUP_TEXT, FakeProcess, Gateway, UpdatePatch,
 )
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -138,24 +138,35 @@ class AccountsAreIsolated(unittest.TestCase):
                              [OWNER], 'the stranger got a reply')
 
 
-class OwnerKeepsTheServiceCommands(unittest.TestCase):
-    def test_a_guest_cannot_restart_the_service(self):
+class ServiceCommandsAreNotReserved(unittest.TestCase):
+    """Whoever is in the whitelist already runs as root through the bot.
+
+    Keeping /restart and /update to the configured account would be a rank that buys
+    no safety and costs availability: the person who can answer is not always the one
+    who can restart a stuck service.
+    """
+
+    def test_any_allowed_account_can_restart_the_service(self):
         gateway = MultiGateway(self)
         with gateway:
             gateway.message(1, '/restart', chat_id=GUEST)
-            gateway.wait_text(REPLIES['owner_only'])
-            self.assertEqual(gateway.runs, [], 'a guest restarted the service')
-            # The refusal must not end the poller, or the guest's account is dead.
-            gateway.message(2, 'still here', chat_id=GUEST)
-            self.assertIn('still here', gateway.wait_prompt())
+            gateway.wait_text(REPLIES['restarting'])
+            deadline = time.time() + 5
+            while time.time() < deadline and not gateway.runs:
+                time.sleep(0.02)
+            self.assertTrue(gateway.runs, 'the guest asked and nothing restarted')
+            self.assertEqual(gateway.runs[0][-1], 'pi-telegram.service')
 
-    def test_a_guest_cannot_update_the_installation(self):
+    def test_any_allowed_account_can_update_the_installation(self):
         gateway = MultiGateway(self)
-        with gateway:
-            gateway.message(1, '/update', chat_id=GUEST)
-            gateway.wait_text(REPLIES['owner_only'])
-            self.assertEqual(gateway.runs, [], 'a guest updated the installation')
-            self.assertNotIn(REPLIES['updating'], gateway.sent)
+        outcome = {'ok': True, 'code': 0, 'killed': False, 'seconds': 3,
+                   'summary': 'pi is already up to date'}
+        with gateway, UpdatePatch(outcome) as patched:
+            gateway.message(1, '/update keep', chat_id=GUEST)
+            gateway.wait_text(REPLIES['updating'])
+            gateway.wait_text('跳过重启')
+            patched.update.assert_called_once()
+        self.assertEqual(gateway.runs, [], 'keep means keep: nothing restarted')
 
 
 class ApprovalsStayInTheirChat(unittest.TestCase):

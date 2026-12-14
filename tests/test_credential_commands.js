@@ -110,11 +110,11 @@ test('invalid Telegram input leaves existing configuration untouched',()=>{
  assert.equal(fs.readFileSync(config,'utf8'),'{}');
 });
 test('adding an allowed Telegram account writes it to the config the bridge reads',()=>{
- const {addTelegramUser,telegramUsers}=require('../lib/credentials');
+ const {addPlatformUser,platformUsers}=require('../lib/credentials');
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'pi-add-')),config=path.join(root,'platforms.json');
  fs.writeFileSync(config,JSON.stringify({telegram:{session_dir:'/isolated',token_file:'/nowhere/token',user_id:42},qq:{session_dir:'/isolated'}}),{mode:0o600});
- assert.deepEqual(telegramUsers(config).ids,[42],'the owner is allowed without being listed');
- const result=addTelegramUser({config,account:7});
+ assert.deepEqual(platformUsers(config,'telegram').ids,[42],'the owner is allowed without being listed');
+ const result=addPlatformUser({config,platform:'telegram',account:7});
  assert.equal(result.added,true);
  assert.deepEqual(result.ids,[7,42]);
  const settings=JSON.parse(fs.readFileSync(config,'utf8'));
@@ -125,36 +125,114 @@ test('adding an allowed Telegram account writes it to the config the bridge read
  assert.equal(settings.qq.session_dir,'/isolated');
  assert.equal(fs.statSync(config).mode&0o777,0o600);
  assert.deepEqual(fs.readdirSync(root).filter(name=>name!=='platforms.json'),[],'an atomic write leaves no temporary file behind');
- assert.deepEqual(telegramUsers(config).ids,[7,42],'the change survives a re-read, so a restart picks it up');
+ assert.deepEqual(platformUsers(config,'telegram').ids,[7,42],'the change survives a re-read, so a restart picks it up');
 });
 test('adding the owner or an existing account is a no-op',()=>{
- const {addTelegramUser}=require('../lib/credentials');
+ const {addPlatformUser}=require('../lib/credentials');
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'pi-add-dup-')),config=path.join(root,'platforms.json');
  fs.writeFileSync(config,JSON.stringify({telegram:{session_dir:'/isolated',user_id:42,user_ids:[7]}}),{mode:0o600});
  const before=fs.readFileSync(config,'utf8');
- assert.equal(addTelegramUser({config,account:7}).added,false);
- assert.equal(addTelegramUser({config,account:42}).added,false);
+ assert.equal(addPlatformUser({config,platform:'telegram',account:7}).added,false);
+ assert.equal(addPlatformUser({config,platform:'telegram',account:42}).added,false);
  assert.equal(fs.readFileSync(config,'utf8'),before);
 });
 test('a malformed whitelist or a missing owner is reported, not overwritten',()=>{
- const {addTelegramUser,telegramUsers}=require('../lib/credentials');
+ const {addPlatformUser,removePlatformUser,platformUsers}=require('../lib/credentials');
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'pi-add-bad-')),config=path.join(root,'platforms.json');
  for(const telegram of [{session_dir:'/isolated',user_id:42,user_ids:'7'},{session_dir:'/isolated',user_id:42,user_ids:[0]},{session_dir:'/isolated'},{session_dir:'/isolated',credentials_file:path.join(root,'missing.json')}]){
   fs.writeFileSync(config,JSON.stringify({telegram}),{mode:0o600});
   const before=fs.readFileSync(config,'utf8');
-  assert.throws(()=>telegramUsers(config));
-  assert.throws(()=>addTelegramUser({config,account:7}));
-  assert.equal(fs.readFileSync(config,'utf8'),before,'a rejected add must not rewrite the file');
+  assert.throws(()=>platformUsers(config,'telegram'));
+  assert.throws(()=>addPlatformUser({config,platform:'telegram',account:7}));
+  assert.throws(()=>removePlatformUser({config,platform:'telegram',account:7}));
+  assert.equal(fs.readFileSync(config,'utf8'),before,'a rejected change must not rewrite the file');
  }
- assert.throws(()=>addTelegramUser({config,account:0}));
- assert.throws(()=>addTelegramUser({config,account:1.5}));
+ assert.throws(()=>addPlatformUser({config,platform:'telegram',account:0}));
+ assert.throws(()=>addPlatformUser({config,platform:'telegram',account:1.5}));
 });
 test('the whitelist is read from the credentials file when the owner lives there',()=>{
- const {addTelegramUser,telegramUsers}=require('../lib/credentials');
+ const {addPlatformUser,platformUsers}=require('../lib/credentials');
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'pi-add-cred-')),config=path.join(root,'platforms.json'),creds=path.join(root,'telegram.json');
  fs.writeFileSync(creds,JSON.stringify({token:'t',userId:42}));
  fs.writeFileSync(config,JSON.stringify({telegram:{session_dir:'/isolated',credentials_file:creds}}),{mode:0o600});
- assert.deepEqual(telegramUsers(config).ids,[42]);
- assert.deepEqual(addTelegramUser({config,account:7}).ids,[7,42]);
+ assert.deepEqual(platformUsers(config,'telegram').ids,[42]);
+ assert.deepEqual(addPlatformUser({config,platform:'telegram',account:7}).ids,[7,42]);
  assert.deepEqual(JSON.parse(fs.readFileSync(config,'utf8')).telegram.user_ids,[7]);
+});
+test('QQ and WeChat accounts are added and removed by the same commands as Telegram',()=>{
+ // The two platforms name accounts with openids and from_user_ids, not numbers, so the
+ // only difference is the shape the list stores -- and the owner still comes from the
+ // credentials file, never from the list.
+ const {addPlatformUser,removePlatformUser,platformUsers}=require('../lib/credentials');
+ const {allowedUsers}=require('../lib/chat-state');
+ for(const [platform,accountFile,owner,guest] of [['qq','qq-credentials.json','8A1B2C',"D4E5F6"],['weixin','weixin.json','wxid_owner','wxid_guest']]){
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),`pi-add-${platform}-`)),config=path.join(root,'platforms.json');
+  const file=path.join(root,accountFile);
+  fs.writeFileSync(file,JSON.stringify({owner,token:'t',appid:'a',secret:'s',baseUrl:'u'}));
+  fs.writeFileSync(config,JSON.stringify({[platform]:{session_dir:'/isolated',[platform==='qq'?'credentials_file':'account_file']:file}}),{mode:0o600});
+  assert.deepEqual(platformUsers(config,platform).ids,[owner],'the owner is allowed without being listed');
+  const added=addPlatformUser({config,platform,account:guest});
+  assert.equal(added.added,true);
+  assert.deepEqual(added.ids,[owner,guest]);
+  const settings=JSON.parse(fs.readFileSync(config,'utf8'));
+  assert.deepEqual(settings[platform].user_ids,[guest]);
+  assert.equal(fs.statSync(config).mode&0o777,0o600,'the whitelist file keeps its mode');
+  assert.deepEqual(fs.readdirSync(root).filter(name=>![ 'platforms.json',accountFile].includes(name)),[],'no temporary file left behind');
+  // The bridge reads the same file with the same rule, so what is written here is
+  // what it will answer on the next start.
+  assert.deepEqual(allowedUsers(settings[platform],owner,platform),[owner,guest]);
+  assert.equal(addPlatformUser({config,platform,account:guest}).added,false,'a duplicate is not written twice');
+  const removed=removePlatformUser({config,platform,account:guest});
+  assert.equal(removed.removed,true);
+  assert.deepEqual(removed.ids,[owner]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(config,'utf8'))[platform].user_ids,[]);
+  assert.deepEqual(allowedUsers(JSON.parse(fs.readFileSync(config,'utf8'))[platform],owner,platform),[owner],'the removed account is no longer answered');
+ }
+});
+test('removing the owner is refused and removing an absent account changes nothing',()=>{
+ const {removePlatformUser}=require('../lib/credentials');
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'pi-del-')),config=path.join(root,'platforms.json');
+ fs.writeFileSync(config,JSON.stringify({weixin:{session_dir:'/st',state_dir:'/sd',account_file:path.join(root,'a.json')},weixin_account:null}),{mode:0o600});
+ fs.writeFileSync(path.join(root,'a.json'),JSON.stringify({owner:'wxid_owner',token:'t',baseUrl:'u'}));
+ const before=fs.readFileSync(config,'utf8');
+ // The owner is not in the list, so a delete aimed at it is a credentials change, not
+ // a whitelist edit; doing it here would silently lock the real owner out.
+ assert.throws(()=>removePlatformUser({config,platform:'weixin',account:'wxid_owner'}),/凭据里配置的账号/);
+ const absent=removePlatformUser({config,platform:'weixin',account:'wxid_nobody'});
+ assert.equal(absent.removed,false);
+ assert.equal(fs.readFileSync(config,'utf8'),before,'an absent account is not a reason to rewrite');
+});
+test('a QQ or WeChat id that cannot be an account is rejected before the file is touched',()=>{
+ const {addPlatformUser}=require('../lib/credentials');
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'pi-add-token-')),config=path.join(root,'platforms.json');
+ fs.writeFileSync(path.join(root,'q.json'),JSON.stringify({owner:'OWNER',appid:'a',secret:'s'}));
+ fs.writeFileSync(config,JSON.stringify({qq:{session_dir:'/isolated',credentials_file:path.join(root,'q.json')}}),{mode:0o600});
+ const before=fs.readFileSync(config,'utf8');
+ for(const bad of ['', ' ', 'a b', 'x'.repeat(129), 42, null, undefined]) {
+  assert.throws(()=>addPlatformUser({config,platform:'qq',account:bad}),/账号/,`rejects ${JSON.stringify(bad)}`);
+ }
+ assert.equal(fs.readFileSync(config,'utf8'),before,'a rejected id must not rewrite the file');
+ assert.throws(()=>addPlatformUser({config,platform:'qq',account:'a b'}),/忽略未授权账号/,
+  'the hint says where the real id comes from');
+});
+test('a malformed QQ or WeChat whitelist names the field instead of being ignored',()=>{
+ const {addPlatformUser,platformUsers}=require('../lib/credentials');
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'pi-add-shape-')),config=path.join(root,'platforms.json');
+ fs.writeFileSync(path.join(root,'q.json'),JSON.stringify({owner:'OWNER',appid:'a',secret:'s'}));
+ for(const bad of ['GUEST', [42], ['a b'], ['']]) {
+  fs.writeFileSync(config,JSON.stringify({qq:{session_dir:'/isolated',credentials_file:path.join(root,'q.json'),user_ids:bad}}),{mode:0o600});
+  assert.throws(()=>platformUsers(config,'qq'),/qq\.user_ids/);
+  assert.throws(()=>addPlatformUser({config,platform:'qq',account:'GUEST'}),/qq\.user_ids/);
+ }
+ fs.writeFileSync(config,JSON.stringify({qq:{session_dir:'/isolated',credentials_file:path.join(root,'q.json'),user_ids:[42]}}),{mode:0o600});
+ let message='';
+ try {platformUsers(config,'qq');} catch(e) {message=e.message;}
+ assert.match(message,/docs\/deployment\.md/, 'the error says where the field is documented');
+});
+test('the QQ owner also comes from the older plain openid file',()=>{
+ const {platformUsers}=require('../lib/credentials');
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'pi-add-openid-')),config=path.join(root,'platforms.json'),file=path.join(root,'openid');
+ fs.writeFileSync(file,'  OWNER-1\n');
+ fs.writeFileSync(config,JSON.stringify({qq:{session_dir:'/isolated',user_openid_file:file}}),{mode:0o600});
+ assert.deepEqual(platformUsers(config,'qq').ids,['OWNER-1']);
 });

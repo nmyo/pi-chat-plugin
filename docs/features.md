@@ -149,7 +149,7 @@
 - 自然语言转 `/schedule` **必须含「提醒我」**（或「提醒一下」「通知我」「告诉我」），否则当作普通任务，避免把「10 分钟后开会」误当提醒。QQ 正在执行任务时拒绝新提醒，不覆盖忙碌状态。
 - 定时消息不能用被动回复接口（`msg_id` 已过期），QQ 走主动发送 `notifyActive`，需要机器人有主动消息权限。
 - 发送失败要报错，不静默丢弃。Telegram 定时正文中的 `%` 在写入 systemd 单元时转义，避免被当作单元变量展开。
-- 多个账号时，提醒回到**创建它的那个会话**（发送器带 `--chat <id>`），不会落到主人那里；不写 `--chat` 时仍旧发给主人，也就是单人部署的行为。
+- 多个账号时，提醒回到**创建它的那个会话**（发送器带 `--chat <id>`），不会落到配置里那个账号那里；不写 `--chat` 时仍旧发给配置里的账号，也就是单人部署的行为。
 
 **测试**：`tests/test_session_commands.mjs`（`/schedule` 的 handler：参数校验、真的写出 unit 文件、日报用 `OnCalendar`、一次性用偏移）、`tests/test_schedule_cleanup.mjs`、`tests/test_notify.py`、`tests/test_telegram_api.py`、`tests/test_qq_gateway.js`（提醒路由）。
 
@@ -205,8 +205,8 @@
 | --- | --- | --- |
 | `/new` | 开新会话 | 模型保留 |
 | `/reload` | 只重建 Pi 子进程 | 任务运行中拒绝（`BUSY_TEXT`）；服务、socket、任务状态都保留 |
-| `/update` | 更新 Pi 本体和全部插件，然后重启当前平台的服务 | 任务运行中拒绝（`BUSY_TEXT`）；`/update keep` 只更新不重启；更新失败不重启；多账号时只有主人能用 |
-| `/restart` | 重启服务 | 两平台都实现；`/reload` 解决不了才用；多账号时只有主人能用 |
+| `/update` | 更新 Pi 本体和全部插件，然后重启当前平台的服务 | 任务运行中拒绝（`BUSY_TEXT`）；`/update keep` 只更新不重启；更新失败不重启；多账号时名单里所有人都能用 |
+| `/restart` | 重启服务 | 两平台都实现；`/reload` 解决不了才用；多账号时名单里所有人都能用 |
 
 **为什么 `/reload` 需要内部忙检查**：QQ 的本地命令可在任务期间调用；`/reload` 自身检查忙碌状态，避免中途替换子进程。发送给 Pi 的命令则占用任务槽，忙碌时拒绝，防止覆盖正在等待的回复。
 
@@ -306,25 +306,28 @@
 
 ## 14. 多个账号
 
-**触发**：在 `platforms.json` 对应平台段里列出额外允许的账号——`telegram.user_ids`（数字 ID）、`qq.user_ids`（openid）、`weixin.user_ids`（from_user_id）。主人自己不用写进列表。
+**触发**：在 `platforms.json` 对应平台段里列出额外允许的账号——`telegram.user_ids`（数字 ID）、`qq.user_ids`（openid）、`weixin.user_ids`（from_user_id）。凭据里配置的那个账号总能用，不用写进列表。
 
 **行为**（三个平台一致）：
-- 只有名单里的账号得到回复。名单外的账号不处理，只在 journal 留一行 `忽略未授权账号 <id>`——只记 ID，不记名字，方便主人把 ID 加进名单。
+- 只有名单里的账号得到回复。名单外的账号不处理，只在 journal 留一行 `忽略未授权账号 <id>`——只记 ID，不记名字，方便把 ID 加进名单。
 - 每个账号一条 Pi 子进程，会话目录是 `session_dir/<id>`：共用同一个目录时 `--continue` 会续到别人刚写的会话。会话目录名不合法时用 ID 的摘要，不把两个 ID 归一成同一个目录。
 - 忙碌状态、待处理附件、审批按钮、进度提示、输入中指示全部按会话隔离。一个人跑长任务时，另一个人照常提问，不会再收到「上一个任务还没结束」。
 - 附件待处理也是每会话一份：「处理」只下载自己这个会话里收到的文件，别人的码不认。
-- 定时提醒回到创建它的会话（QQ 用 `PI_NOTIFY_CHAT` 环境变量，Telegram 用 `--chat`）；`/update`、`/restart` 影响整台机器的服务，只有主人本人能用，其他人得到「这个命令只有机器人主人能用」。
+- 定时提醒回到创建它的会话（QQ 用 `PI_NOTIFY_CHAT` 环境变量，Telegram 用 `--chat`）；`/update`、`/restart` 影响整台机器的服务，但名单里所有人平等：谁能给机器人发消息，谁就能重启或更新，没有「管理员账号」这一层。
 - 子进程上限 3 个：到上限时结束最久没用的**空闲**子进程，正在跑的不动；正好在处理这条消息的那个进程永远不动。空闲的子进程本来也会自己退出（见第 9 节）。上限是内存保护，不是排队，所以第 4 个人照样有回答。
 - 只认私聊：Telegram 认 `from.id == chat.id`，微信过滤 `group_id`，QQ 只收 C2C 事件。
 
-**添加与移除**：
-- Telegram：在那个 Pi 本机终端里用 `/tg` 的子命令，不在聊天里——放人进来不该是聊天里能按的按钮。`/tg useradd <数字ID>` 写进 `platforms.json` 的 `telegram.user_ids`（原子替换，保留原文件权限 600 与其他字段），然后重启 telegram 服务让桥接重新读名单；不带参数列出当前名单（主人不论是否在列表里都允许）。重复添加或加主人自己时如实说不用重复，不重启。参数不是数字时提示去日志里找 `<数字>`；`telegram.user_ids` 格式不对或还没设主人时直接报错，不改文件。
-- QQ 和微信：没有对应子命令，直接编辑 `platforms.json` 里的 `user_ids` 再重启对应服务。
-- 移除都是删掉那一项再重启；没有 `/userdel`：把谁踢出去不该是聊天里能按的按钮。
+**添加与移除**：都在 Pi 本机终端里做，不在聊天里——放谁进来决定谁能以 root 身份驾驶这台机器，不该是聊天窗口里能按的按钮。三个平台的命令形状一样，只是平台前缀不同。
 
-**边界**：名单里的人拥有和主人一样的工具权限（以 root 执行），这是白名单本身的风险，代码不做进一步限制——别把不认识的人加进来。格式错误（不是列表、项不是字符串、含空白或超长）时桥接一行提示后退出 1，不会悄悄丢掉那条 ID。Telegram 的格式错误另有 `doctor` 检查。配置字段见 `docs/deployment.md` 第 3 节。
+- `/tg useradd <数字ID>`、`/qq useradd <openid>`、`/wx useradd <账号ID>`：写进 `platforms.json` 对应段的 `user_ids`（原子替换，保留原文件权限 600 与其他字段），然后重启对应服务让桥接重新读名单。重复添加或加凭据里那个账号时如实说不用重复，不重启。
+- `/tg userdel <ID>`、`/qq userdel <ID>`、`/wx userdel <ID>`：从名单里删掉并重启；不在名单里的 ID 如实说没东西可删、不重启；凭据里配置的账号不在名单里，删它等于换人，直接拒绝并说明要改凭据。
+- 不带参数（`/tg useradd`）列出当前名单和凭据里的账号，不做任何改动。
+- 参数不是账号形状时给出找 ID 的方法（QQ、微信是 `journalctl -u pi-qq` / `pi-weixin` 里的 `忽略未授权账号 <id>`），不改文件；`user_ids` 格式不对或还没读到账号时直接报错，不改文件。
+- 没有聊天里的 `/useradd`：这不是客人能看见的按钮。
 
-**测试**：`tests/test_telegram_multi.py`（别人忙时不受影响、各自一个子进程和一份会话目录、陌生人被忽略、只有主人能重启或更新、按钮跨会话无效、附件待处理不跨会话、到上限只淘汰最久没用的空闲子进程）、`tests/test_qq_gateway.js`（第二个账号各自一个子进程、忙碌互不影响、陌生人被忽略、转发来的审批请求无效、`/restart` 与 `/update` 只有主人能用）、`tests/test_weixin_bridge.js`（名单内各自回复本人、名单外不处理且报告 ID、审批只对提问的会话生效）、`tests/test_chat_state.js`（ID 到目录名的映射不会撞车、名单格式错、只淘汰空闲会话）、`tests/test_pi_launch.py`（会话目录按 chat 拆开，非数字的 chat 值也认，路径形状仍被忽略）、`tests/test_schedule_cleanup.mjs`（提醒带上会话）、`tests/test_notify.py`（`--chat` 路由与格式错误退出 2）、`tests/test_startup_config.py`（名单格式错给一行提示）。
+**边界**：名单里所有人权限相同，都以 root 执行，没有主人/客人之分，也没有只属于某个账号的命令；这是白名单本身的风险，代码不做进一步限制——别把不认识的人加进来。格式错误（不是列表、项不是字符串、含空白或超长）时桥接一行提示后退出 1，不会悄悄丢掉那条 ID。Telegram 的格式错误另有 `doctor` 检查。配置字段见 `docs/deployment.md` 第 3 节。
+
+**测试**：`tests/test_telegram_multi.py`（别人忙时不受影响、各自一个子进程和一份会话目录、陌生人被忽略、任何被允许的账号都能重启或更新、按钮跨会话无效、附件待处理不跨会话、到上限只淘汰最久没用的空闲子进程）、`tests/test_qq_gateway.js`（第二个账号各自一个子进程、忙碌互不影响、陌生人被忽略、转发来的审批请求无效、`/restart` 与 `/update` 任何被允许的账号都能用）、`tests/test_weixin_bridge.js`（名单内各自回复本人、名单外不处理且报告 ID、审批只对提问的会话生效）、`tests/test_chat_state.js`（ID 到目录名的映射不会撞车、名单格式错、只淘汰空闲会话）、`tests/test_whitelist_commands.js`（三个平台的 useradd/userdel 走同一套解析：写盘后重启、重复与凭据里的账号不重启、拒绝非法 ID 且不改文件、非 root 与坏配置不动文件）、`tests/test_credential_commands.js`（QQ 与微信的名单读写，落盘后权限与其他字段不变、凭据里的账号来自凭据文件、删掉后桥接不再回复）、`tests/test_pi_launch.py`（会话目录按 chat 拆开，非数字的 chat 值也认，路径形状仍被忽略）、`tests/test_schedule_cleanup.mjs`（提醒带上会话）、`tests/test_notify.py`（`--chat` 路由与格式错误退出 2）、`tests/test_startup_config.py`（名单格式错给一行提示）。
 
 ## 数据保留与清理
 
@@ -357,7 +360,7 @@
 - **QQ 的 `/restart` 与 `/update` 的 systemctl 调用没有真机自动化**：它们会 `systemctl restart` 自己所在的线上服务，在测试里跑等于重启生产。行为用桩验证（`tests/test_qq_gateway.js`、`tests/test_telegram_gateway.py`），真实的 systemd 路径只能人工验一次。
 - **`/update` 真的跑 npm 没有自动化测试**：`shared/update.py` 的判定与注入用桩覆盖（`tests/test_update.py`），实际安装一次版本要人工验。
 - **线上收发没有自动化**：图片链路、引用、审批按钮的真实往返靠人工。已知的两个确定性 bug（引用图片未被提升、20MB 上限）就是人工发现的。第二个人真的用起来（私聊、忙碌互不影响、提醒落在自己的会话）也只能人工验一次。
-- **`/update`、`/restart` 的「只有主人能用」只有桩验证**：真实 systemd 路径和上面一样，靠人工。
+- **`/update`、`/restart` 的平等放行只有桩验证**：真实 systemd 路径和上面一样，靠人工。
 - **`test_rpc_gate` 不在 CI**：它是唯一端到端抓住「扩展在真 Pi 里不工作」的测试，值得在改动 `approval-gate.ts` 或 `pi-launch.js` 后手动跑一次。
 
 ---

@@ -1022,11 +1022,10 @@ def main():
                     # restart is therefore the default, and "keep" is for a turn that must
                     # not be dropped. Acknowledge first: the restart ends this process.
                     keep = len(text.split()) > 1 and text.split()[1] in ('keep', '--keep', '--no-restart')
-                    # Owner only: the update and the restart it ends with take the whole
-                    # service down for every chat, so the decision is not one guest makes.
-                    if chat_id != USER_ID:
-                        send(reply('owner_only'), chat_id)
-                    elif state.busy.locked():
+                    # Every allowed account may ask for this: whoever is let in can
+                    # drive the machine as root anyway, so keeping the service
+                    # commands to one of them would be a rank that buys nothing.
+                    if state.busy.locked():
                         send(BUSY_TEXT, chat_id)
                     else:
                         state.busy.acquire()
@@ -1038,9 +1037,6 @@ def main():
                             state.busy.release()
                             raise
                 elif text == '/restart':
-                    if chat_id != USER_ID:
-                        send(reply('owner_only'), chat_id)
-                        continue
                     send(reply('restarting'), chat_id)
                     # Acknowledge the restart update before restarting to prevent a loop.
                     api('getUpdates', {'offset': offset, 'timeout': 0, 'limit': 1, 'allowed_updates': ['message', 'callback_query']})

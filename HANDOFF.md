@@ -22,7 +22,7 @@ agent 无法替你做的事只有一件——它不能凭空得到凭据。
 
 `user_id` / `openid` 是**白名单**：只有这个账号发消息机器人会理，其他账号的消息不回复。这是唯一的身份验证，填错了就等于机器人对你不响应。
 
-Telegram 可以再允许几个人一起用：在配置的 `telegram.user_ids` 里列出他们的数字 ID（主人 `user_id` 不用重复）。每人一个独立的子进程和会话，忙碌、待处理文件、审批按钮互不影响；`/update` 和 `/restart` 只有主人能用。详见 `docs/features.md` 第 14 节。
+三个平台都可以再允许几个人一起用：在对应平台段的 `user_ids` 里列出额外的账号（`telegram` 是数字 ID、`qq` 是 openid、`weixin` 是 from_user_id；凭据里的账号不用重复）。每人一个独立的子进程和会话，忙碌、待处理文件、审批按钮互不影响。名单里所有人平等，没有管理员账号，`/update` 和 `/restart` 谁都能用。添加和移除用本机终端的 `/tg`、`/qq`、`/wx` 的 `useradd` / `userdel`。详见 `docs/features.md` 第 14 节。
 
 拿 token 的地方：Telegram 找 [@BotFather](https://t.me/BotFather)，`/newbot` 走完流程就给你。QQ 在 QQ 开放平台的机器人管理后台。
 

@@ -746,6 +746,17 @@ const tick = () => new Promise(r=>setTimeout(r,20));
     assert.ok(!replies.some(r => r.msg_id === 'm-stranger'), 'an unlisted account gets no reply');
     assert.equal(siblings.length, 1, 'an unlisted account does not start a child');
     assert.ok(rejectedLogs.some(l => l.includes('忽略未授权账号 stranger')), 'the id is logged so it can be added');
+    // Everybody in the whitelist already drives the machine as root, so the service
+    // commands are not reserved to one of them: a rank that buys nothing is a rank
+    // that only makes the first account harder to replace.
+    exec2.length = 0;
+    send2('m-restart', '/restart', 'guest'); await new Promise(r=>setTimeout(r,150));
+    assert.ok(replies.some(r => r.msg_id === 'm-restart' && r.content === REPLIES.restarting), 'the guest is told the service is going down: ' + JSON.stringify(replies.filter(r=>r.msg_id==='m-restart')));
+    assert.deepEqual(exec2.filter(c => c.file === '/usr/bin/systemctl').map(c => c.args && c.args.join(' ')), ['--no-block restart pi-qq.service'], 'the guest can restart the service');
+    exec2.length = 0;
+    send2('m-update', '/update keep', 'guest'); await new Promise(r=>setTimeout(r,250));
+    assert.ok(replies.some(r => r.msg_id === 'm-update' && r.content === REPLIES.updating), 'the guest can update the installation: ' + JSON.stringify(replies.filter(r=>r.msg_id==='m-update')));
+    assert.ok(exec2.some(c => String((c.args || [])[0] || '').endsWith('update.py')), 'the guest update actually ran');
     // Busy is per conversation: the owner's running turn must not refuse the guest.
     const ownerTurn = siblings[0];
     send2('m-guest', '帮我看下磁盘', 'guest'); await new Promise(r=>setTimeout(r,120));
@@ -755,15 +766,6 @@ const tick = () => new Promise(r=>setTimeout(r,20));
     assert.ok(!ownerTurn.written.includes('帮我看下磁盘'), 'the guest message did not reach the owner child');
     assert.ok(/"message":"帮我看下磁盘"/.test(siblings[1].written), 'the guest message reached the guest child: ' + siblings[1].written.slice(-120));
     assert.ok(!replies.some(r => r.msg_id === 'm-guest' && r.content.includes('上一个任务还没结束')), 'a running turn elsewhere is not this chat\'s busy flag');
-    // The owner-only commands touch the whole install, so a guest cannot ask for them.
-    exec2.length = 0;
-    send2('m-restart', '/restart', 'guest'); await new Promise(r=>setTimeout(r,120));
-    assert.ok(replies.some(r => r.msg_id === 'm-restart' && r.content === REPLIES.owner_only), '/restart from a guest is refused: ' + JSON.stringify(replies.filter(r=>r.msg_id==='m-restart')));
-    assert.deepEqual(exec2.filter(c => c.file === '/usr/bin/systemctl'), [], 'a refused /restart does not restart anything');
-    exec2.length = 0;
-    send2('m-update', '/update', 'guest'); await new Promise(r=>setTimeout(r,150));
-    assert.ok(replies.some(r => r.msg_id === 'm-update' && r.content === REPLIES.owner_only), '/update from a guest is refused');
-    assert.deepEqual(exec2.filter(c => String(c.args && c.args[0] || '').endsWith('update.py')), [], 'a refused /update does not update anything');
     // An approval prompt is only answerable in the conversation that was asked: the
     // guest's running turn is the one that asks, and the owner's "同意" must not
     // approve a command the guest asked for.
