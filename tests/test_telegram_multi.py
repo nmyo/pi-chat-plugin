@@ -14,6 +14,7 @@ what each chat received, not about which dictionary a value was stored in.
 import json
 import re
 import threading
+from contextlib import contextmanager
 import time
 import unittest
 from pathlib import Path
@@ -121,6 +122,11 @@ class AccountsAreIsolated(unittest.TestCase):
             envs = [env for env in RecordingProcess.envs if env.get('PI_CHAT_USER')]
             self.assertTrue(envs, 'no child was told which chat it answers')
             self.assertIn(str(GUEST), [env['PI_CHAT_USER'] for env in envs])
+            # Two names, because they are two different things: a directory name and
+            # the address a scheduled reminder goes back to. Same value in Telegram,
+            # but a rename of either one has to be visible here.
+            self.assertIn(str(GUEST), [env.get('PI_CHAT_ID') for env in envs],
+                          'the reminder address was not passed to the child')
 
     def test_the_session_directory_is_split_only_when_several_accounts_are_allowed(self):
         """Both ends of the env var, because a rename on one side is silent."""
@@ -130,12 +136,37 @@ class AccountsAreIsolated(unittest.TestCase):
 
     def test_an_account_outside_the_whitelist_is_ignored(self):
         gateway = MultiGateway(self)
-        with gateway:
+        with gateway, capture_info() as logged:
             gateway.message(1, 'hi', chat_id=9)
             time.sleep(0.5)
             self.assertEqual(FakeProcess.instances, [], 'a stranger started a child')
             self.assertEqual([body.get('chat_id') for body in gateway.body_of('sendMessage')],
                              [OWNER], 'the stranger got a reply')
+            # The id is the only thing an operator can whitelist, so it is the one
+            # thing the journal has to say about a stranger.
+            self.assertTrue(any('忽略未授权账号 9' in line for line in logged),
+                            'the stranger id was not reported: %r' % logged)
+
+
+class GroupChatsAreNotStrangers(unittest.TestCase):
+    """A group is not this person writing, but it is also not evidence against them.
+
+    Logging the sender of every group message as "unauthorised" would send the
+    operator to fix a whitelist that is already correct -- and would spend the
+    once-per-id line on a case that never needed one.
+    """
+
+    def test_a_whitelisted_person_writing_in_a_group_is_not_logged_as_unauthorised(self):
+        gateway = MultiGateway(self)
+        with gateway, capture_info() as logged:
+            gateway.message(1, 'hi', chat_id=GUEST,
+                            chat={'type': 'group', 'id': GUEST, 'title': 'group'})
+            time.sleep(0.5)
+            self.assertEqual(FakeProcess.instances, [], 'a group message started a child')
+            self.assertFalse(any('忽略未授权账号' in line for line in logged),
+                             'a whitelisted person was reported as a stranger: %r' % logged)
+            self.assertEqual([body.get('chat_id') for body in gateway.body_of('sendMessage')],
+                             [OWNER], 'the group got a reply')
 
 
 class ServiceCommandsAreNotReserved(unittest.TestCase):
@@ -230,6 +261,18 @@ class PendingDownloadsBelongToOneChat(unittest.TestCase):
             self.assertTrue(child.images[-1], 'the downloaded image never reached the model')
 
 
+@contextmanager
+def capture_info():
+    """Collect what the bridge writes with logging.info, without owning the logger.
+
+    The poller runs in its own thread, so assertLogs would race with the records it
+    is looking for; the module-level call is what the bridge actually makes.
+    """
+    lines = []
+    with patch('logging.info', side_effect=lambda fmt, *args: lines.append(fmt % args if args else fmt)):
+        yield lines
+
+
 def make_room_namespace():
     """The eviction helper, extracted with a fake registry.
 
@@ -238,7 +281,7 @@ def make_room_namespace():
     """
     start = TELEGRAM.index('STATES = {}')
     end = TELEGRAM.index('\ndef send(', start)
-    namespace = {'threading': threading, 'logging': __import__('logging')}
+    namespace = {'threading': threading, 'time': time, 'logging': __import__('logging')}
     exec(TELEGRAM[start:end], namespace)
     return namespace
 
@@ -301,6 +344,15 @@ class ChildCapTest(unittest.TestCase):
         states = [self.add(namespace, chat, busy=True, last=chat) for chat in (1, 2, 3)]
         namespace['make_room'](9)
         self.assertEqual([state.pi.discarded for state in states], [False, False, False])
+
+    def test_an_idle_chat_whose_child_exited_is_forgotten(self):
+        """A dead chat is a dictionary entry, not a child: keeping it forever leaks."""
+        namespace = make_room_namespace()
+        self.add(namespace, 1, last=0.0, alive=False)
+        self.add(namespace, 2, last=time.monotonic(), alive=False)
+        namespace['make_room'](9)
+        self.assertNotIn(1, namespace['STATES'], 'an old state with no child was kept')
+        self.assertIn(2, namespace['STATES'], 'a state touched just now may start its child again')
 
     def test_a_stopped_child_does_not_use_up_a_slot(self):
         namespace = make_room_namespace()

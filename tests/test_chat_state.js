@@ -4,7 +4,7 @@
 // another account's conversation, and a shared busy flag refuses the wrong person.
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {chatToken, allowedUsers, ChatStates} = require('../lib/chat-state.js');
+const {chatToken, allowedUsers, unknownTracker, ChatStates} = require('../lib/chat-state.js');
 
 test('a plain id names its own directory', () => {
   assert.equal(chatToken('807354927'), '807354927');
@@ -83,4 +83,20 @@ test('a dying child does not take the bridge down', () => {
   states.get('a');
   assert.doesNotThrow(() => states.get('b'), 'a failing dispose is swallowed');
   assert.equal(states.all().length, 1);
+});
+
+test('an unknown account is reported once, and a flood of them cannot grow the set', () => {
+  // The id is the only thing the operator needs to fill in the whitelist, so one
+  // journal line per stranger is worth it; keeping every stranger forever is not.
+  const logged = [];
+  const note = unknownTracker({log: id => logged.push(id), max: 2});
+  note('a');
+  note('a');
+  assert.deepEqual(logged, ['a'], 'the same stranger is named once, not once per message');
+  note(null); note(undefined); note('');
+  assert.deepEqual(logged, ['a'], 'a message without a sender id names nobody');
+  note('b');      // the set is now full
+  note('c');      // the oldest entry is forgotten to make room
+  note('a');      // so it is named again, while 'b' and 'c' stay quiet
+  assert.deepEqual(logged, ['a', 'b', 'c', 'a']);
 });

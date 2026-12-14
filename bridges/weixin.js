@@ -9,7 +9,7 @@ const {createHandler,splitText}=require('./weixin-core');
 const {WeixinPi}=require('./weixin-rpc');
 const {acquire}=require('./weixin-lock');
 const {validateCredentialPath}=require('../lib/credentials');
-const {allowedUsers, chatToken, ChatStates}=require('../lib/chat-state');
+const {allowedUsers, chatToken, unknownTracker, ChatStates}=require('../lib/chat-state');
 const modelCommand=require('../lib/model-command');
 const builtinCommand=require('../lib/builtin-command');
 const REPLIES=require('../shared/replies.json');
@@ -57,14 +57,8 @@ async function main() {
   });
   const stateOf=msg=>states.get(msg.from_user_id);
   const send=async (msg,text)=>{ for(const chunk of splitText(text)) await api.sendText(account,msg.from_user_id,msg.context_token,chunk,abort.signal); };
-  const unknownAccounts=new Set();
-  const handler=createHandler({users,unknown:id=>{
-    // One line per unknown account, id only: the journal is read by whoever sets the
-    // host up, and the id is what they need to add to user_ids.
-    if(unknownAccounts.has(id)) return;
-    unknownAccounts.add(id);
-    console.error(`[weixin] 忽略未授权账号 ${id}`);
-  },decide:(text,msg)=>stateOf(msg).pi.decide(text),send,prompted:msg=>stateOf(msg).prompted,status:async()=>{const {stdout}=await execFileAsync(config.python,[path.join(ROOT,'shared','status.py')],{timeout:10000});return stdout.trim();},ask:async (text,msg)=>{
+  const unknownAccounts=unknownTracker({log:id=>console.error(`[weixin] 忽略未授权账号 ${id}`)});
+  const handler=createHandler({users,unknown:unknownAccounts,decide:(text,msg)=>stateOf(msg).pi.decide(text),send,prompted:msg=>stateOf(msg).prompted,status:async()=>{const {stdout}=await execFileAsync(config.python,[path.join(ROOT,'shared','status.py')],{timeout:10000});return stdout.trim();},ask:async (text,msg)=>{
     const chat=stateOf(msg);
     if(chat.busy) return REPLIES.busy;
     chat.busy=true; chat.context=msg; chat.prompted=false;

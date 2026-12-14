@@ -313,7 +313,7 @@
 - 每个账号一条 Pi 子进程，会话目录是 `session_dir/<id>`：共用同一个目录时 `--continue` 会续到别人刚写的会话。会话目录名不合法时用 ID 的摘要，不把两个 ID 归一成同一个目录。
 - 忙碌状态、待处理附件、审批按钮、进度提示、输入中指示全部按会话隔离。一个人跑长任务时，另一个人照常提问，不会再收到「上一个任务还没结束」。
 - 附件待处理也是每会话一份：「处理」只下载自己这个会话里收到的文件，别人的码不认。
-- 定时提醒回到创建它的会话（QQ 用 `PI_NOTIFY_CHAT` 环境变量，Telegram 用 `--chat`）；`/update`、`/restart` 影响整台机器的服务，但名单里所有人平等：谁能给机器人发消息，谁就能重启或更新，没有「管理员账号」这一层。
+- 定时提醒回到创建它的会话（QQ 用 `PI_NOTIFY_CHAT` 环境变量，Telegram 用 `--chat`）；送到的是平台账号本身（`PI_CHAT_ID`），不是会话目录名——目录名在不合法的 id 上是个摘要，发给摘要等于发丢。`/update`、`/restart` 影响整台机器的服务，但名单里所有人平等：谁能给机器人发消息，谁就能重启或更新，没有「管理员账号」这一层。
 - 子进程上限 3 个：到上限时结束最久没用的**空闲**子进程，正在跑的不动；正好在处理这条消息的那个进程永远不动。空闲的子进程本来也会自己退出（见第 9 节）。上限是内存保护，不是排队，所以第 4 个人照样有回答。
 - 只认私聊：Telegram 认 `from.id == chat.id`，微信过滤 `group_id`，QQ 只收 C2C 事件。
 
@@ -325,9 +325,9 @@
 - 参数不是账号形状时给出找 ID 的方法（QQ、微信是 `journalctl -u pi-qq` / `pi-weixin` 里的 `忽略未授权账号 <id>`），不改文件；`user_ids` 格式不对或还没读到账号时直接报错，不改文件。
 - 没有聊天里的 `/useradd`：这不是客人能看见的按钮。
 
-**边界**：名单里所有人权限相同，都以 root 执行，没有主人/客人之分，也没有只属于某个账号的命令；这是白名单本身的风险，代码不做进一步限制——别把不认识的人加进来。格式错误（不是列表、项不是字符串、含空白或超长）时桥接一行提示后退出 1，不会悄悄丢掉那条 ID。Telegram 的格式错误另有 `doctor` 检查。配置字段见 `docs/deployment.md` 第 3 节。
+**边界**：名单里所有人权限相同，都以 root 执行，没有主人/客人之分，也没有只属于某个账号的命令；这是白名单本身的风险，代码不做进一步限制——别把不认识的人加进来。格式错误（不是列表、项不是字符串、含空白或超长）时桥接一行提示后退出 1，不会悄悄丢掉那条 ID。三个平台的格式错误都另有 `doctor` 检查（阻断项）。配置字段见 `docs/deployment.md` 第 3 节。
 
-**测试**：`tests/test_telegram_multi.py`（别人忙时不受影响、各自一个子进程和一份会话目录、陌生人被忽略、任何被允许的账号都能重启或更新、按钮跨会话无效、附件待处理不跨会话、到上限只淘汰最久没用的空闲子进程）、`tests/test_qq_gateway.js`（第二个账号各自一个子进程、忙碌互不影响、陌生人被忽略、转发来的审批请求无效、`/restart` 与 `/update` 任何被允许的账号都能用）、`tests/test_weixin_bridge.js`（名单内各自回复本人、名单外不处理且报告 ID、审批只对提问的会话生效）、`tests/test_chat_state.js`（ID 到目录名的映射不会撞车、名单格式错、只淘汰空闲会话）、`tests/test_whitelist_commands.js`（三个平台的 useradd/userdel 走同一套解析：写盘后重启、重复与凭据里的账号不重启、拒绝非法 ID 且不改文件、非 root 与坏配置不动文件）、`tests/test_credential_commands.js`（QQ 与微信的名单读写，落盘后权限与其他字段不变、凭据里的账号来自凭据文件、删掉后桥接不再回复）、`tests/test_pi_launch.py`（会话目录按 chat 拆开，非数字的 chat 值也认，路径形状仍被忽略）、`tests/test_schedule_cleanup.mjs`（提醒带上会话）、`tests/test_notify.py`（`--chat` 路由与格式错误退出 2）、`tests/test_startup_config.py`（名单格式错给一行提示）。
+**测试**：`tests/test_telegram_multi.py`（别人忙时不受影响、各自一个子进程和一份会话目录、陌生人被忽略、任何被允许的账号都能重启或更新、按钮跨会话无效、附件待处理不跨会话、到上限只淘汰最久没用的空闲子进程）、`tests/test_qq_gateway.js`（第二个账号各自一个子进程、忙碌互不影响、陌生人被忽略、转发来的审批请求无效、`/restart` 与 `/update` 任何被允许的账号都能用）、`tests/test_weixin_bridge.js`（名单内各自回复本人、名单外不处理且报告 ID、审批只对提问的会话生效）、`tests/test_chat_state.js`（ID 到目录名的映射不会撞车、名单格式错、只淘汰空闲会话）、`tests/test_whitelist_commands.js`（三个平台的 useradd/userdel 走同一套解析：写盘后重启、重复与凭据里的账号不重启、拒绝非法 ID 且不改文件、非 root 与坏配置不动文件）、`tests/test_credential_commands.js`（QQ 与微信的名单读写，落盘后权限与其他字段不变、凭据里的账号来自凭据文件、删掉后桥接不再回复）、`tests/test_pi_launch.py`（会话目录按 chat 拆开，非数字的 chat 值也认，路径形状仍被忽略）、`tests/test_schedule_cleanup.mjs`（提醒送到账号本身而不是会话目录名，非数字 id 不交给 notify.py）、`tests/test_notify.py`（`--chat` 路由与格式错误退出 2）、`tests/test_startup_config.py`（名单格式错给一行提示）。
 
 ## 数据保留与清理
 

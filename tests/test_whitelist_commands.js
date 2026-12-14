@@ -54,9 +54,13 @@ test('the configured account and unknown accounts are not deleted or written',as
  assert.equal(box.restarts(),0);
  assert.equal(fs.readFileSync(box.config,'utf8'),before,'refusing must not rewrite the whitelist');
  assert.match(box.messages[0].message,/凭据里配置的账号/);
+ // Refusing the configured account is a decision, not a failed write: saying
+ // "名单没写成" would send the operator looking for a permissions problem.
+ assert.doesNotMatch(box.messages[0].message,/没写成/);
  await box.run('userdel wxid_nobody');
  assert.equal(box.restarts(),0);
  assert.match(box.messages[1].message,/不在名单里/);
+ assert.doesNotMatch(box.messages[1].message,/凭据里配置的账号/,'an absent id is not the configured one');
  assert.equal(fs.readFileSync(box.config,'utf8'),before);
 });
 test('a malformed id is rejected with the place the real id can be found',async()=>{

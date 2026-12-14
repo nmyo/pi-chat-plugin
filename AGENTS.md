@@ -50,7 +50,7 @@ node "$BRIDGE/bridges/cli.js" doctor
 
 按 `docs/deployment.md` 配置所选平台的独立会话目录，由用户在本机 Pi 终端执行 `/tg`、`/qq` 或 `/wx` 设置凭据。不要通过聊天接收凭据。
 
-两个平台的 `session_dir` 必须不同，微信还要单独的 `state_dir`。状态目录：
+三个平台的 `session_dir` 必须两两不同，微信还要单独的 `state_dir`。状态目录：
 
 ```sh
 install -d -m 700 /var/lib/pi-chat-bridge \
@@ -143,7 +143,7 @@ G2 过、G3 不过 = 桥接正常但模型或凭据有问题，去查 Pi 自己�
 | 启动即退出，或 `doctor` 报找不到 `pi` | 把 `node`、`cli` 绝对路径写进 `$BRIDGE/pi-defaults.json`（第 2 步） |
 | 启动即退出 | 用前台方式跑（第 4 步）直接看报错 |
 | 连续 `HTTPError; retrying` | 同 bot 有第二个进程轮询（409）。`pgrep -af "bridges/telegram.py"` 应只有一个 |
-| 服务 active 但没回复 | 发消息的账号必须等于配置的 `user_id`/`openid`，其他账号被静默忽略 |
+| 服务 active 但没回复 | 发消息的账号必须是凭据里配置的那个，或者已经列进该平台的 `user_ids`。名单外账号不回复，只在 journal 留一行 `忽略未授权账号 <id>`——照这个 ID 加进名单再重启 |
 | `/status` 无反应 | 查 `journalctl`；确认出站到 `api.telegram.org:443` 或 `api.bot.qq.com:443` 可达 |
 | 有回复但报模型错 | Pi 侧模型配置问题，与桥接无关 |
 

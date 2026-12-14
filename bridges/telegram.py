@@ -176,10 +176,26 @@ def state_for(chat_id):
         return state
 
 
+# A chat whose child already exited still costs a dictionary entry. Keeping one per
+# id that ever wrote would grow for the life of the service, so an idle state without
+# a child is forgotten once it has been untouched this long -- recent ones are kept,
+# because the message being handled may be about to start its child again.
+STALE_STATE_SECONDS = 60
+
+
 def make_room(chat_id):
     """Stop the least recently used idle child when the cap is reached."""
+    now = time.monotonic()
     with STATES_LOCK:
-        others = [s for s in STATES.values() if s.chat_id != chat_id]
+        others = []
+        for state in list(STATES.values()):
+            if state.chat_id == chat_id:
+                continue
+            if (state.pi.process is None and not state.busy.locked()
+                    and now - state.last_used > STALE_STATE_SECONDS):
+                STATES.pop(state.chat_id, None)
+                continue
+            others.append(state)
     live = [s for s in others if s.pi.process is not None and s.pi.process.poll() is None]
     if len(live) < MAX_CHILDREN:
         return
@@ -281,6 +297,9 @@ class Pi:
             # One session directory per chat: --continue on a shared directory resumes
             # whichever conversation was written last, which would be somebody else's.
             env['PI_CHAT_USER'] = str(self.chat.chat_id)
+            # The same value for a second purpose: a scheduled reminder is addressed
+            # with this, and unlike a directory name it has to be the real chat id.
+            env['PI_CHAT_ID'] = str(self.chat.chat_id)
         args = [config.node, str(ROOT / 'pi-launch.js'), 'telegram']
         self.process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=str(ROOT), env=env, text=True, encoding='utf-8', bufsize=1)
     def discard(self):
@@ -788,6 +807,10 @@ def unknown_account(account_id):
     """
     if account_id is None or account_id in _ignored_accounts:
         return
+    # Bounded like the message dedupe set: a public bot can be written to by anybody,
+    # and remembering every stranger forever is a leak with no upside.
+    if len(_ignored_accounts) >= 1000:
+        _ignored_accounts.clear()
     _ignored_accounts.add(account_id)
     logging.info('忽略未授权账号 %s。要授权就把它加进 telegram.user_ids 并重启服务。', account_id)
 
@@ -873,10 +896,14 @@ def main():
                 sender = msg.get('from') or {}
                 chat_id = chat.get('id')
                 # Private chat, with the same account on both sides. A group, a channel
-                # or a message forwarded from somebody else is not this person writing.
-                if (chat.get('type') != 'private' or sender.get('id') != chat_id
-                        or chat_id not in USERS):
-                    unknown_account(sender.get('id'))
+                # or a message forwarded from somebody else is not this person writing,
+                # and it says nothing about who is allowed in: logging a whitelisted
+                # person as "unauthorised" because they wrote in a group would send the
+                # operator to fix the wrong thing.
+                if chat.get('type') != 'private' or sender.get('id') != chat_id:
+                    continue
+                if chat_id not in USERS:
+                    unknown_account(chat_id)
                     continue
                 state = state_for(chat_id)
                 text = msg.get('text')

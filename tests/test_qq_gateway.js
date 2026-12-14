@@ -33,6 +33,7 @@ const credentials = path.join(uploadsRoot,'chat-bridge','credentials');
 fs.mkdirSync(credentials,{recursive:true,mode:0o700});
 for (const [name,value] of [['id','dummy'],['secret','dummy'],['owner','owner']]) fs.writeFileSync(path.join(credentials,name),value,{mode:0o600});
 process.env.PI_AGENT_DIR = uploadsRoot;
+const {chatToken} = require(__dirname + '/../lib/chat-state.js');
 const qqConfig = {qq:{appid_file:path.join(credentials,'id'),secret_file:path.join(credentials,'secret'),user_openid_file:path.join(credentials,'owner'),session_dir:uploadsRoot}};
 // The oversized-image case writes a 21MB file, and /tmp is a small tmpfs here, so a
 // run that left it behind made the next run fail with ENOSPC. Removed on every exit
@@ -722,7 +723,7 @@ const tick = () => new Promise(r=>setTimeout(r,20));
       },
     };
     const singleConfig = process.env.PI_BRIDGE_CONFIG;
-    process.env.PI_BRIDGE_CONFIG = JSON.stringify({qq: {...qqConfig.qq, user_ids: ['guest']}});
+    process.env.PI_BRIDGE_CONFIG = JSON.stringify({qq: {...qqConfig.qq, user_ids: ['guest', 'guest+one==']}});
     try {
       vm.runInNewContext(fs.readFileSync(__dirname+'/../bridges/qq.js','utf8'), context2, {filename:'qq-multi.js'});
     } finally {
@@ -762,6 +763,7 @@ const tick = () => new Promise(r=>setTimeout(r,20));
     send2('m-guest', '帮我看下磁盘', 'guest'); await new Promise(r=>setTimeout(r,120));
     assert.equal(siblings.length, 2, 'the guest gets a child of their own');
     assert.equal(siblings[1].env && siblings[1].env.PI_CHAT_USER, 'guest', 'and a session directory of their own');
+    assert.equal(siblings[1].env && siblings[1].env.PI_CHAT_ID, 'guest', 'and the id itself, for reminders');
     assert.notStrictEqual(siblings[1], ownerTurn, 'the guest does not share the owner child');
     assert.ok(!ownerTurn.written.includes('帮我看下磁盘'), 'the guest message did not reach the owner child');
     assert.ok(/"message":"帮我看下磁盘"/.test(siblings[1].written), 'the guest message reached the guest child: ' + siblings[1].written.slice(-120));
@@ -779,8 +781,25 @@ const tick = () => new Promise(r=>setTimeout(r,20));
     assert.ok(!guestChild.written.includes('extension_ui_response'), 'the guest approval was not answered from another chat');
     send2('m-guest-yes', '同意', 'guest'); await new Promise(r=>setTimeout(r,120));
     assert.ok(guestChild.written.includes('"confirmed":true'), 'the asking chat can approve: ' + guestChild.written.slice(-200));
+    // An openid that cannot be a directory name still has to be reachable: the
+    // session directory gets a digest, the reminder address gets the openid itself.
+    // Sending to the digest would deliver the reminder to nobody.
+    send2('m-digest', '你好', 'guest+one=='); await new Promise(r=>setTimeout(r,150));
+    const digestChild = siblings[siblings.length - 1];
+    // Read the launch before settling: an assertion thrown here would leave the
+    // harness waiting for a turn nothing will ever answer, and the failure would
+    // surface as a timeout instead of the sentence that explains it.
+    const digestEnv = {...((digestChild && digestChild.env) || {})};
+    const ownChild = digestChild !== guestChild;
+    if (digestChild) settle(digestChild);
     settle(guestChild); settle(ownerTurn);
     await new Promise(r=>setTimeout(r,200));
+    assert.ok(ownChild, 'a third account gets its own child');
+    assert.equal(digestEnv.PI_CHAT_USER, chatToken('guest+one=='),
+      'the session directory is a token, not a path');
+    assert.notEqual(digestEnv.PI_CHAT_USER, 'guest+one==', 'an id with + and = cannot be a directory name');
+    assert.equal(digestEnv.PI_CHAT_ID, 'guest+one==',
+      'the reminder address is the openid itself');
     console.log('QQ multi-user isolation passed');
   }
   const errorLogs=[]; const originalError=console.error; console.error=(...args)=>errorLogs.push(args.map(String).join(' '));

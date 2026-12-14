@@ -78,6 +78,20 @@ function parseDelay(value: string): number | undefined {
   return total > 0 && total <= 30 * 24 * 3600_000 ? total : undefined;
 }
 
+// Where a scheduled reminder is sent back to. `PI_CHAT_USER` names the session
+// directory and is a digest whenever the platform id is not a plain token, so it is
+// not an address: a reminder sent to a digest arrives nowhere. The bridges therefore
+// pass the id itself in `PI_CHAT_ID`, and that is the only value used here.
+export function reminderChat(env: Record<string, string | undefined>, platform: string): string {
+  const id = String(env.PI_CHAT_ID ?? "");
+  // A newline or a quote would end the unit line it is written into, so anything
+  // that is not a plain id is refused rather than escaped into something else.
+  if (!id || id.length > 256 || /\s/.test(id)) return "";
+  // notify.py takes the id as an argument and only understands numeric ids; the QQ
+  // sender reads it from the environment and takes the openid as it is.
+  return platform === "telegram" && !/^\d+$/.test(id) ? "" : id;
+}
+
 async function createSchedule(kind: "once" | "daily", when: string, text: string): Promise<{ok: boolean; message: string}> {
   const platform = schedulePlatform();
   const sender = PLATFORM_SENDER[platform];
@@ -88,8 +102,7 @@ async function createSchedule(kind: "once" | "daily", when: string, text: string
   // The reminder goes back to the chat that created it: a guest's timer that rang in
   // the owner's chat would show up where it was never asked for. Without a chat the
   // sender falls back to the configured owner, which is the single-user case.
-  // Same rule as pi-launch.js: a plain token, never a path.
-  const chatUser = /^[A-Za-z0-9_-]{1,64}$/.test(process.env.PI_CHAT_USER || "") ? process.env.PI_CHAT_USER : "";
+  const chatUser = reminderChat(process.env, platform);
   const unitDir = "/etc/systemd/system";
   // A one-off timer stays loaded after it fires: systemd keeps it `active
   // (elapsed)` and its two files in /etc/systemd/system forever, so every reminder
@@ -108,8 +121,9 @@ async function createSchedule(kind: "once" | "daily", when: string, text: string
     platform === "qq"
       ? `Environment=PI_NOTIFY_TEXT=${JSON.stringify(text)}${chatUser ? `\nEnvironment=PI_NOTIFY_CHAT=${JSON.stringify(chatUser)}` : ""}\nExecStart=${sender.args} ${sender.file} --notify`
       // notify.py takes the chat as an argument; the QQ sender reads Pi's chat from
-      // the environment above. Only a numeric id means anything to notify.py.
-      : `ExecStart=${sender.args} ${sender.file}${/^\d+$/.test(chatUser) ? ` --chat ${chatUser}` : ""} ${JSON.stringify(escapeSpecifiers(text))}`,
+      // the environment above. reminderChat has already dropped an id notify.py
+      // could not use.
+      : `ExecStart=${sender.args} ${sender.file}${chatUser ? ` --chat ${chatUser}` : ""} ${JSON.stringify(escapeSpecifiers(text))}`,
     selfClean, "", "",
   ].filter((line, i, all) => !(line === "" && all[i - 1] === "" && all[i - 2] === "")).join("\n");
   const timer = kind === "once"

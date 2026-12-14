@@ -108,7 +108,7 @@ node "$BRIDGE/bridges/cli.js" selftest --json  # 真启动一次，验证不是�
 
 - **申请凭据**：Telegram 的 @BotFather、QQ 开放平台；微信由用户在 Pi 本机终端通过 `/wx` 扫码绑定。涉及账号登录和审核。
 - **填凭据值**：即使拿到了也不该由你转述进对话——聊天记录会留存。让人直接写文件。
-- **授权白名单**：`user_id` / owner openid 决定谁能用这个机器人。填错等于开放给陌生人。Telegram 可以再用 `user_ids` 允许几个人一起用（每人一个子进程和一份会话，见 `docs/features.md` 第 14 节）；QQ 和微信只有单个 owner。
+- **授权白名单**：`user_id` / owner openid 决定谁能用这个机器人。填错等于开放给陌生人。三个平台都可以再用 `user_ids` 允许几个人一起用（每人一个子进程和一份会话，见 `docs/features.md` 第 14 节）；凭据里那个账号总能用，不用写进列表，也可以在本机终端用 `/tg`、`/qq`、`/wx` 的 `useradd` / `userdel` 增删。
 - **`sudo`**：没有免密 sudo 时，`/etc` 与 systemd 那步会失败。要人给权限。
 
 ## 环境变量

@@ -11,7 +11,7 @@ const path = require('path');
 const ROOT = path.join(__dirname, '..');
 const {config: paths, readSettings} = require(path.join(ROOT, 'lib', 'config.js'));
 const {validateCredentialPath} = require(path.join(ROOT, 'lib', 'credentials.js'));
-const {allowedUsers, chatToken, ChatStates} = require(path.join(ROOT, 'lib', 'chat-state.js'));
+const {allowedUsers, chatToken, unknownTracker, ChatStates} = require(path.join(ROOT, 'lib', 'chat-state.js'));
 const modelCommand = require(path.join(ROOT, 'lib', 'model-command.js'));
 // Everything below assumes the host is configured. When it is not, say which
 // file is wrong and how to fix it, then stop: a stack trace on stderr reads as a
@@ -88,12 +88,7 @@ const states = new ChatStates({
 });
 // One line per unknown account, id only: names are personal data and the journal is
 // read by whoever sets the host up. The id is what they need to add to user_ids.
-const unknownAccounts = new Set();
-function unknownAccount(id) {
-  if (!id || unknownAccounts.has(id)) return;
-  unknownAccounts.add(id);
-  console.error(`[qq] 忽略未授权账号 ${id}`);
-}
+const unknownAccount = unknownTracker({log: id => console.error(`[qq] 忽略未授权账号 ${id}`)});
 // A command is a slash followed by letters only; "/etc/hosts" is a path.
 const isCommand = text => /^\/[A-Za-z][A-Za-z0-9_-]*$/.test(text.split(/\s+/)[0] || '');
 // The approval protocol is shared with the gate and the Telegram bridge so the
@@ -373,7 +368,13 @@ class Pi {
     for (const key of BRIDGE_ENV) if (process.env[key] !== undefined) env[key]=process.env[key];
     // Only several accounts need their own session directory: a single-account setup
     // keeps the old flat layout, including its existing conversation.
-    if (MULTI) env.PI_CHAT_USER = chatToken(this.chat);
+    if (MULTI) {
+      env.PI_CHAT_USER = chatToken(this.chat);
+      // A second variable for a different purpose: `PI_CHAT_USER` names the session
+      // directory and may be a digest, while a scheduled reminder has to be sent to
+      // the openid itself. Two names keep the two uses from being confused.
+      env.PI_CHAT_ID = String(this.chat);
+    }
     this.proc=spawn(paths.node,args,{cwd:ROOT,env,stdio:['pipe','pipe','ignore']});
     const proc=this.proc;
     readline.createInterface({input:proc.stdout,crlfDelay:Infinity}).on('line',line=>{
@@ -518,7 +519,6 @@ class Pi {
     });
   }
 }
-const pi = new Pi();
 // Pi's builtin commands (/session, /thinking, /name ...) are dispatched by the
 // terminal, not by RPC: lib/builtin-command.js turns each one into the same job over
 // RPC, or into a sentence saying the host terminal is needed.
