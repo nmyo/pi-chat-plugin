@@ -101,6 +101,7 @@ const PNG = Buffer.concat([
 // cap is enforced on the downloaded file's size, not on the declared one.
 let oversizedImage = false;
 let failUpdateNotice = false;
+let failActive = false;
 const https = makeHttps((options, body) => {
   const path = options.path || '';
   if (path.includes('getAppAccessToken')) return {body:{access_token:'fake',expires_in:3600}};
@@ -108,7 +109,8 @@ const https = makeHttps((options, body) => {
   if (path.startsWith('/download')) return {body: oversizedImage ? Buffer.alloc(21 * 1024 * 1024) : PNG};
   const payload = JSON.parse(body);
   if (failUpdateNotice && payload.msg_id === 'upd-notice-fail') return {status: 500, body: {}};
-  replies.push(payload);
+  if (failActive && !payload.msg_id) return {status:403,body:{}};
+  replies.push({...payload, destination:path});
   return {body:{}};
 });
 // qq.js resolves commands.json from its own directory, so the sandbox must
@@ -712,10 +714,13 @@ const tick = () => new Promise(r=>setTimeout(r,20));
     };
     let socket2;
     class Socket2 { static OPEN = 1; constructor() { socket2 = this; this.handlers = {}; this.readyState = 1; } addEventListener(n, f) { this.handlers[n] = f; } send() {} message(data) { this.handlers.message({data: JSON.stringify(data)}); } }
+    const multiPath = path.join(uploadsRoot,'platforms.json');
+    fs.writeFileSync(multiPath,JSON.stringify({qq:{...qqConfig.qq,user_ids:['guest','guest+one==']}}));
     const context2 = {
       ...context, WebSocket: Socket2,
       require(name) {
-        if (name === 'child_process') return {spawn: spawn2, execFile: (file, args, options, callback) => { if (typeof options === 'function') callback = options; exec2.push({file, args}); callback(null, {stdout: '', stderr: ''}); }};
+        if (name.endsWith('/lib/config.js')) return {config:{...realRequire(name).config,platformConfig:multiPath},readSettings:()=>JSON.parse(fs.readFileSync(multiPath))};
+        if (name === 'child_process') return {spawn: spawn2, execFile: (file, args, options, callback) => { if (args[0]?.endsWith('access.py')) return realRequire('child_process').execFile(file,args,options,callback); if (typeof options === 'function') callback = options; exec2.push({file, args}); callback(null, {stdout: '', stderr: ''}); }};
         if (name === 'https') return https;
         if (name === 'fs') return fakeFs;
         if (name.startsWith('.')) return realRequire(require('node:path').resolve(context.__dirname, name));
@@ -723,7 +728,7 @@ const tick = () => new Promise(r=>setTimeout(r,20));
       },
     };
     const singleConfig = process.env.PI_BRIDGE_CONFIG;
-    process.env.PI_BRIDGE_CONFIG = JSON.stringify({qq: {...qqConfig.qq, user_ids: ['guest', 'guest+one==']}});
+    delete process.env.PI_BRIDGE_CONFIG;
     try {
       vm.runInNewContext(fs.readFileSync(__dirname+'/../bridges/qq.js','utf8'), context2, {filename:'qq-multi.js'});
     } finally {
@@ -741,10 +746,17 @@ const tick = () => new Promise(r=>setTimeout(r,20));
     assert.equal(siblings.length, 1, 'the first message starts one child');
     assert.equal(siblings[0].env && siblings[0].env.PI_CHAT_USER, 'owner', 'the owner has a chat of their own');
     assert.ok(/"message":"你好"/.test(siblings[0].written), 'the owner message reached the owner child');
-    // A stranger is dropped with one journal line naming the id and nothing else: no
-    // reply and no child, because a whitelist that answers is not a whitelist.
+    // 陌生人收到拒绝，主用户只看到账号和一次性的授权码。
     send2('m-stranger', '你好', 'stranger'); await new Promise(r=>setTimeout(r,120));
-    assert.ok(!replies.some(r => r.msg_id === 'm-stranger'), 'an unlisted account gets no reply');
+    assert.ok(replies.some(r => r.msg_id === 'm-stranger' && r.content.includes('没有权限')));
+    const requests = () => replies.filter(r => r.destination === '/v2/users/owner/messages' && r.content.includes('/allow '));
+    assert.equal(requests().length, 1);
+    assert.ok(requests()[0].content.includes('stranger') && !requests()[0].content.includes('你好'));
+    const allow = requests()[0].content.match(/\/allow [a-f0-9]+/)[0];
+    send2('again', 'again', 'stranger');
+    send2('forged', allow, 'guest'); await new Promise(r=>setTimeout(r,100));
+    assert.equal(requests().length, 1);
+    assert.ok(replies.some(r => r.msg_id === 'forged' && r.content.includes('主用户')));
     assert.equal(siblings.length, 1, 'an unlisted account does not start a child');
     assert.ok(rejectedLogs.some(l => l.includes('忽略未授权账号 stranger')), 'the id is logged so it can be added');
     // Everybody in the whitelist already drives the machine as root, so the service
@@ -800,6 +812,24 @@ const tick = () => new Promise(r=>setTimeout(r,20));
     assert.notEqual(digestEnv.PI_CHAT_USER, 'guest+one==', 'an id with + and = cannot be a directory name');
     assert.equal(digestEnv.PI_CHAT_ID, 'guest+one==',
       'the reminder address is the openid itself');
+    failActive = true;
+    send2('blocked-active', 'test', 'other'); await new Promise(r=>setTimeout(r,100));
+    failActive = false;
+    send2('owner-next', '/start'); await new Promise(r=>setTimeout(r,100));
+    const fallback = replies.find(r => r.msg_id === 'owner-next' && r.content.includes('other'));
+    assert.ok(fallback && fallback.destination === '/v2/users/owner/messages');
+    const deny = fallback.content.match(/\/deny [a-f0-9]+/)[0];
+    send2('deny', deny);
+    send2('replay', deny.replace('/deny','/allow'));
+    send2('grant', allow);
+    for (let i=0;i<100 && !replies.some(r=>r.msg_id==='grant');i++) await tick();
+    assert.ok(replies.some(r=>r.msg_id==='deny' && r.content.includes('已拒绝账号 other')));
+    assert.ok(replies.some(r=>r.msg_id==='replay' && r.content.includes('申请已失效')));
+    assert.ok(replies.some(r => r.msg_id === 'grant' && r.content.includes('已添加账号 stranger')));
+    assert.deepEqual(JSON.parse(fs.readFileSync(multiPath)).qq.user_ids,['guest','guest+one==','stranger']);
+    send2('granted', 'hi', 'stranger'); await new Promise(r=>setTimeout(r,150));
+    assert.equal(siblings.at(-1).env.PI_CHAT_ID,'stranger');
+    settle(siblings.at(-1));
     console.log('QQ multi-user isolation passed');
   }
   const errorLogs=[]; const originalError=console.error; console.error=(...args)=>errorLogs.push(args.map(String).join(' '));

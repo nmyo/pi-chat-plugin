@@ -134,14 +134,55 @@ class AccountsAreIsolated(unittest.TestCase):
         self.assertIn('PI_CHAT_USER', LAUNCH)
         self.assertIn('path.join(baseSession, chatUser)', LAUNCH)
 
-    def test_an_account_outside_the_whitelist_is_ignored(self):
+    def test_only_owner_can_grant_access(self):
+        gateway = MultiGateway(self, guests=())
+        config_path = Path(gateway.dir) / 'platforms.json'
+        config_path.write_text(json.dumps(gateway.config))
+        from lib.config import config
+        with gateway, patch.dict('os.environ', {'PI_BRIDGE_CONFIG': ''}), patch.object(config, 'platform_config', config_path):
+            gateway.message(1, 'private message', chat_id=9)
+            gateway.message(2, 'again', chat_id=9)
+            prompt = gateway.wait_body(lambda b: b['chat_id'] == OWNER and '/allow ' in b['text'], 2)['text']
+            self.assertNotIn('private message', prompt)
+            self.assertIn('9', prompt)
+            command = re.search(r'/allow [a-f0-9]+', prompt)[0]
+            gateway.message(3, command, chat_id=9)
+            gateway.message(4, command)
+            gateway.wait_text('已添加账号 9')
+            self.assertEqual(len([t for t in gateway.sent_to(OWNER) if '/allow ' in t]), 1)
+            self.assertEqual(json.loads(config_path.read_text())['telegram']['user_ids'], [9])
+            self.assertFalse(FakeProcess.instances)
+            gateway.message(5, command)
+            gateway.wait_text('申请已失效')
+            gateway.message(6, 'hi', chat_id=9)
+            gateway.wait_prompt()
+            self.assertEqual(RecordingProcess.envs[-1]['PI_CHAT_USER'], '9')
+
+    def test_expired_access_does_not_grant(self):
+        gateway = MultiGateway(self)
+        with gateway:
+            gateway.message(1, 'hi', chat_id=9)
+            prompt = gateway.wait_body(lambda b: '/allow ' in b['text'])['text']
+            command = re.search(r'/allow [a-f0-9]+', prompt)[0]
+            with patch('time.monotonic', return_value=time.monotonic()+301):
+                gateway.message(2, command)
+                gateway.wait_text('申请已失效', 2)
+            self.assertFalse(FakeProcess.instances)
+
+    def test_access_request_can_be_rejected_only_by_owner(self):
         gateway = MultiGateway(self)
         with gateway, capture_info() as logged:
             gateway.message(1, 'hi', chat_id=9)
-            time.sleep(0.5)
+            gateway.wait_body(lambda b: b['chat_id'] == 9 and '没有权限' in b['text'], 2)
+            prompt = gateway.wait_body(lambda b: b['chat_id'] == OWNER and '/deny ' in b['text'])['text']
+            command = re.search(r'/deny [a-f0-9]+', prompt)[0]
+            gateway.message(2, command, chat_id=GUEST)
+            gateway.wait_body(lambda b: b['chat_id'] == GUEST and '主用户' in b['text'])
+            gateway.message(3, command)
+            gateway.wait_text('已拒绝账号 9')
+            gateway.message(4, command.replace('/deny', '/allow'))
+            gateway.wait_text('申请已失效')
             self.assertEqual(FakeProcess.instances, [], 'a stranger started a child')
-            self.assertEqual([body.get('chat_id') for body in gateway.body_of('sendMessage')],
-                             [OWNER], 'the stranger got a reply')
             # The id is the only thing an operator can whitelist, so it is the one
             # thing the journal has to say about a stranger.
             self.assertTrue(any('忽略未授权账号 9' in line for line in logged),

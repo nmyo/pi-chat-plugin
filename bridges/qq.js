@@ -68,7 +68,9 @@ try {
   console.error(`[qq] ${error.message}`);
   process.exit(1);
 }
-const MULTI = users.length > 1;
+const ACCESS = require(path.join(ROOT, 'shared', 'access.json'));
+const accessRequests = new Map();
+const inlineConfig = Boolean(process.env.PI_BRIDGE_CONFIG);
 let token, expires = 0, session, seq = null, ws, heartbeat, ack = true;
 const seen = new Map();
 // Keyed by a random code, but each entry remembers which conversation asked: a
@@ -340,6 +342,48 @@ async function notifyActive(text, to) {
   return http(url, {method:'POST',headers:{Authorization:'QQBot '+auth,'Content-Type':'application/json'},body:JSON.stringify({msg_type:0,content:fitOne(text)})});
 }
 
+async function requestAccess(d, id) {
+  if (typeof id !== 'string' || !id || id.length > 128 || /[\s\p{C}]/u.test(id)) return;
+  unknownAccount(id);
+  reply(d, ACCESS.denied).catch(() => console.error('[qq] 权限提示发送失败'));
+  const now = Date.now();
+  for (const [key, entry] of accessRequests) {
+    if (entry.until <= now) accessRequests.delete(key);
+  }
+  if (accessRequests.has(id) || accessRequests.size >= ACCESS.limit) return;
+  const code = crypto.randomBytes(6).toString('hex');
+  const prompt = ACCESS.prompt.replaceAll('{code}', code).replace('{minutes}', ACCESS.minutes).replace('{id}', () => id);
+  const entry = {code, until:now + ACCESS.minutes * 60000, prompt};
+  accessRequests.set(id, entry);
+  try { await notifyActive(prompt, owner); }
+  catch {
+    console.error('[qq] 请检查主动消息权限，主用户下次私聊时补发申请');
+    entry.retry = true;
+  }
+}
+
+async function decideAccess(d, text) {
+  if (d.author.user_openid !== owner) return reply(d, ACCESS.owner_only);
+  const [action, code, ...extra] = text.split(/\s+/);
+  const request = code && !extra.length && [...accessRequests].find(([, item]) => item.code === code && Date.now() < item.until);
+  if (!request) return reply(d, ACCESS.expired);
+  const [id, entry] = request;
+  entry.code = null;
+  if (action === '/deny') return reply(d, ACCESS.rejected.replace('{id}', () => id));
+  if (inlineConfig) return reply(d, ACCESS.inline);
+  try {
+    await execFileAsync(paths.python, [path.join(ROOT,'lib','access.py')], {
+      timeout:10000, env:{PI_PLATFORM_CONFIG:paths.platformConfig, ACCESS_OWNER:owner, ACCESS_ACCOUNT:id},
+    });
+  } catch {
+    accessRequests.delete(id);
+    console.error('[qq] 添加账号失败，请检查配置、主用户和写入权限');
+    return reply(d, ACCESS.failed);
+  }
+  users.push(id);
+  return reply(d, ACCESS.added.replace('{id}', () => id));
+}
+
 class Pi {
   // One child per chat: a shared child resumes whichever session was written last,
   // which is another person's conversation.
@@ -368,7 +412,7 @@ class Pi {
     for (const key of BRIDGE_ENV) if (process.env[key] !== undefined) env[key]=process.env[key];
     // Only several accounts need their own session directory: a single-account setup
     // keeps the old flat layout, including its existing conversation.
-    if (MULTI) {
+    if (users.length > 1) {
       env.PI_CHAT_USER = chatToken(this.chat);
       // A second variable for a different purpose: `PI_CHAT_USER` names the session
       // directory and may be a digest, while a scheduled reminder has to be sent to
@@ -793,11 +837,19 @@ async function connect() {
       // body is how they come to disagree after an edit.
       const confirmation=parseConfirmation(text);
       if (!d || !d.id) return;
-      // Unknown accounts are dropped, with one journal line naming the id so the
-      // whitelist can be filled in; anything else is a stranger driving the shell.
-      if (!users.includes(d.author?.user_openid)) return unknownAccount(d.author?.user_openid);
       if (seen.has(d.id)) return;
       seen.set(d.id, Date.now()); if (seen.size > 1000) seen.delete(seen.keys().next().value);
+      const sender = d.author?.user_openid;
+      if (!users.includes(sender)) return requestAccess(d, sender).catch(()=>console.error('[qq] 申请发送失败'));
+      if (/^\/(allow|deny)(?:\s|$)/.test(text)) return decideAccess(d, text).catch(()=>console.error('[qq] 授权结果发送失败'));
+      if (sender === owner) {
+        // 主动消息受限时只能借主用户自己的消息被动回复，不能借申请人的消息 ID。
+        const pending = [...accessRequests.values()].find(e => e.retry && e.code && e.until > Date.now());
+        if (pending) {
+          pending.retry = false;
+          reply(d, pending.prompt).catch(() => { pending.retry = true; console.error('[qq] 补发申请失败'); });
+        }
+      }
       // Everything below is one conversation's: its busy flag, its child, its
       // pending files and the message an approval prompt belongs to.
       const state = states.get(d.author.user_openid);

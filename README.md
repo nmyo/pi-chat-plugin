@@ -87,6 +87,8 @@ Pi 模型服务的 API key 不属于桥接用户凭据，通常由 Pi 保存在 
 
 ## 命令
 
+Telegram 和 QQ 的未授权用户私聊时会收到“没有权限”。主用户核实申请人 ID 后，回复 `/allow 申请码` 或 `/deny 申请码`。获准用户能以 root 执行任务，详见 [账号管理](docs/usage.md)。
+
 ### 本机 Pi 终端
 
 | 命令 | 作用 |
@@ -94,6 +96,7 @@ Pi 模型服务的 API key 不属于桥接用户凭据，通常由 Pi 保存在 
 | `/tg`、`/qq`、`/wx` | 分别设置 Telegram、QQ 凭据或扫码绑定微信 |
 | `/tg user`、`/qq user`、`/wx user` | 看当前名单，不做改动 |
 | `/tg deluser <ID>`、`/qq deluser <ID>`、`/wx deluser <ID>` | 从名单里删掉并重启服务；凭据里的账号删不掉 |
+| `/wx cancel` | 取消还没扫完的那次扫码；链接在输入框上方，取消不写账号 |
 | `/tg start`、`/qq start`、`/wx start` | 启动对应 systemd 服务并启用开机启动 |
 | `/tg stop`、`/qq stop`、`/wx stop` | 停止对应服务并取消开机启动 |
 | `/schedule` | 定时消息 |

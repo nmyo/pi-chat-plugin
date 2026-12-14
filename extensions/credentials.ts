@@ -32,32 +32,78 @@ async function secret(ctx: any, label: string): Promise<string | undefined> {
     return secretInput(tui, theme, keys, done, label);
   });
 }
+
+// 扫码是一个后台任务：链接一拿到就挂到输入框上方，命令本身立刻返回。等一次扫码不
+// 该锁住终端——不扫就放着，继续干别的；要收摊发 /wx cancel。链接在 widget 里，比
+// 一闪而过的通知更容易找回。
+const scan: { controller?: AbortController } = {};
+const SCAN_WIDGET = 'wx-scan';
+function scanWidget(ctx: any, lines: string[] | undefined) { ctx.ui.setWidget?.(SCAN_WIDGET, lines); }
+async function runScan(ctx: any, { agentDir, dir }: { agentDir: string; dir: string }) {
+  const { login, SCAN_WINDOW_MS } = require('../bridges/weixin-login.js');
+  // Every scan is a new bot and therefore a new account file. Reusing the old path
+  // would overwrite the credentials of a bot that is still running.
+  const file = join(dir, `weixin-${require('node:crypto').randomBytes(8).toString('hex')}.json`);
+  const controller = new AbortController();
+  scan.controller = controller;
+  const note = `等待微信扫码（${Math.round(SCAN_WINDOW_MS / 60000)} 分钟内有效）。`;
+  let link = '';
+  const show = () => scanWidget(ctx, [note, link ? `扫码链接：${link}` : '正在获取扫码链接…', '不扫码不影响继续使用；取消用 /wx cancel。']);
+  try {
+    show();
+    ctx.ui.notify('扫码链接会显示在输入框上方，可继续使用 Pi。取消请用 /wx cancel。', 'info');
+    const api = await import('../bridges/weixin-api.mjs');
+    if (controller.signal.aborted) throw Error('扫码已取消');
+    await login({ file, api, signal: controller.signal, onLink: (value: string) => { link = value; show(); }, print: () => {}, input: async (prompt: string) => await secret(ctx, prompt) });
+    const { accounts } = registerWeixin({ agentDir, config: config.platformConfig, file, stateDir: config.stateDir });
+    ctx.ui.notify(`微信账号已保存，现在共 ${accounts} 个机器人。`, 'info');
+    // 账号已落盘，重启服务期间不再接受取消。
+  } catch (e) {
+    const reason = e instanceof Error ? e.message : '未知错误';
+    // 取消和超时是预期结局，不是故障；只有真的坏了才写 console 给排查的人看。
+    if (controller.signal.aborted) ctx.ui.notify('已取消扫码，没有保存账号。', 'info');
+    else if (/超时/.test(reason)) ctx.ui.notify('扫码等待超时，没有保存账号；需要时再发 /wx。', 'info');
+    else {
+      console.error('[credentials] 微信绑定失败:', e instanceof Error ? e.name : '未知错误');
+      ctx.ui.notify(require('node:fs').existsSync(file) ? `扫码账号已保存但配置更新失败；请把 ${file} 加进 platforms.json 的 weixin.accounts，然后重启服务。` : '微信绑定失败，请检查网络及平台配置。', 'error');
+    }
+    return;
+  } finally {
+    if (scan.controller === controller) scan.controller = undefined;
+    scanWidget(ctx, undefined);
+  }
+  await control(ctx, 'weixin', 'apply');
+}
 export default function(pi: ExtensionAPI) {
  pi.registerCommand('wx',{description:'在本机终端扫码绑定微信',handler:async(args,ctx)=>{
   if(!terminalAllowed({mode:ctx.mode,stdinTTY:process.stdin.isTTY,stdoutTTY:process.stdout.isTTY,bridge:!!process.env.PI_PLATFORM})) {ctx.ui.notify('只能在本机交互终端设置凭据。','error');return;}
+  // 取消要在名单解析之前答：`cancel` 不是一个账号，也不该让用法把等待中的扫码
+  // 一直挂在那里。
+  if(args.trim()==='cancel') {
+   if(!scan.controller) {ctx.ui.notify('现在没有在等待扫码。','info');return;}
+   scan.controller.abort();
+   return;
+  }
   if(['start','stop'].includes(args.trim())) {await control(ctx,'weixin',args.trim());return;}
   if(await whitelist(ctx,'weixin',args.trim().split(/\s+/).filter(Boolean))) return;
   // Backstop: whitelistCommand answers every non-empty argument, so reaching this
   // with arguments means the parser stopped recognising them. Say what the command
   // does and never treat the rest of the line as a credential.
   if(args.trim()) {ctx.ui.notify(usage('weixin'),'error');return;}
+  if(scan.controller) {ctx.ui.notify('已经在等待扫码：链接在输入框上方，扫码期间可以继续用 Pi；取消用 /wx cancel。','info');return;}
   if(process.getuid?.() !== 0) {ctx.ui.notify('请以管理员身份运行 Pi 后配置系统服务。','error');return;}
   try { preparePlatform({platform:'weixin',file:config.platformConfig,stateDir:config.stateDir}); } catch(e) {console.error('[credentials] 平台配置失败:',e instanceof Error ? e.name : '未知错误');ctx.ui.notify('无法准备微信配置，请检查管理员权限。','error');return;}
   if(!await ctx.ui.confirm('扫码会新增一个微信机器人','一个微信账号对应一个机器人：这次扫码得到的是一个新的账号，已有的账号继续照旧服务。继续扫码吗？')) return;
-  let file: string | undefined;
-  try {
-   const agentDir=process.env.PI_AGENT_DIR || process.env.PI_CODING_AGENT_DIR || join(homedir(),'.pi','agent');
-   const dir=preflightWeixin({agentDir,config:config.platformConfig});
-   // Every scan is a new bot and therefore a new account file. Reusing the old path
-   // would overwrite the credentials of a bot that is still running.
-   file=join(dir,`weixin-${require('node:crypto').randomBytes(8).toString('hex')}.json`);
-   const api=await import('../bridges/weixin-api.mjs');
-   const {login}=require('../bridges/weixin-login.js');
-   await login({file,api,print:(message:string)=>ctx.ui.notify(message,'info'),input:async(prompt:string)=>await secret(ctx,prompt)});
-   const {accounts}=registerWeixin({agentDir,config:config.platformConfig,file,stateDir:config.stateDir});
-   ctx.ui.notify(`微信账号已保存，现在共 ${accounts} 个机器人。`,'info');
-   await control(ctx,'weixin','apply');
-  } catch(e) {console.error('[credentials] 微信绑定失败:',e instanceof Error ? e.name : '未知错误');ctx.ui.notify(file && require('node:fs').existsSync(file) ? `扫码账号已保存但配置更新失败；请把 ${file} 加进 platforms.json 的 weixin.accounts，然后重启服务。` : '微信绑定失败，请检查网络及平台配置。','error');}
+  if(scan.controller) {ctx.ui.notify('已经在等待扫码，取消请用 /wx cancel。','info');return;}
+  // 扫码交给后台：handler 立刻返回，链接挂在输入框上方，终端继续可用。结果和收尾
+  // 由 runScan 自己负责，这一次命令不等任何网络请求。
+  const agentDir=process.env.PI_AGENT_DIR || process.env.PI_CODING_AGENT_DIR || join(homedir(),'.pi','agent');
+  let dir: string;
+  try { dir=preflightWeixin({agentDir,config:config.platformConfig}); }
+  catch(e) {console.error('[credentials] 微信配置不可用:',e instanceof Error?e.name:'未知错误');ctx.ui.notify('无法准备微信配置，请检查管理员权限。','error');return;}
+  // 兜底：内部已经处理了已知失败，这里只接住不该发生的异常，不让它变成 unhandled
+  // rejection 把 Pi 的日志弄脏。
+  void runScan(ctx,{agentDir,dir}).catch(e=>console.error('[credentials] 微信扫码任务失败:',e instanceof Error?e.name:'未知错误'));
  }});
  for (const [command, platform] of [['qq','qq'],['tg','telegram']] as const) {
   pi.registerCommand(command,{description:'在本机终端设置平台凭据',handler:async (args,ctx)=>{

@@ -20,13 +20,13 @@ async function request(base, endpoint, { body, token, signal, timeoutMs = 40000 
   if ((data.ret != null && data.ret !== 0) || (data.errcode != null && data.errcode !== 0)) throw Error(`微信接口错误 ${data.ret ?? data.errcode}`);
   return data;
 }
-export async function beginLogin() {
-  return request(BASE, '/ilink/bot/get_bot_qrcode?bot_type=3', { body: {} });
+export async function beginLogin(signal) {
+  return request(BASE, '/ilink/bot/get_bot_qrcode?bot_type=3', { body: {}, signal });
 }
-export async function loginStatus(qrcode, base = BASE, code) {
+export async function loginStatus(qrcode, base = BASE, code, signal) {
   const q = new URLSearchParams({ qrcode });
   if (code) q.set('verify_code', code);
-  return request(base, `/ilink/bot/get_qrcode_status?${q}`);
+  return request(base, `/ilink/bot/get_qrcode_status?${q}`, { signal });
 }
 export function authorizedText(msg, owner) {
   if (!owner || msg.from_user_id !== owner || msg.group_id || msg.message_type !== 1 || !msg.context_token) return null;

@@ -130,7 +130,7 @@ sudo install -m 600 /dev/null /etc/pi-chat-bridge/platforms.json
 ```
 
 - `/tg` 和 `/qq` 要求输入**授权身份**：只有该账号的私聊会被处理，其他消息一律忽略，务必填对。
-- **Telegram、QQ 多人使用**：在对应平台段加 `"user_ids": [...]`，列出额外允许的账号；凭据里配置的那个账号总能用，不用重复。Telegram 是数字 ID（`[123456789, 987654321]`），QQ 是 openid（`["8A1B2C..."]`）；加账号就是往 `user_ids` 里写一项再重启服务（`systemctl restart pi-telegram` 或 `/tg start` 那套）；本机终端的 `user` 查看当前名单，`deluser` 移除一项并重启（凭据里那个账号删不掉）。每人一个 Pi 子进程和自己的 `session_dir/<id>`，忙碌、待处理附件、审批按钮按会话隔离；名单里所有人平等，`/update` 和 `/restart` 谁都能用。没列进来的账号只在日志里留一行 `忽略未授权账号 <id>`，方便把它加进名单。也可以直接手改 `user_ids` 再重启对应服务。
+- **Telegram、QQ 多人使用**：在对应平台段加 `"user_ids": [...]`，列出额外允许的账号；凭据里配置的那个账号总能用，不用重复。Telegram 是数字 ID（`[123456789, 987654321]`），QQ 是 openid（`["8A1B2C..."]`）；未授权用户私聊时，凭据中的主用户可回复 `/allow 申请码` 或 `/deny 申请码`，批准后自动写入 `user_ids`，立即生效；本机终端的 `user` 查看当前名单，`deluser` 移除一项并重启（凭据里那个账号删不掉）。每人一个 Pi 子进程和自己的 `session_dir/<id>`，忙碌、待处理附件、审批按钮按会话隔离；所有获准用户都能执行 `/update` 和 `/restart`。QQ 主动消息受限时，主用户需在 5 分钟内私聊机器人接收补发申请。也可以直接手改 `user_ids` 再重启对应服务。
 - **微信没有名单，只有账号**：一个微信账号对应一个机器人（扫码拿到的就是那个账号的 token 和 owner），所以加一个机器人就是再发一次 `/wx` 扫码，配置随之变成账号列表，每个账号一条、各有自己的两个目录：
 
   ```json
@@ -438,7 +438,7 @@ pgrep -af "bridges/telegram.py"
 
 **收不到回复但服务是 active**
 
-确认发消息的账号就是 `user_id` / `user_openid_file` 里配置的身份，或者已经列进对应平台的 `user_ids`（Telegram 数字 ID、QQ openid）。名单外的账号不回复，只在日志里留一行 `忽略未授权账号 <id>`——拿这个 ID 加进名单再重启即可。微信没有名单：某个账号收不到回复，通常是它压根不在这台机器人的 `accounts` 里，需要在那个账号上再扫码加一台（`/wx user` 看现有账号，`/wx deluser` 删一台）。
+确认发消息的账号就是 `user_id` / `user_openid_file` 里配置的身份，或者已经列进对应平台的 `user_ids`（Telegram 数字 ID、QQ openid）。名单外的账号会收到“没有权限”，请主用户核实 ID 并按提示批准。使用 `PI_BRIDGE_CONFIG` 时需手动编辑内联配置并重启。微信没有名单：某个账号收不到回复，通常是它压根不在这台机器人的 `accounts` 里，需要在那个账号上再扫码加一台（`/wx user` 看现有账号，`/wx deluser` 删一台）。
 
 **日志里看不到 token**
 

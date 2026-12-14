@@ -31,7 +31,7 @@ sh -n scripts/check-release-tag.sh
 "$NODE" tests/test_qq_startup.js
 "$NODE" tests/test_progress.js
 "$NODE" tests/test_child_idle.js
-"$NODE" --test tests/test_chat_state.js tests/test_whitelist_commands.js tests/test_diagnose.js tests/test_credential_args.mjs tests/test_credential_paths.js tests/test_weixin_lock.js tests/test_weixin_accounts.js tests/test_weixin_bridge.js tests/test_weixin_rpc.js tests/test_weixin_login.js tests/test_credentials.js tests/test_credential_commands.js tests/test_credentials_terminal.js tests/test_service_manager.js
+"$NODE" --test tests/test_chat_state.js tests/test_whitelist_commands.js tests/test_diagnose.js tests/test_credential_args.mjs tests/test_wx_scan.mjs tests/test_credential_paths.js tests/test_weixin_lock.js tests/test_weixin_accounts.js tests/test_weixin_bridge.js tests/test_weixin_rpc.js tests/test_weixin_login.js tests/test_credentials.js tests/test_credential_commands.js tests/test_credentials_terminal.js tests/test_service_manager.js
 "$NODE" tests/test_probe_endpoint.mjs
 "$NODE" tests/test_approval_gate.mjs
 "$NODE" tests/test_purge_projection.mjs

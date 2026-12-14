@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from lib.config import config, read_settings
+from lib.access import grant
 from lib import builtin_command, model_command
 from shared import media, telegram_api, update as pi_update
 from shared.approval import Approvals
@@ -80,10 +81,11 @@ def _allowed_users(owner):
     return frozenset(users)
 
 
-USERS = _allowed_users(USER_ID)
+USERS = set(_allowed_users(USER_ID))
 # Only more than one account needs the per-chat isolation: a single-user install
 # keeps its existing session directory and layout untouched.
-MULTI = len(USERS) > 1
+ACCESS = json.loads((ROOT / 'shared/access.json').read_text(encoding='utf-8'))
+access_requests = {}
 # Credential lookup, request shape and chunking live in one module shared with the
 # scheduled sender; TOKEN is only needed to build file download URLs.
 TOKEN = _credential(telegram_api.token, 'bot token',
@@ -293,7 +295,7 @@ class Pi:
         # the bridge's own overrides are added on top.
         env.update(HOME=os.environ.get('HOME', '/root'), PATH=os.environ.get('PATH', '/usr/local/bin:/usr/bin:/bin'),
                    LANG=os.environ.get('LANG', 'C.UTF-8'), PI_APPROVAL_HOST_READY='1')
-        if MULTI:
+        if len(USERS) > 1:
             # One session directory per chat: --continue on a shared directory resumes
             # whichever conversation was written last, which would be somebody else's.
             env['PI_CHAT_USER'] = str(self.chat.chat_id)
@@ -799,23 +801,54 @@ def is_command(text):
 
 
 def unknown_account(account_id):
-    """Say once, in the journal, which ID tried to use the bot without permission.
-
-    The whitelist holds numeric IDs and the owner has no other way to learn the ID of
-    somebody they mean to add. Only the ID is written: names are personal data and
-    the journal is not the place for them.
-    """
-    if account_id is None or account_id in _ignored_accounts:
+    if type(account_id) is not int or not 0 < account_id <= 2**53 - 1:
         return
-    # Bounded like the message dedupe set: a public bot can be written to by anybody,
-    # and remembering every stranger forever is a leak with no upside.
-    if len(_ignored_accounts) >= 1000:
-        _ignored_accounts.clear()
-    _ignored_accounts.add(account_id)
-    logging.info('忽略未授权账号 %s。要授权就把它加进 telegram.user_ids 并重启服务。', account_id)
+    now = time.monotonic()
+    for key, (_, until) in list(access_requests.items()):
+        if until <= now:
+            del access_requests[key]
+    try:
+        send(ACCESS['denied'], account_id)
+    except Exception as error:
+        logging.warning('权限提示发送失败: %s', type(error).__name__)
+    if account_id in access_requests or len(access_requests) >= ACCESS['limit']:
+        return
+    logging.info('忽略未授权账号 %s', account_id)
+    code = secrets.token_hex(6)
+    access_requests[account_id] = (code, now + ACCESS['minutes'] * 60)
+    send(ACCESS['prompt'].format(id=account_id, code=code, minutes=ACCESS['minutes']))
 
 
-_ignored_accounts = set()
+def decide_access(chat_id, text):
+    parts = (text or '').split()
+    if not parts or parts[0] not in ('/allow', '/deny'):
+        return False
+    if chat_id != USER_ID:
+        send(ACCESS['owner_only'], chat_id)
+        return True
+    for account, (code, until) in access_requests.items():
+        if len(parts) == 2 and code == parts[1] and time.monotonic() < until:
+            break
+    else:
+        send(ACCESS['expired'])
+        return True
+    # Keep the cooldown even after rejection. A replay must not change a decision.
+    access_requests[account] = (None, until)
+    if parts[0] == '/deny':
+        send(ACCESS['rejected'].format(id=account))
+    elif os.environ.get('PI_BRIDGE_CONFIG'):
+        send(ACCESS['inline'])
+    else:
+        try:
+            grant(config.platform_config, 'telegram', USER_ID, account)
+        except Exception as error:
+            logging.error('添加账号失败: %s', type(error).__name__)
+            del access_requests[account]
+            send(ACCESS['failed'])
+        else:
+            USERS.add(account)
+            send(ACCESS['added'].format(id=account))
+    return True
 
 
 def handle_update(state, keep):
@@ -905,8 +938,10 @@ def main():
                 if chat_id not in USERS:
                     unknown_account(chat_id)
                     continue
-                state = state_for(chat_id)
                 text = msg.get('text')
+                if decide_access(chat_id, text):
+                    continue
+                state = state_for(chat_id)
                 # A reply to an attachment carries an attachment too: the quoted photo is
                 # what the question is about. Reading only the current message's `photo`
                 # meant that asking about a quoted image produced a text-only request, so
