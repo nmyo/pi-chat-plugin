@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 
 const require = createRequire(import.meta.url);
 const { saveCredentials, terminalAllowed, preflightWeixin, registerWeixin } = require('../lib/credentials.js');
-const { whitelistCommand } = require('../lib/whitelist.js');
+const { whitelistCommand, usage } = require('../lib/whitelist.js');
 const { config } = require('../lib/config.js');
 const { secretInput } = require('../lib/secret-input.js');
 const { createManager, preparePlatform } = require('../lib/service-manager.js');
@@ -37,7 +37,10 @@ export default function(pi: ExtensionAPI) {
   if(!terminalAllowed({mode:ctx.mode,stdinTTY:process.stdin.isTTY,stdoutTTY:process.stdout.isTTY,bridge:!!process.env.PI_PLATFORM})) {ctx.ui.notify('只能在本机交互终端设置凭据。','error');return;}
   if(['start','stop'].includes(args.trim())) {await control(ctx,'weixin',args.trim());return;}
   if(await whitelist(ctx,'weixin',args.trim().split(/\s+/).filter(Boolean))) return;
-  if(args.trim()) {ctx.ui.notify('请勿在命令参数中输入凭据。','error');return;}
+  // Backstop: whitelistCommand answers every non-empty argument, so reaching this
+  // with arguments means the parser stopped recognising them. Say what the command
+  // does and never treat the rest of the line as a credential.
+  if(args.trim()) {ctx.ui.notify(usage('weixin'),'error');return;}
   if(process.getuid?.() !== 0) {ctx.ui.notify('请以管理员身份运行 Pi 后配置系统服务。','error');return;}
   try { preparePlatform({platform:'weixin',file:config.platformConfig,stateDir:config.stateDir}); } catch(e) {console.error('[credentials] 平台配置失败:',e instanceof Error ? e.name : '未知错误');ctx.ui.notify('无法准备微信配置，请检查管理员权限。','error');return;}
   if(!await ctx.ui.confirm('扫码可能使现有微信绑定失效','请先停止微信桥接服务；确认继续扫码吗？')) return;
@@ -62,7 +65,7 @@ export default function(pi: ExtensionAPI) {
    if(!terminalAllowed({mode:ctx.mode,stdinTTY:process.stdin.isTTY,stdoutTTY:process.stdout.isTTY,bridge:!!process.env.PI_PLATFORM})) {ctx.ui.notify('只能在本机交互终端设置凭据。','error');return;}
    if(['start','stop'].includes(args.trim())) {await control(ctx,platform,args.trim());return;}
    if(await whitelist(ctx,platform,args.trim().split(/\s+/).filter(Boolean))) return;
-   if(args.trim()) {ctx.ui.notify('请勿将凭据写在命令参数中。','error');return;}
+   if(args.trim()) {ctx.ui.notify(usage(platform),'error');return;}
    if(process.getuid?.() !== 0) {ctx.ui.notify('请以管理员身份运行 Pi 后配置系统服务。','error');return;}
    try {
     preparePlatform({platform,file:config.platformConfig,stateDir:config.stateDir});

@@ -105,7 +105,17 @@ test('an account cannot be let in from a non-root session or from an unknown pla
  assert.equal(box.restarts(),0);
  await assert.rejects(()=>whitelistCommand({platform:'mastodon',parts:['useradd','x'],config:box.config,notify(){},restart:async()=>{}}),/未知平台/);
 });
-test('anything that is not a whitelist command is left to the credential prompt',async()=>{
+test('only an empty command is left to the credential prompt',async()=>{
  const box=sandbox('telegram',{owner:'42'});
- for(const args of ['','start','stop','some-token-value']) assert.equal(await box.run(args),false);
+ const before=fs.readFileSync(box.config,'utf8');
+ assert.equal(await box.run(''),false,'without arguments the caller asks for credentials');
+ // A wrong word must not be answered with "please type a secret": that is how a
+ // stray argument reads as a credential prompt and the person is left guessing.
+ for(const args of ['some-token-value','add 7','useradd 7 8']) {
+  assert.equal(await box.run(args),true,`${args} was handed to the credential prompt`);
+  assert.match(box.messages.at(-1).message,/useradd/,`${args} was answered with something other than the usage`);
+  assert.match(box.messages.at(-1).message,/userdel/);
+  assert.equal(box.restarts(),0,'a typo writes nothing');
+  assert.equal(fs.readFileSync(box.config,'utf8'),before);
+ }
 });
