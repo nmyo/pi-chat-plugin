@@ -230,13 +230,11 @@ QQ 用文字回复：
 
 名单在服务器上改，不在聊天里：到 Pi 本机终端执行，三个平台各有一套命令。
 
-```
-/tg adduser 123456789     # Telegram：加数字 ID，写进 telegram.user_ids 并重启服务
-/qq adduser <openid>      # QQ：加 openid，写进 qq.user_ids 并重启服务
-/wx adduser <账号ID>      # 微信：加 from_user_id，写进 weixin.user_ids 并重启服务
+加账号就是把账号写进 `platforms.json` 里对应平台的 `user_ids`：Telegram 是数字 ID，QQ 是 openid，微信是 from_user_id，然后重启对应的 `pi-telegram` / `pi-qq` / `pi-weixin`。这和第一次设置写的是同一个字段，不多一套命令。
 
-/tg deluser 123456789     # 删掉，同样重启服务；凭据里的账号删不掉
+```
 /tg user                  # 看当前名单，不做改动
+/tg deluser 123456789     # 从名单删掉并重启服务；凭据里的账号删不掉
 ```
 
 不知道对方的 ID：让他先给机器人发一条消息（不会得到回复），`journalctl -u pi-telegram`（或 `pi-qq`、`pi-weixin`）里会出现 `忽略未授权账号 <id>`，那个就是。凭据里配置的那个账号不在名单里也能用，也删不掉——换它等于换凭据。

@@ -92,9 +92,8 @@ Pi 模型服务的 API key 不属于桥接用户凭据，通常由 Pi 保存在 
 | 命令 | 作用 |
 | --- | --- |
 | `/tg`、`/qq`、`/wx` | 分别设置 Telegram、QQ 凭据或扫码绑定微信 |
-| `/tg adduser <ID>`、`/qq adduser <ID>`、`/wx adduser <ID>` | 把账号加进对应平台的可用名单并重启（多账号各自独立会话） |
-| `/tg deluser <ID>`、`/qq deluser <ID>`、`/wx deluser <ID>` | 从名单里删掉并重启服务；凭据里的账号删不掉 |
 | `/tg user`、`/qq user`、`/wx user` | 看当前名单，不做改动 |
+| `/tg deluser <ID>`、`/qq deluser <ID>`、`/wx deluser <ID>` | 从名单里删掉并重启服务；凭据里的账号删不掉 |
 | `/tg start`、`/qq start`、`/wx start` | 启动对应 systemd 服务并启用开机启动 |
 | `/tg stop`、`/qq stop`、`/wx stop` | 停止对应服务并取消开机启动 |
 | `/schedule` | 定时消息 |

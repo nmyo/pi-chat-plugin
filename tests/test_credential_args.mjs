@@ -78,10 +78,13 @@ async function run(name, args) {
 test('a mistyped subcommand lists what the command does, for all three platforms', async () => {
   const before = fs.readFileSync(platforms, 'utf8');
   for (const name of ['tg', 'qq', 'wx']) {
-    for (const args of ['adduser', 'add 7', 'status', '/etc/shadow']) {
-      const shown = await run(name, args === 'adduser' ? 'add 7' : args);
-      assert.match(shown, new RegExp(`/${name} adduser`), `/${name} ${args} did not say how to add an account: ${shown}`);
-      assert.match(shown, /deluser/, 'the usage names both directions');
+    for (const args of ['adduser 7', 'adduser', 'add 7', 'status', '/etc/shadow']) {
+      const shown = await run(name, args);
+      // Adding is not a subcommand any more: the usage has to point at the file and
+      // at the two words that do exist, not at a command that was removed.
+      assert.match(shown, /^用法：/, `/${name} ${args} was not answered with the usage: ${shown}`);
+      assert.match(shown, /user_ids/, `/${name} ${args} did not say where an account is added: ${shown}`);
+      assert.match(shown, /deluser/, `/${name} ${args} did not name the command that removes one: ${shown}`);
       assert.match(shown, new RegExp(`/${name} user `), 'the usage names the list command');
       // The wording this replaced ("请勿在命令参数中输入凭据。") only said what not to
       // do, which is what left the person guessing.
@@ -96,26 +99,35 @@ test('a mistyped subcommand lists what the command does, for all three platforms
 });
 
 test('the subcommands themselves reach the whitelist', async () => {
-  // Telegram ids are numbers, so a word is refused with the hint instead of being
-  // written to the file as somebody's account.
-  const hint = await run('tg', 'adduser not-a-number');
-  assert.match(hint, /数字用户 ID/);
-  assert.equal(JSON.parse(fs.readFileSync(platforms, 'utf8')).telegram.user_ids, undefined);
+  // An account is put in the file by hand -- the documented way, and the same file
+  // the setup writes -- so what the terminal must do is read it back and remove from it.
+  const settings = JSON.parse(fs.readFileSync(platforms, 'utf8'));
+  settings.weixin.user_ids = ['wxid_guest'];
+  settings.telegram.user_ids = [807354928];
+  fs.writeFileSync(platforms, JSON.stringify(settings, null, 2), { mode: 0o600 });
 
-  assert.match(await run('tg', 'adduser 807354927'), /已加入白名单：807354927/);
-  assert.deepEqual(JSON.parse(fs.readFileSync(platforms, 'utf8')).telegram.user_ids, [807354927]);
-  assert.match(await run('qq', 'adduser 8A1B+2C/3D=='), /已加入白名单/);
-  assert.match(await run('wx', 'adduser wxid_guest'), /已加入白名单/);
-  // Everybody is equal: a guest is added and removed by the same commands.
+  // Telegram ids are numbers, so a word is refused with the hint instead of being
+  // silently reported as an account that is not in the list.
+  assert.match(await run('tg', 'deluser not-a-number'), /数字用户 ID/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(platforms, 'utf8')).telegram.user_ids, [807354928]);
+
   assert.match(await run('wx', 'deluser wxid_guest'), /已从白名单移除/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(platforms, 'utf8')).weixin.user_ids, []);
+  // Everybody is equal: the configured account is refused the same way on every platform.
+  // telegram: 42 comes from the token file; qq: OWNER from the openid file; weixin: from
+  // the account file the scan writes.
+  for (const [name, id] of [['tg', '42'], ['qq', 'OWNER'], ['wx', 'wxid_owner']]) {
+    assert.match(await run(name, `deluser ${id}`), /凭据里配置的账号/, `/${name} lets its own account be deleted`);
+  }
   // `/wx user` is the list; `/qq user` and `/tg user` answer the same way.
   for (const name of ['tg', 'qq', 'wx']) {
     const listed = await run(name, 'user');
     // The colon matters: the usage line also says "看当前名单", so a message that
     // merely mentions the list is not the list.
     assert.match(listed, /当前名单：/, `/${name} user did not list the accounts: ${listed}`);
+    assert.match(listed, /user_ids/, `/${name} user did not say where an account is added`);
   }
-  assert.deepEqual(controls.map(([platform]) => platform).sort(), ['qq', 'telegram', 'weixin', 'weixin']);
+  assert.deepEqual(controls.map(([platform]) => platform), ['weixin'], 'only the one real delete restarts a service');
 });
 
 test('an empty command still asks for the credentials, or for the WeChat scan', async () => {
@@ -123,7 +135,7 @@ test('an empty command still asks for the credentials, or for the WeChat scan', 
   // on to ask, and must not be short-circuited by the usage message.
   for (const name of ['qq', 'tg', 'wx']) {
     const shown = await run(name, '');
-    assert.doesNotMatch(shown, /adduser/, `/${name} without arguments answered with the usage instead of a prompt`);
+    assert.doesNotMatch(shown, /用法：/, `/${name} without arguments answered with the usage instead of a prompt`);
   }
 });
 

@@ -14,7 +14,7 @@
 
 本机终端输入凭据时以 `*` 遮蔽显示。凭据目录默认在 Pi agent 目录的 `chat-bridge/credentials/`，目录权限 700、文件权限 600；审批门禁拒绝直接读取或修改该目录中的凭据。`/qq`、`/tg`、`/wx` 扩展命令仅供交互式本机终端，不能通过 RPC 平台调用；QQ 和 Telegram 各用一个文件原子替换凭据；从旧格式切换后，仅清理统一目录内未被其他平台引用的旧普通文件。保存后尝试启动或重启对应桥接。测试：`tests/test_credentials.js`、`tests/test_credential_commands.js`、`tests/test_credentials_terminal.js`。用 `pi install` 安装后自动发现扩展；运行中的终端执行 `/reload` 后可使用。隔离安装和 RPC 命令发现测试：`tests/test_pi_package_install.py`。
 
-本机 Pi 终端可用 `/tg start|stop`、`/qq start|stop`、`/wx start|stop` 控制对应 systemd 服务，用 `/tg adduser <数字ID>` 把账号加进 Telegram 可用名单；首次设置凭据后尝试创建并启动服务，要求系统管理员权限。测试：`tests/test_service_manager.js`。
+本机 Pi 终端可用 `/tg start|stop`、`/qq start|stop`、`/wx start|stop` 控制对应 systemd 服务，用 `/tg user` 看哪些账号被允许（加账号写 `user_ids`，见第 14 节）；首次设置凭据后尝试创建并启动服务，要求系统管理员权限。测试：`tests/test_service_manager.js`。
 
 **审批门禁只在桥接里生效**：桥接启动 Pi 时会设置 `PI_PLATFORM`，门禁据此注册处理器；交互式终端没有该变量，门禁不注册任何处理器，否则在拿不到审批通道的情况下会拦下用户自己的每个工具调用。测试：`tests/test_approval_gate.mjs` 的「registers nothing outside a bridge」。
 
@@ -319,17 +319,17 @@
 
 **添加与移除**：都在 Pi 本机终端里做，不在聊天里——放谁进来决定谁能以 root 身份驾驶这台机器，不该是聊天窗口里能按的按钮。三个平台的命令形状一样，只是平台前缀不同。
 
-- `/tg adduser <数字ID>`、`/qq adduser <openid>`、`/wx adduser <账号ID>`：写进 `platforms.json` 对应段的 `user_ids`（原子替换，保留原文件权限 600 与其他字段），然后重启对应服务让桥接重新读名单。重复添加或加凭据里那个账号时如实说不用重复，不重启。
+- 加账号没有子命令：和第一次设置一样，把账号写进 `platforms.json` 对应段的 `user_ids`（多选题，但写的动作只有这一个），再重启对应服务让桥接重新读名单。`/tg`、`/qq`、`/wx` 后面跟字就是打错了，会给出用法并指出账号写在哪个字段，不写文件、不重启。
 - `/tg deluser <ID>`、`/qq deluser <ID>`、`/wx deluser <ID>`：从名单里删掉并重启；不在名单里的 ID 如实说没东西可删、不重启；凭据里配置的账号不在名单里，删它等于换人，直接拒绝并说明要改凭据。
 - `/tg user`、`/qq user`、`/wx user`：列出当前名单和凭据里的账号，不做任何改动，也不需要管理员权限。
-- 不带子命令（`/tg`、`/qq`）仍是设置凭据，`/wx` 仍是扫码绑定；`adduser` / `deluser` 少了 ID 或多了参数时给出用法，不改文件。
-- 旧写法 `useradd` / `userdel` 仍被接受，效果相同——改名不该让已经形成习惯的人撞墙。
+- 不带子命令时行为不变：`/tg` 问 token 和账号，`/qq` 问 AppID、AppSecret 和 openid，`/wx` 出扫码链接。`deluser` 少了 ID 或多了参数时给出用法，不改文件。
+- 旧写法 `userdel` / `list` 仍被接受，效果相同——改名不该让已经形成习惯的人撞墙。
 - 参数不是账号形状时给出找 ID 的方法（QQ、微信是 `journalctl -u pi-qq` / `pi-weixin` 里的 `忽略未授权账号 <id>`），不改文件；`user_ids` 格式不对或还没读到账号时直接报错，不改文件。
-- 没有聊天里的 `/adduser`：这不是客人能看见的按钮。
+- 聊天里没有加账号的命令，也没有 `/adduser`：这不是客人能看见的按钮，改名单只在服务器上进行。
 
 **边界**：名单里所有人权限相同，都以 root 执行，没有主人/客人之分，也没有只属于某个账号的命令；这是白名单本身的风险，代码不做进一步限制——别把不认识的人加进来。格式错误（不是列表、项不是字符串、含空白或超长）时桥接一行提示后退出 1，不会悄悄丢掉那条 ID。三个平台的格式错误都另有 `doctor` 检查（阻断项）。配置字段见 `docs/deployment.md` 第 3 节。
 
-**测试**：`tests/test_telegram_multi.py`（别人忙时不受影响、各自一个子进程和一份会话目录、陌生人被忽略、任何被允许的账号都能重启或更新、按钮跨会话无效、附件待处理不跨会话、到上限只淘汰最久没用的空闲子进程）、`tests/test_qq_gateway.js`（第二个账号各自一个子进程、忙碌互不影响、陌生人被忽略、转发来的审批请求无效、`/restart` 与 `/update` 任何被允许的账号都能用）、`tests/test_weixin_bridge.js`（名单内各自回复本人、名单外不处理且报告 ID、审批只对提问的会话生效）、`tests/test_credential_args.mjs`（终端上打错子命令给出用法而不是去问凭据、空参数仍去问凭据/扫码）、`tests/test_chat_state.js`（ID 到目录名的映射不会撞车、名单格式错、只淘汰空闲会话）、`tests/test_whitelist_commands.js`（三个平台的 adduser/deluser/user 走同一套解析：写盘后重启、重复与凭据里的账号不重启、拒绝非法 ID 且不改文件、非 root 不能加但能看、旧写法仍认）、`tests/test_credential_commands.js`（QQ 与微信的名单读写，落盘后权限与其他字段不变、凭据里的账号来自凭据文件、删掉后桥接不再回复）、`tests/test_pi_launch.py`（会话目录按 chat 拆开，非数字的 chat 值也认，路径形状仍被忽略）、`tests/test_schedule_cleanup.mjs`（提醒送到账号本身而不是会话目录名，非数字 id 不交给 notify.py）、`tests/test_notify.py`（`--chat` 路由与格式错误退出 2）、`tests/test_startup_config.py`（名单格式错给一行提示）。
+**测试**：`tests/test_telegram_multi.py`（别人忙时不受影响、各自一个子进程和一份会话目录、陌生人被忽略、任何被允许的账号都能重启或更新、按钮跨会话无效、附件待处理不跨会话、到上限只淘汰最久没用的空闲子进程）、`tests/test_qq_gateway.js`（第二个账号各自一个子进程、忙碌互不影响、陌生人被忽略、转发来的审批请求无效、`/restart` 与 `/update` 任何被允许的账号都能用）、`tests/test_weixin_bridge.js`（名单内各自回复本人、名单外不处理且报告 ID、审批只对提问的会话生效）、`tests/test_credential_args.mjs`（终端上打错子命令给出用法而不是去问凭据、空参数仍去问凭据/扫码）、`tests/test_chat_state.js`（ID 到目录名的映射不会撞车、名单格式错、只淘汰空闲会话）、`tests/test_whitelist_commands.js`（三个平台的 deluser/user 走同一套解析：写盘后重启、凭据里的账号与不在名单里的不重启、拒绝非法 ID 且不改文件、非 root 不能删但能看、`adduser` 只给用法、旧写法仍认）、`tests/test_credential_commands.js`（名单从文件读、删除时落盘后权限与其他字段不变、凭据里的账号来自凭据文件、删掉后桥接不再回复）、`tests/test_pi_launch.py`（会话目录按 chat 拆开，非数字的 chat 值也认，路径形状仍被忽略）、`tests/test_schedule_cleanup.mjs`（提醒送到账号本身而不是会话目录名，非数字 id 不交给 notify.py）、`tests/test_notify.py`（`--chat` 路由与格式错误退出 2）、`tests/test_startup_config.py`（名单格式错给一行提示）。
 
 ## 数据保留与清理
 
