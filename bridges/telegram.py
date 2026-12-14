@@ -5,6 +5,8 @@ import logging
 import os
 import re
 import secrets
+import stat
+import tempfile
 from pathlib import Path
 import shutil
 import subprocess
@@ -128,12 +130,16 @@ BUSY_TEXT = REPLIES['busy']
 # list the same commands with the same wording.
 with open(ROOT / 'commands.json', encoding='utf-8') as f:
     CATALOG = json.load(f)
-KNOWN_COMMANDS = {c['name'] for c in CATALOG['commands']}
+# A catalog entry declares the platforms it exists on; a missing `platforms` means
+# both. /useradd is Telegram-only, so it must not appear in the QQ list or the QQ
+# unknown-command answer and the help text would disagree.
+COMMANDS = [c for c in CATALOG['commands'] if 'telegram' in c.get('platforms', ['telegram', 'qq'])]
+KNOWN_COMMANDS = {c['name'] for c in COMMANDS}
 # The catalog's commands, then the Pi builtins chat can run (lib/builtin_command.py):
 # without the second half nobody would guess that /session works from a chat window.
-HELP_TEXT = "\n".join([f"{c['name']} {c['help']}" for c in CATALOG['commands'] if c.get('help')]
+HELP_TEXT = "\n".join([f"{c['name']} {c['help']}" for c in COMMANDS if c.get('help')]
                       + builtin_command.help_lines())
-BOT_COMMANDS = [{'command': c['name'][1:], 'description': c['menu']} for c in CATALOG['commands'] if c.get('menu')]
+BOT_COMMANDS = [{'command': c['name'][1:], 'description': c['menu']} for c in COMMANDS if c.get('menu')]
 SCHEDULE_HINT = re.compile(CATALOG['schedule_pattern'], re.I)
 
 
@@ -779,6 +785,69 @@ def is_command(text):
     return re.fullmatch(r'/[A-Za-z][A-Za-z0-9_-]*', first) is not None
 
 
+def write_settings(path, settings):
+    """Replace the config file atomically, keeping the mode it already has.
+
+    This file decides who may drive a root shell through the bot, and it sat at 600
+    before the edit: a rewrite that let the umask decide would silently widen it.
+    """
+    mode = stat.S_IMODE(path.stat().st_mode)
+    handle, tmp = tempfile.mkstemp(dir=str(path.parent), prefix='.platforms-')
+    try:
+        with os.fdopen(handle, 'w', encoding='utf-8') as out:
+            json.dump(settings, out, ensure_ascii=False, indent=2)
+            out.write('\n')
+            out.flush()
+            os.fsync(out.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def add_user(argument):
+    """Owner-only: put an account in the whitelist, in memory and on disk.
+
+    Written to the same platforms.json the bridge started from, so the change survives
+    a restart and the list keeps exactly one home. A deployment that passes its config
+    inline (PI_BRIDGE_CONFIG) has no file to write: saying so is better than accepting
+    the ID and losing it at the next restart.
+    """
+    global USERS, MULTI
+    if not argument.strip():
+        return ('当前允许的账号：%s（主人 %d）。\n用法：/useradd <数字ID>，'
+                '对方会得到自己的会话和子进程。'
+                % ('、'.join(str(i) for i in sorted(USERS)), USER_ID))
+    argument = argument.strip()
+    if not argument.isdigit() or int(argument) <= 0:
+        return ('这不是数字用户 ID。让对方给机器人发一条消息，日志里会出现'
+                '「忽略未授权账号 <数字>」，把那个数字填进来：/useradd 123456789。')
+    account = int(argument)
+    if account in USERS:
+        return '%d 已经在白名单里了，不用重复添加。' % account
+    path = None if os.environ.get('PI_BRIDGE_CONFIG') else config.platform_config
+    if path is None:
+        return ('这个部署的配置直接来自环境变量，没有可以改的文件：把 %d 加进 '
+                'telegram.user_ids 后重启服务。' % account)
+    try:
+        settings = read_settings()
+        telegram = settings.setdefault('telegram', {})
+        telegram['user_ids'] = sorted(set(telegram.get('user_ids') or []) | {account})
+        write_settings(path, settings)
+    except Exception as exc:
+        logging.error('Writing the whitelist failed (%s)', type(exc).__name__)
+        return ('没写进 %s（%s），重启后这条会失效：手动把 %d 加进 telegram.user_ids。'
+                % (path, type(exc).__name__, account))
+    # In memory too, so the next message from that account is answered without a
+    # restart; MULTI decides whether it gets its own session directory.
+    USERS = frozenset(USERS | {account})
+    MULTI = len(USERS) > 1
+    return ('已加入白名单：%d。现在允许 %s。\n让对方私聊给机器人发一条消息，'
+            '他会有自己的会话和子进程。'
+            % (account, '、'.join(str(i) for i in sorted(USERS))))
+
+
 def unknown_account(account_id):
     """Say once, in the journal, which ID tried to use the bot without permission.
 
@@ -1016,6 +1085,15 @@ def main():
                         # reply then means the session was actually re-read, not queued to.
                         state.pi.start()
                         send(reply('reloaded'), chat_id)
+                elif text.split()[0] == '/useradd':
+                    # Only the owner: this decides who may drive this machine as root.
+                    # Answered here rather than by the model -- an approval prompt for
+                    # "may I add this person" is a decision the owner already made.
+                    if chat_id != USER_ID:
+                        send(reply('owner_only'), chat_id)
+                    else:
+                        parts = text.split(maxsplit=1)
+                        send(add_user(parts[1] if len(parts) > 1 else ''), chat_id)
                 elif text.split()[0] == '/update':
                     # Updating without restarting is a no-op here: the bridge resolves its
                     # Pi executable once at start, so the new files would sit unused. The

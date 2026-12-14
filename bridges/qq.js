@@ -187,7 +187,11 @@ const confirmPrompt = (kind, size, token, context) => MEDIA_PROMPTS.confirm
   // Same rule as the Telegram bridge: what the model will be told is shown before
   // the download is confirmed, or the user approves a question they cannot see.
   .split('{context}').join(context ? '\n' + context : '');
-const KNOWN_COMMANDS = COMMANDS.map(c => c.name);
+// A catalog entry declares the platforms it exists on; a missing `platforms` means
+// both. /useradd is Telegram-only, so QQ must answer it the way it answers any other
+// command it does not have, and /help must not advertise it either.
+const LOCAL_COMMANDS = COMMANDS.filter(c => (c.platforms || ['telegram', 'qq']).includes('qq'));
+const KNOWN_COMMANDS = LOCAL_COMMANDS.map(c => c.name);
 // Sentences both bridges can send in the same situation have one home, for the same
 // reason the command catalog does: a second copy drifts, and the drift shows up as
 // one platform explaining a failure differently from the other.
@@ -197,7 +201,7 @@ const {idleMs: childIdleMs} = require('../shared/child-lifecycle');
 const builtinCommand = require('../lib/builtin-command');
 // The catalog's commands, then the Pi builtins chat can run (lib/builtin-command.js):
 // without the second half nobody would guess that /session works from a chat window.
-const HELP_TEXT = [...COMMANDS.filter(c => c.help).map(c => `${c.name} ${c.help}`), ...builtinCommand.helpLines()].join('\n');
+const HELP_TEXT = [...LOCAL_COMMANDS.filter(c => c.help).map(c => `${c.name} ${c.help}`), ...builtinCommand.helpLines()].join('\n');
 const BUSY_TEXT = REPLIES.busy;
 // Environment overrides the launcher understands; anything else is not forwarded.
 const BRIDGE_ENV = ['PI_MODEL_ENDPOINTS', 'PI_DEFAULT_PROVIDER', 'PI_DEFAULT_MODEL', 'PI_MODEL_STATE_FILE', 'PI_BRIDGE_CONFIG'];

@@ -130,7 +130,7 @@ sudo install -m 600 /dev/null /etc/pi-chat-bridge/platforms.json
 ```
 
 - `/tg` 和 `/qq` 要求输入**授权身份**：只有该账号的私聊会被处理，其他消息一律忽略，务必填对。
-- **多人使用（仅 Telegram）**：在 `telegram` 段加 `"user_ids": [123456789, 987654321]`，列出额外允许的账号（数字 ID，主人 `user_id` 不用重复）。每人一个 Pi 子进程和自己的 `session_dir/<id>`，忙碌、待处理附件、审批按钮按会话隔离；`/update` 和 `/restart` 仍然只有主人能用。没列进来的账号只在日志里留一行 `忽略未授权账号 <id>`，方便把它加进名单。QQ 和微信仍是单个 owner。
+- **多人使用（仅 Telegram）**：在 `telegram` 段加 `"user_ids": [123456789, 987654321]`，列出额外允许的账号（数字 ID，主人 `user_id` 不用重复）；也可以由主人在聊天里发 `/useradd <数字ID>`，它直接改这一段并立即生效。每人一个 Pi 子进程和自己的 `session_dir/<id>`，忙碌、待处理附件、审批按钮按会话隔离；`/update` 和 `/restart` 仍然只有主人能用。没列进来的账号只在日志里留一行 `忽略未授权账号 <id>`，方便把它加进名单。QQ 和微信仍是单个 owner。
 - `user_ids` 格式错（不是数字列表、含 0 或负数、写成字符串）桥接会一行提示后退出 1，`doctor` 报 `telegram.user_ids` 失败。改动后重启服务生效，新会话目录会自动创建。
 - 各平台的 `session_dir` 必须不同，否则会共用一个会话历史。微信的 `account_file` 由 `/wx` 扫码后写入配置；示例文件名不要求手工创建。
 - `common` 可覆盖 `pi-defaults.json` 的同名键，用于按部署调整而不改文件。
