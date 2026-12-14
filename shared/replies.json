@@ -30,6 +30,7 @@
   "update_failed": "更新{reason}（{seconds}s）：{summary}",
   "no_output": "没有输出。",
   "unknown_command": "没有这个命令，发 /help 看看有哪些。",
+  "owner_only": "这个命令只有机器人主人能用，需要的话找主人执行。",
   "approval_given": "已同意，继续。",
   "approval_denied": "已拒绝。",
   "approval_none": "现在没有待处理的审批。",

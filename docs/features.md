@@ -130,6 +130,7 @@
 - 桥接显示不了的交互请求（自由输入框、选择框）**自动跳过并说明**，不让那一轮无限等下去。
 - 但**只有真的要人回答的四种请求**（`confirm`、`select`、`input`、`editor`）才算这一类。Pi 还会发 `setWidget`、`setStatus`、`setTitle`、`set_editor_text`，那是不需要回答的双向装饰——按「跳过」处理会在每次网页搜索更新状态栏时提醒用户「有个请求没法显示」，而事实上什么都没被跳过。这份清单在 `shared/approval-protocol.json` 的 `interactive_methods`，两个桥接都读它。
 - 5 分钟有效。
+- **审批只认发起人**：多个账号时，哪条私聊里发的按钮就只接受那个账号在哪条私聊里点；把按钮转发到别处点，什么都不会发生。
 - 这是应用层控制，**不是系统级隔离**。
 
 **数据源**：`shared/approval-protocol.json`（标题、有效期、同意/拒绝词、各平台字数上限、`interactive_methods`：需要人回答的请求方法）。兜底文案在 `extensions/approval-gate.ts`，必须与文件一致。
@@ -148,6 +149,7 @@
 - 自然语言转 `/schedule` **必须含「提醒我」**（或「提醒一下」「通知我」「告诉我」），否则当作普通任务，避免把「10 分钟后开会」误当提醒。QQ 正在执行任务时拒绝新提醒，不覆盖忙碌状态。
 - 定时消息不能用被动回复接口（`msg_id` 已过期），QQ 走主动发送 `notifyActive`，需要机器人有主动消息权限。
 - 发送失败要报错，不静默丢弃。Telegram 定时正文中的 `%` 在写入 systemd 单元时转义，避免被当作单元变量展开。
+- 多个账号时，提醒回到**创建它的那个会话**（发送器带 `--chat <id>`），不会落到主人那里；不写 `--chat` 时仍旧发给主人，也就是单人部署的行为。
 
 **测试**：`tests/test_session_commands.mjs`（`/schedule` 的 handler：参数校验、真的写出 unit 文件、日报用 `OnCalendar`、一次性用偏移）、`tests/test_schedule_cleanup.mjs`、`tests/test_notify.py`、`tests/test_telegram_api.py`、`tests/test_qq_gateway.js`（提醒路由）。
 
@@ -203,8 +205,8 @@
 | --- | --- | --- |
 | `/new` | 开新会话 | 模型保留 |
 | `/reload` | 只重建 Pi 子进程 | 任务运行中拒绝（`BUSY_TEXT`）；服务、socket、任务状态都保留 |
-| `/update` | 更新 Pi 本体和全部插件，然后重启当前平台的服务 | 任务运行中拒绝（`BUSY_TEXT`）；`/update keep` 只更新不重启；更新失败不重启 |
-| `/restart` | 重启服务 | 两平台都实现；`/reload` 解决不了才用 |
+| `/update` | 更新 Pi 本体和全部插件，然后重启当前平台的服务 | 任务运行中拒绝（`BUSY_TEXT`）；`/update keep` 只更新不重启；更新失败不重启；多账号时只有主人能用 |
+| `/restart` | 重启服务 | 两平台都实现；`/reload` 解决不了才用；多账号时只有主人能用 |
 
 **为什么 `/reload` 需要内部忙检查**：QQ 的本地命令可在任务期间调用；`/reload` 自身检查忙碌状态，避免中途替换子进程。发送给 Pi 的命令则占用任务槽，忙碌时拒绝，防止覆盖正在等待的回复。
 
@@ -291,7 +293,7 @@
 | `init --json` | 探测本机路径写配置骨架 | 不覆盖已有文件（除非 `--force`）；不生成任何凭据值，`user_id` 写 0 当占位 |
 | `selftest --json` | 真启动桥接并观察几秒；默认包含已配置的微信 | 只证明「进程能起来」，不证明端到端收发；跑完不留进程。微信锁存在时不启动第二个实例并报告未验证；确认服务停止及锁状态后再测。桥接启动依赖系统 `flock`，可自动恢复 PID 不存在的残留锁，但 PID 存在或锁内容无效时保守拒绝启动 |
 
-`--platform telegram|qq|weixin` 可限定范围。**必须找人的三件事**：申请凭据（BotFather / QQ 开放平台）、填写凭据值、决定授权白名单——`needs_human` 会精确点名。
+`--platform telegram|qq|weixin` 可限定范围。**必须找人的三件事**：申请凭据（BotFather / QQ 开放平台）、填写凭据值、决定授权白名单——`needs_human` 会精确点名。白名单的具体行为与格式见第 14 节。
 
 对应测试：`tests/test_cli_agent.py`（19 项，驱动真实 CLI 子进程）、`tests/test_agent_setup_doc.py`（13 项，把 `docs/agent-setup.md` 的承诺与真实输出比对，含 `package.json` 的 `pi.extensions` 清单）、`tests/test_startup_config.py`（7 项，未配置主机给一行提示而不是栈追踪）。
 
@@ -301,6 +303,23 @@
 - `doctor` 的 `ok` 只统计阻断项，凭据缺失时报 `ok: true`，agent 会告诉用户「配好了」而首条消息必失败。改为 `ok` 要求全部通过，另给 `blocking_ok`。
 - `options.platforms || Object.keys(...)`：空数组是真值，导致凭据检查整个被跳过。已修。
 - 未配置主机上两个桥接原本抛 Node/Python 原始异常或栈追踪。改为一行提示 + 退出码 1。
+
+## 14. 多个账号
+
+**触发**：`platforms.json` 的 `telegram.user_ids` 里列出允许一起用的账号（数字 ID）。
+
+**行为**：
+- 只有名单里的账号得到回复。名单外的账号不处理，只在 journal 留一行 `忽略未授权账号 <id>`——只记 ID，不记名字，方便主人把 ID 加进名单。
+- 每个账号一条 Pi 子进程，会话目录是 `session_dir/<id>`：共用同一个目录时 `--continue` 会续到别人刚写的会话。
+- 忙碌状态、待处理附件、审批按钮、进度提示、输入中指示全部按会话隔离。一个人跑长任务时，另一个人照常提问，不会再收到「上一个任务还没结束」。
+- 附件待处理也是每会话一份：「处理」只下载自己这个会话里收到的文件，别人的码不认。
+- 定时提醒回到创建它的会话；`/update`、`/restart` 影响整台机器的服务，只有主人 `user_id` 本人能用，其他人得到「这个命令只有机器人主人能用」。
+- 子进程上限 3 个：到上限时结束最久没用的**空闲**子进程，正在跑的不动；空闲 30 分钟的子进程本来也会自己退出（见第 9 节）。上限是内存保护，不是排队，所以第 4 个人照样有回答。
+- 只认私聊里 `from.id == chat.id` 的消息：群聊、频道、别人转发来的消息都不是本人在跟机器人说话。
+
+**边界**：名单里的人拥有和主人一样的工具权限（以 root 执行），这是白名单本身的风险，代码不做进一步限制——别把不认识的人加进来。格式错误（字符串、0、负数、非列表）时桥接一行提示后退出 1，`doctor` 报 `telegram.user_ids` 失败，不会悄悄丢掉那条 ID。配置字段见 `docs/deployment.md` 第 3 节。
+
+**测试**：`tests/test_telegram_multi.py`（别人忙时不受影响、各自一个子进程和一份会话目录、陌生人被忽略、只有主人能重启或更新、按钮跨会话无效、附件待处理不跨会话、到上限只淘汰最久没用的空闲子进程）、`tests/test_pi_launch.py`（会话目录按 chat 拆开，非数字的 chat 值被忽略）、`tests/test_session_commands.mjs`（提醒带上 `--chat`，单人部署仍不带）、`tests/test_notify.py`（`--chat` 路由与格式错误退出 2）、`tests/test_startup_config.py`（名单格式错给一行提示）。
 
 ## 数据保留与清理
 
@@ -332,7 +351,8 @@
 
 - **QQ 的 `/restart` 与 `/update` 的 systemctl 调用没有真机自动化**：它们会 `systemctl restart` 自己所在的线上服务，在测试里跑等于重启生产。行为用桩验证（`tests/test_qq_gateway.js`、`tests/test_telegram_gateway.py`），真实的 systemd 路径只能人工验一次。
 - **`/update` 真的跑 npm 没有自动化测试**：`shared/update.py` 的判定与注入用桩覆盖（`tests/test_update.py`），实际安装一次版本要人工验。
-- **线上收发没有自动化**：图片链路、引用、审批按钮的真实往返靠人工。已知的两个确定性 bug（引用图片未被提升、20MB 上限）就是人工发现的。
+- **线上收发没有自动化**：图片链路、引用、审批按钮的真实往返靠人工。已知的两个确定性 bug（引用图片未被提升、20MB 上限）就是人工发现的。第二个人真的用起来（私聊、忙碌互不影响、提醒落在自己的会话）也只能人工验一次。
+- **`/update`、`/restart` 的「只有主人能用」只有桩验证**：真实 systemd 路径和上面一样，靠人工。
 - **`test_rpc_gate` 不在 CI**：它是唯一端到端抓住「扩展在真 Pi 里不工作」的测试，值得在改动 `approval-gate.ts` 或 `pi-launch.js` 后手动跑一次。
 
 ---

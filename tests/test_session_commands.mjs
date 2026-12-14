@@ -153,6 +153,23 @@ assert.match(await run("schedule", "once 5m"), /定时内容不能为空/, "an e
   assert.ok(percentExec.includes("5%%n"), "the percent is escaped for systemd: " + percentExec);
   assert.ok(!/(^|[^%])%[^%]/.test(percentExec.replace(/^ExecStart=/, "")), "no bare % is left for systemd to expand: " + percentExec);
 
+  // A reminder belongs to the chat that asked for it. With several accounts allowed,
+  // routing it to the configured owner would drop a guest's timer into another
+  // person's chat -- and `--chat` is the only thing that carries the chat across.
+  const beforeChat = new Set(await readdir(units));
+  process.env.PI_CHAT_USER = "7";
+  reply.length = 0;
+  await schedCommands.get("schedule").handler("once 5m 分给客人的提醒", ctx);
+  const chatUnit = (await readdir(units)).find((n) => !beforeChat.has(n) && n.endsWith(".service"));
+  assert.ok(chatUnit, "the chat reminder created a unit");
+  const chatExec = (await readFile(join(units, chatUnit), "utf-8"))
+    .split("\n").find((line) => line.startsWith("ExecStart=")) || "";
+  assert.match(chatExec, /notify\.py --chat 7 /, "the reminder names the chat that created it: " + chatExec);
+  // The single-account unit has no --chat: the sender's owner fallback is the whole
+  // of what stops a guest's reminder from arriving in the owner's chat.
+  assert.ok(!/--chat/.test(service), "without a chat the sender keeps the owner fallback");
+  delete process.env.PI_CHAT_USER;
+
   // A daily reminder uses a calendar expression instead of an offset.
   reply.length = 0;
   await schedCommands.get("schedule").handler("daily 09:30 提醒我喝水", ctx);

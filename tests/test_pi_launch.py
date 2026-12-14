@@ -77,6 +77,35 @@ class LaunchContractTests(unittest.TestCase):
             self.assertIn('3 句以内', instruction)
             self.assertIn('不用 Markdown', instruction)
 
+    def test_each_chat_gets_its_own_session_directory(self):
+        """--continue on a shared directory resumes whoever wrote last.
+
+        With several accounts on one bot, the session directory has to be per chat;
+        a single-account install must keep the flat layout it already has.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cli = root / 'pi'
+            cli.write_text('#!/usr/bin/env node\n', encoding='utf-8')
+            cli.chmod(0o755)
+            base = root / 'sessions'
+            env = dict(os.environ, PATH=tmp, HOME=tmp, PI_AGENT_DIR=tmp,
+                       PI_DEFAULTS_FILE=str(root / 'missing.json'),
+                       PI_MODEL_STATE_FILE=str(root / 'missing-state'),
+                       PI_BRIDGE_CONFIG=json.dumps({'telegram': {'session_dir': str(base)}}))
+
+            def describe(extra):
+                result = subprocess.run([NODE, str(ROOT / 'pi-launch.js'), '--describe', 'telegram'],
+                                        env=dict(env, **extra), capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                args = json.loads(result.stdout)['args']
+                return args[args.index('--session-dir') + 1]
+
+            self.assertEqual(describe({}), str(base), 'a single account keeps the flat layout')
+            self.assertEqual(describe({'PI_CHAT_USER': '7'}), str(base / '7'))
+            # The chat id becomes a path component, so anything but digits is ignored.
+            self.assertEqual(describe({'PI_CHAT_USER': '../etc'}), str(base))
+
     def test_launch_falls_back_to_the_agent_bin_when_path_has_no_pi(self):
         # systemd services get the default PATH, which lacks the shell profile that
         # puts Pi's launcher on PATH; the agent directory is the second source.

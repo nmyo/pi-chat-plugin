@@ -53,12 +53,25 @@ class NotifyTests(unittest.TestCase):
 
     def test_the_text_is_forwarded_unchanged(self):
         seen = []
-        with patch.object(notify, 'send_message', seen.append):
+        with patch.object(notify, 'send_message', lambda text, chat_id=None: seen.append((text, chat_id))):
             self.assertEqual(notify.main(['notify.py', '喝水']), 0)
-        self.assertEqual(seen, ['喝水'])
+        # No chat means the configured owner, which the shared sender resolves.
+        self.assertEqual(seen, [('喝水', None)])
+
+    def test_a_reminder_can_name_the_chat_that_created_it(self):
+        seen = []
+        with patch.object(notify, 'send_message', lambda text, chat_id=None: seen.append((text, chat_id))):
+            self.assertEqual(notify.main(['notify.py', '--chat', '7', '喝水']), 0)
+        self.assertEqual(seen, [('喝水', 7)])
+
+    def test_a_chat_without_an_id_is_a_usage_error(self):
+        err = io.StringIO()
+        with redirect_stderr(err):
+            self.assertEqual(notify.main(['notify.py', '--chat', 'abc', '喝水']), 2)
+        self.assertIn('usage', err.getvalue())
 
     def test_a_send_failure_exits_1_without_leaking_the_exception(self):
-        def boom(_text):
+        def boom(_text, _chat=None):
             raise RuntimeError('https://api.telegram.org/botSECRET/sendMessage')
 
         err = io.StringIO()

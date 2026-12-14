@@ -56,6 +56,34 @@ def _credential(read, what, hint):
 
 USER_ID = _credential(lambda: telegram_api.load_config()['user_id'] if CONFIG.get('credentials_file') else CONFIG['user_id'], 'user_id',
                       '填你的数字用户 ID，不是用户名。')
+
+
+def _allowed_users(owner):
+    """The accounts that may use this bot: the owner plus `user_ids`.
+
+    A malformed entry stops the bridge with one readable line instead of dropping it:
+    silently ignoring a typo'd ID is what makes a person think the bot is broken, and
+    silently accepting a string would whitelist whatever int() happens to produce.
+    """
+    extra = CONFIG.get('user_ids')
+    if extra is None:
+        return frozenset({owner})
+    if not isinstance(extra, list):
+        sys.exit('[telegram] user_ids 必须是数字列表，例如 [123456789, 987654321]。'
+                 '字段说明见 docs/deployment.md 第 3 节。')
+    users = {owner}
+    for value in extra:
+        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+            sys.exit(f'[telegram] user_ids 里的 {value!r} 不是有效的数字用户 ID。'
+                     '字段说明见 docs/deployment.md 第 3 节。')
+        users.add(value)
+    return frozenset(users)
+
+
+USERS = _allowed_users(USER_ID)
+# Only more than one account needs the per-chat isolation: a single-user install
+# keeps its existing session directory and layout untouched.
+MULTI = len(USERS) > 1
 # Credential lookup, request shape and chunking live in one module shared with the
 # scheduled sender; TOKEN is only needed to build file download URLs.
 TOKEN = _credential(telegram_api.token, 'bot token',
@@ -75,8 +103,6 @@ MAX_APPROVAL_CHARS = APPROVAL['max_details']['telegram']
 # on every web-search status update.
 INTERACTIVE_METHODS = set(APPROVAL['interactive_methods'])
 approvals = Approvals(ttl=APPROVAL_TTL)
-pending_ui = {}
-pending_lock = threading.Lock()
 
 api = telegram_api.api
 
@@ -111,27 +137,77 @@ BOT_COMMANDS = [{'command': c['name'][1:], 'description': c['menu']} for c in CA
 SCHEDULE_HINT = re.compile(CATALOG['schedule_pattern'], re.I)
 
 
-def send(text):
-    telegram_api.send_message(text, USER_ID)
+class ChatState:
+    """Everything that belongs to one conversation.
 
-# The turn in flight: an approval prompt during it silences its progress notice.
-current_progress = None
+    These lived at module level while exactly one account was allowed, which was the
+    same thing. A second account made them shared: one busy flag meant one person's
+    message was refused while another's turn ran, and one set of pending offers meant
+    a download offered in one chat could be confirmed from the other.
+    """
 
-pending_media = {}
+    def __init__(self, chat_id):
+        self.chat_id = chat_id
+        self.pi = Pi(self)
+        self.busy = threading.Lock()
+        self.busy_lock = threading.Lock()
+        self.pending_ui = {}
+        self.pending_lock = threading.Lock()
+        self.pending_media = {}
+        # The turn in flight: an approval prompt during it silences its progress notice.
+        self.progress = None
+        self.last_used = time.monotonic()
+
+
+STATES = {}
+STATES_LOCK = threading.Lock()
+# A child is tens of MB of Pi runtime and one host runs three bridges. This is a
+# memory guard, not a queue: children that are all busy are left alone rather than
+# refused, and a new message still gets an answer.
+MAX_CHILDREN = 3
+
+
+def state_for(chat_id):
+    with STATES_LOCK:
+        state = STATES.get(chat_id)
+        if state is None:
+            state = STATES[chat_id] = ChatState(chat_id)
+        state.last_used = time.monotonic()
+        return state
+
+
+def make_room(chat_id):
+    """Stop the least recently used idle child when the cap is reached."""
+    with STATES_LOCK:
+        others = [s for s in STATES.values() if s.chat_id != chat_id]
+    live = [s for s in others if s.pi.process is not None and s.pi.process.poll() is None]
+    if len(live) < MAX_CHILDREN:
+        return
+    idle = sorted((s for s in live if not s.busy.locked()), key=lambda s: s.last_used)
+    for state in idle[:len(live) - MAX_CHILDREN + 1]:
+        logging.info('子进程数到上限，结束 %s 的空闲子进程', state.chat_id)
+        state.pi.discard()
+
+
+def send(text, chat_id=None):
+    """Send to `chat_id`, or to the owner when the caller has no chat (startup)."""
+    telegram_api.send_message(text, USER_ID if chat_id is None else chat_id)
+
+
 PENDING_TTL_SECONDS = 300
 
 
-def remember_media(kind, value, caption=None):
+def remember_media(state, kind, value, caption=None):
     code = secrets.token_hex(4)
-    pending_media[code] = (time.time(), kind, value, caption)
+    state.pending_media[code] = (time.time(), kind, value, caption)
     cutoff = time.time() - PENDING_TTL_SECONDS
-    for key in [k for k, v in pending_media.items() if v[0] < cutoff]:
-        pending_media.pop(key, None)
+    for key in [k for k, v in state.pending_media.items() if v[0] < cutoff]:
+        state.pending_media.pop(key, None)
     return code
 
 
-def take_media(code):
-    entry = pending_media.pop(code, None)
+def take_media(state, code):
+    entry = state.pending_media.pop(code, None)
     if not entry or entry[0] < time.time() - PENDING_TTL_SECONDS:
         return None
     return entry[1:]
@@ -140,35 +216,36 @@ def take_media(code):
 _AMBIGUOUS = object()
 
 
-def live_media_codes():
+def live_media_codes(state):
     """The confirmation codes whose download offer has not yet expired."""
     now = time.time()
-    return [key for key, entry in pending_media.items()
+    return [key for key, entry in state.pending_media.items()
             if entry[0] >= now - PENDING_TTL_SECONDS]
 
 
-def has_live_media():
-    return bool(live_media_codes())
+def has_live_media(state):
+    return bool(live_media_codes(state))
 
 
-def live_media_code(selector):
+def live_media_code(state, selector):
     """What a "处理 [<code>] <instruction>" message refers to, or `_AMBIGUOUS`.
 
     Shared with the QQ bridge so the two cannot disagree about which file "处理 2"
     means. A stale selector is reported rather than silently applied to whatever
     else happens to be waiting.
     """
-    picked = media.select_pending(selector, live_media_codes())
+    picked = media.select_pending(selector, live_media_codes(state))
     return _AMBIGUOUS if picked == media.AMBIGUOUS else picked
 
 
-def live_media_labels():
+def live_media_labels(state):
     """The waiting files in arrival order, named so the list can be counted."""
-    return [media.label_of(pending_media[key][1]) for key in live_media_codes()]
+    return [media.label_of(state.pending_media[key][1]) for key in live_media_codes(state)]
 
 
 class Pi:
-    def __init__(self):
+    def __init__(self, chat):
+        self.chat = chat
         self.process = None
         self._idle_since = None
     def arm_idle(self):
@@ -191,6 +268,7 @@ class Pi:
             self.discard()
     def start(self):
         self.clear_idle()
+        make_room(self.chat.chat_id)
         # Only the bridge's own overrides are forwarded: the parent environment may
         # carry unrelated Pi variables (PI_SESSION_FILE, PI_MODEL, ...) that must not
         # steer the child's session or model.
@@ -199,6 +277,10 @@ class Pi:
         # the bridge's own overrides are added on top.
         env.update(HOME=os.environ.get('HOME', '/root'), PATH=os.environ.get('PATH', '/usr/local/bin:/usr/bin:/bin'),
                    LANG=os.environ.get('LANG', 'C.UTF-8'), PI_APPROVAL_HOST_READY='1')
+        if MULTI:
+            # One session directory per chat: --continue on a shared directory resumes
+            # whichever conversation was written last, which would be somebody else's.
+            env['PI_CHAT_USER'] = str(self.chat.chat_id)
         args = [config.node, str(ROOT / 'pi-launch.js'), 'telegram']
         self.process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=str(ROOT), env=env, text=True, encoding='utf-8', bufsize=1)
     def discard(self):
@@ -316,18 +398,19 @@ class Pi:
                         self.process.stdin.flush()
                         texts.append(reply('approval_too_long'))
                         continue
-                    req = approvals.create('telegram', str(USER_ID), {'ui_id': event['id'], 'details': details})
+                    chat = self.chat
+                    req = approvals.create('telegram', str(chat.chat_id), {'ui_id': event['id'], 'details': details})
                     result = {'approved': False}
                     ready = threading.Event()
-                    with pending_lock:
-                        pending_ui[req.code] = (ready, result)
+                    with chat.pending_lock:
+                        chat.pending_ui[req.code] = (ready, result)
                     # The prompt is already a sign of life and it asks a question: a
                     # "still running" line next to it would talk over the answer it
                     # needs. Same rule as the other two bridges.
-                    if current_progress is not None:
-                        current_progress.mark_prompted()
+                    if chat.progress is not None:
+                        chat.progress.mark_prompted()
                     try:
-                        send_approval(details, req.code)
+                        send_approval(details, req.code, chat.chat_id)
                         # Wait in short slices so a dead Pi process ends the wait
                         # immediately instead of holding the platform busy.
                         deadline = time.monotonic() + APPROVAL_TTL
@@ -339,9 +422,9 @@ class Pi:
                     except Exception as exc:
                         logging.error('Approval delivery failed (%s)', type(exc).__name__)
                     finally:
-                        with pending_lock:
-                            pending_ui.pop(req.code, None)
-                        approvals.decide('telegram', str(USER_ID), req.code, False)
+                        with chat.pending_lock:
+                            chat.pending_ui.pop(req.code, None)
+                        approvals.decide('telegram', str(chat.chat_id), req.code, False)
                     self.process.stdin.write(json.dumps({'type': 'extension_ui_response', 'id': event['id'], 'confirmed': result['approved']}) + '\n')
                     self.process.stdin.flush()
                 elif event.get('method') in INTERACTIVE_METHODS:
@@ -467,11 +550,11 @@ def file_size_of(kind, value):
     return (value or {}).get('file_size', 0) or 0
 
 
-def handle_media(kind, value, caption=None, handling=None):
+def handle_media(state, kind, value, caption=None, handling=None):
     try:
         path, reason = receive_media(kind, value)
         if not path:
-            send(reason)
+            send(reason, state.chat_id)
             return
         images = []
         if media.kind_of(kind) == 'image':
@@ -481,7 +564,7 @@ def handle_media(kind, value, caption=None, handling=None):
             # enough to take the service down.
             too_big = media.too_large_to_solve(Path(path).stat().st_size)
             if too_big:
-                send(media.too_large_reason())
+                send(media.too_large_reason(), state.chat_id)
                 return
             try:
                 # Telegram always stores photos as JPEG, but `document` can be any
@@ -494,10 +577,10 @@ def handle_media(kind, value, caption=None, handling=None):
             except Exception as exc:
                 logging.warning('Image encode failed (%s)', type(exc).__name__)
         answer = ask_with_typing(
-            media.media_prompt(kind, path, caption=caption, handling=handling), images)
-        send(answer)
+            state, media.media_prompt(kind, path, caption=caption, handling=handling), images)
+        send(answer, state.chat_id)
     finally:
-        busy.release()
+        state.busy.release()
 
 
 def free_bytes(directory):
@@ -548,7 +631,7 @@ def receive_media(kind, value):
     return str(target), None
 
 
-def send_approval(details, code):
+def send_approval(details, code, chat_id):
     # Buttons are bound to the confirmation code for this exact operation.
     keyboard = {'inline_keyboard': [[
         {'text': '同意', 'callback_data': 'approve:' + code},
@@ -557,7 +640,7 @@ def send_approval(details, code):
     label = APPROVAL_LABEL
     for i in range(0, len(details), 3500):
         chunk = details[i:i+3500]
-        payload = {'chat_id': USER_ID, 'text': (label + '\n' if i == 0 else '') + chunk}
+        payload = {'chat_id': chat_id, 'text': (label + '\n' if i == 0 else '') + chunk}
         if i + 3500 >= len(details):
             payload['reply_markup'] = keyboard
         result = api('sendMessage', payload)
@@ -567,8 +650,12 @@ def send_approval(details, code):
 
 def handle_callback(callback):
     message = callback.get('message') or {}
-    if (message.get('chat') or {}).get('id') != USER_ID or str((callback.get('from') or {}).get('id')) != str(USER_ID):
+    chat_id = (message.get('chat') or {}).get('id')
+    # A decision is only accepted from the account whose prompt it was, in the chat
+    # that prompt was sent to: forwarding the button to another chat does nothing.
+    if chat_id not in USERS or str((callback.get('from') or {}).get('id')) != str(chat_id):
         return
+    state = state_for(chat_id)
     callback_id = callback.get('id')
     data = callback.get('data') or ''
     action, _, code = data.partition(':')
@@ -576,9 +663,9 @@ def handle_callback(callback):
         api('answerCallbackQuery', {'callback_query_id': callback_id, 'text': '这个审批已经失效了。'})
         return
     allow = action == 'approve'
-    with pending_lock:
-        pending = pending_ui.get(code)
-        operation = approvals.decide('telegram', str(USER_ID), code, allow)
+    with state.pending_lock:
+        pending = state.pending_ui.get(code)
+        operation = approvals.decide('telegram', str(chat_id), code, allow)
         accepted = pending is not None and (operation is not None or not allow)
         if accepted:
             pending[1]['approved'] = operation is not None
@@ -591,7 +678,7 @@ def handle_callback(callback):
                                 'text': reply('approval_given') if operation is not None
                                 else reply('approval_denied')})
     try:
-        edit = {'chat_id': USER_ID, 'message_id': message.get('message_id'), 'reply_markup': {'inline_keyboard': []}}
+        edit = {'chat_id': chat_id, 'message_id': message.get('message_id'), 'reply_markup': {'inline_keyboard': []}}
         if isinstance(message.get('text'), str):
             edit['text'] = message['text'] + ('\n\n' + reply('approval_given')
                                               if operation is not None
@@ -601,7 +688,7 @@ def handle_callback(callback):
         logging.warning('Approval message update failed (%s)', type(exc).__name__)
 
 
-def ask_with_typing(message, images=None):
+def ask_with_typing(state, message, images=None):
     """Run one turn while saying it is alive.
 
     The typing indicator is refreshed every few seconds because Telegram clears it,
@@ -610,43 +697,42 @@ def ask_with_typing(message, images=None):
     are started here, so every path that reaches the model (text, media, quoted
     media) behaves the same, and the wording and timing live in shared/.
     """
-    global current_progress
     stop = threading.Event()
     def show_typing():
         while not stop.is_set():
             try:
-                api('sendChatAction', {'chat_id': USER_ID, 'action': 'typing'})
+                api('sendChatAction', {'chat_id': state.chat_id, 'action': 'typing'})
             except Exception as exc:
                 logging.warning('Typing indicator failed (%s)', type(exc).__name__)
             if stop.wait(4):
                 break
     worker = threading.Thread(target=show_typing, daemon=True)
     worker.start()
-    progress = ProgressTurn(send).start()
-    current_progress = progress
+    # The progress notice goes to this chat: an approval prompt in it silences the
+    # notice, and that pairing only exists within one conversation.
+    progress = ProgressTurn(lambda text: send(text, state.chat_id)).start()
+    state.progress = progress
     try:
-        return pi.ask(message, images)
+        return state.pi.ask(message, images)
     finally:
         # The note threads must not outlive the turn: a stale "still running" after
         # the answer is worse than silence, and it would keep this bridge's HTTP
         # stub alive in a test long after the test ended.
-        current_progress = None
+        state.progress = None
         progress.stop()
         stop.set()
 
-pi = Pi()
 
-
-def builtin_answer(route):
+def builtin_answer(state, route):
     """Answer a Pi builtin command (/session, /thinking, /name ...) from chat.
 
     The terminal dispatches these itself and nothing over RPC does; lib/builtin_command.py
     knows which ones have an RPC equivalent and which can only be used on the host.
     """
-    return builtin_command.answer(REPLIES, route, pi.request)
+    return builtin_command.answer(REPLIES, route, state.pi.request)
 
 
-def model_answer(text):
+def model_answer(state, text):
     """Answer /model: list when bare, switch when the argument names a model.
 
     The child is the only owner of the model list, so nothing is cached here; the
@@ -655,10 +741,10 @@ def model_answer(text):
     """
     parts = text.split(None, 1)
     argument = parts[1].strip() if len(parts) > 1 else ''
-    snapshot = pi.model_snapshot()
+    snapshot = state.pi.model_snapshot()
     if snapshot is None:
         return reply('backend_down')
-    return model_command.answer(REPLIES, snapshot, argument, pi.set_model)
+    return model_command.answer(REPLIES, snapshot, argument, state.pi.set_model)
 
 try:
     api('setMyCommands', {'commands': BOT_COMMANDS})
@@ -693,11 +779,23 @@ def is_command(text):
     return re.fullmatch(r'/[A-Za-z][A-Za-z0-9_-]*', first) is not None
 
 
-busy = threading.Lock()
-busy_lock = threading.Lock()
+def unknown_account(account_id):
+    """Say once, in the journal, which ID tried to use the bot without permission.
+
+    The whitelist holds numeric IDs and the owner has no other way to learn the ID of
+    somebody they mean to add. Only the ID is written: names are personal data and
+    the journal is not the place for them.
+    """
+    if account_id is None or account_id in _ignored_accounts:
+        return
+    _ignored_accounts.add(account_id)
+    logging.info('忽略未授权账号 %s。要授权就把它加进 telegram.user_ids 并重启服务。', account_id)
 
 
-def handle_update(keep):
+_ignored_accounts = set()
+
+
+def handle_update(state, keep):
     """Update Pi, then restart the service unless the caller asked to keep it.
 
     The update itself is `pi update`, not a second implementation: this only fills in
@@ -708,13 +806,14 @@ def handle_update(keep):
         if not outcome['ok']:
             reason = '超时' if outcome['killed'] else '失败'
             send(reply('update_failed', reason=reason, seconds=outcome['seconds'],
-                       summary=outcome['summary']))
+                       summary=outcome['summary']), state.chat_id)
             return
-        send(reply('updated', seconds=outcome['seconds'], summary=outcome['summary']))
+        send(reply('updated', seconds=outcome['seconds'], summary=outcome['summary']),
+             state.chat_id)
         if keep:
-            send(reply('update_kept'))
+            send(reply('update_kept'), state.chat_id)
             return
-        send(reply('restarting'))
+        send(reply('restarting'), state.chat_id)
         api('getUpdates', {'offset': offset, 'timeout': 0, 'limit': 1,
                            'allowed_updates': ['message', 'callback_query']})
         subprocess.run(['/usr/bin/systemctl', '--no-block', 'restart',
@@ -722,24 +821,25 @@ def handle_update(keep):
     except Exception as exc:
         logging.error('Update failed (%s)', type(exc).__name__)
         send(reply('update_failed', reason='失败', seconds=0,
-                   summary=reply('unknown_error')))
+                   summary=reply('unknown_error')), state.chat_id)
     finally:
-        busy.release()
+        state.busy.release()
 
 
-def handle_task(text, images=None):
+def handle_task(state, text, images=None):
     try:
         try:
-            answer = ask_with_typing(text, images)
+            answer = ask_with_typing(state, text, images)
         except Exception as exc:
             logging.error('Task failed (%s)', type(exc).__name__)
-            pi.discard()
+            state.pi.discard()
             answer = reply('backend_down')
-        send(answer)
+        send(answer, state.chat_id)
     except Exception as exc:
         logging.error('Task reply failed (%s)', type(exc).__name__)
     finally:
-        busy.release()
+        state.busy.release()
+
 
 def main():
     """Poll Telegram until the process is restarted.
@@ -752,7 +852,8 @@ def main():
     while True:
         # 每条更新之前先看一眼子进程还该不该留着：没有消息要答的时候，它只是
         # Pi 运行时的内存，而下一条消息本来就会拉起一个新的。
-        pi.tick_idle()
+        for state in list(STATES.values()):
+            state.pi.tick_idle()
         try:
             data = {'timeout': 30, 'limit': 1, 'allowed_updates': ['message', 'callback_query']}
             if offset is not None:
@@ -760,15 +861,24 @@ def main():
             for update in api('getUpdates', data):
                 # 每条更新之前再看一眼：这条消息可能是空闲超时之后的第一条，那就该由
                 # 一个新的子进程来答，而不是唤醒一个已经超时的。
-                pi.tick_idle()
+                for state in list(STATES.values()):
+                    state.pi.tick_idle()
                 offset = update['update_id'] + 1
                 callback = update.get('callback_query')
                 if callback:
                     handle_callback(callback)
                     continue
                 msg = update.get('message', {})
-                if msg.get('chat', {}).get('type') != 'private' or msg.get('from', {}).get('id') != USER_ID or msg.get('chat', {}).get('id') != USER_ID:
+                chat = msg.get('chat') or {}
+                sender = msg.get('from') or {}
+                chat_id = chat.get('id')
+                # Private chat, with the same account on both sides. A group, a channel
+                # or a message forwarded from somebody else is not this person writing.
+                if (chat.get('type') != 'private' or sender.get('id') != chat_id
+                        or chat_id not in USERS):
+                    unknown_account(sender.get('id'))
                     continue
+                state = state_for(chat_id)
                 text = msg.get('text')
                 # A reply to an attachment carries an attachment too: the quoted photo is
                 # what the question is about. Reading only the current message's `photo`
@@ -793,16 +903,16 @@ def main():
                     size = file_size_of(kind, value)
                     if size > MAX_MEDIA_BYTES:
                         send('这个文件超过了 %dMB，Telegram 不允许机器人下载。\n压缩后再发，或者只发关键部分。'
-                             % (MAX_MEDIA_BYTES // (1024 * 1024)))
+                             % (MAX_MEDIA_BYTES // (1024 * 1024)), chat_id)
                         continue
                     context = (text or '').strip() if promoted \
                         else with_quote(text or caption_of(msg) or '', msg).strip()
-                    code = remember_media(kind, value, context or None)
-                    send(media.confirm_prompt(kind, size, code, context=context))
+                    code = remember_media(state, kind, value, context or None)
+                    send(media.confirm_prompt(kind, size, code, context=context), chat_id)
                     continue
                 if not text or not text.strip():
                     # Neither a caption nor a quoted attachment: nothing to work on.
-                    send(media.unsupported_prompt())
+                    send(media.unsupported_prompt(), chat_id)
                     continue
                 # A waiting attachment claims "处理" and the decline words before anything
                 # else looks at the message: "否" is also an approval denial word, and an
@@ -813,7 +923,7 @@ def main():
                 # in the body is how the two come to disagree after an edit.
                 confirmation = media.parse_confirmation(text)
                 declining = media.parse_decline(text)
-                if has_live_media() and (declining or confirmation):
+                if has_live_media(state) and (declining or confirmation):
                     if declining:
                         # Declining has to *remove* the offers. Replying "已忽略" while the
                         # entries stayed in pending_media meant the same files could still
@@ -821,9 +931,9 @@ def main():
                         # does not take effect is worse than no decision. Every offer goes,
                         # because "否" answers the question currently being asked and that
                         # question is "do you want this download at all".
-                        for code in live_media_codes():
-                            take_media(code)
-                        send(media.declined_prompt())
+                        for code in live_media_codes(state):
+                            take_media(state, code)
+                        send(media.declined_prompt(), chat_id)
                     else:
                         # Anything after the code is the instruction for this file. Matching
                         # the whole message as "处理 <code>" dropped every trailing sentence,
@@ -833,96 +943,105 @@ def main():
                         # No code means "the file I just sent": unambiguous only when exactly
                         # one attachment is waiting. Guessing between two would download the
                         # wrong one, so the ambiguity is answered rather than resolved.
-                        live = live_media_code(code)
+                        live = live_media_code(state, code)
                         if live is _AMBIGUOUS:
-                            send(media.ambiguous_pending_prompt(live_media_labels()))
+                            send(media.ambiguous_pending_prompt(live_media_labels(state)), chat_id)
                         elif live is None:
                             send(media.no_pending_prompt() if code is None
-                                 else reply('stale_media'))
-                        elif busy.locked():
-                            send(BUSY_TEXT)
+                                 else reply('stale_media'), chat_id)
+                        elif state.busy.locked():
+                            send(BUSY_TEXT, chat_id)
                         else:
-                            busy.acquire()
+                            state.busy.acquire()
                             threading.Thread(target=handle_media,
-                                             args=(*take_media(live), handling or None),
+                                             args=(state, *take_media(state, live), handling or None),
                                              daemon=True).start()
                 elif text == '忽略' or confirmation or declining:
                     # Reached only when nothing is waiting: a waiting attachment claimed
                     # these words above. Saying so is the point -- the alternative was
                     # handing "处理" to the model as an ordinary task, which answers a
                     # request to download a file nobody offered.
-                    send(media.no_pending_prompt())
+                    send(media.no_pending_prompt(), chat_id)
                 elif (command := schedule_from_text(text)):
                     # Answered by the bridge so it works even if the model does not call
                     # /schedule itself. Parsed once: the helper is pure today, and calling
                     # it in both the test and the body lets the two disagree later.
                     busy_notice = False
-                    with busy_lock:
-                        if busy.acquire(blocking=False):
-                            threading.Thread(target=handle_task, args=(command,), daemon=True).start()
+                    with state.busy_lock:
+                        if state.busy.acquire(blocking=False):
+                            threading.Thread(target=handle_task, args=(state, command),
+                                             daemon=True).start()
                         else:
                             busy_notice = True
                     if busy_notice:
-                        send(BUSY_TEXT)
+                        send(BUSY_TEXT, chat_id)
                 # Built-in commands are answered before anything is handed to the model,
                 # in the same order as the QQ bridge: media, reminders, built-ins, then
                 # the task. Keeping one order means the same message gets the same
                 # answer on both platforms.
                 elif text.split()[0] == '/help':
-                    send(HELP_TEXT)
+                    send(HELP_TEXT, chat_id)
                 elif text == '/start':
-                    send(reply('connected'))
+                    send(reply('connected'), chat_id)
                 elif text == '/status':
-                    send(system_status())
+                    send(system_status(), chat_id)
                 elif text == '/new':
                     # A new conversation with the same child and model: only the session
                     # is replaced. Refused while a turn runs, because the switch would
                     # throw away the answer the user is still waiting for.
-                    if busy.locked():
-                        send(BUSY_TEXT)
+                    if state.busy.locked():
+                        send(BUSY_TEXT, chat_id)
                     else:
-                        send(pi.new_session())
+                        send(state.pi.new_session(), chat_id)
                 elif text.split()[0] == '/model':
                     # Pi's own /model is an interactive selector, so the list and the
                     # switch are asked for over RPC. Refused while a turn runs: the
                     # answer being waited for would land under a different model.
-                    if busy.locked():
-                        send(BUSY_TEXT)
+                    if state.busy.locked():
+                        send(BUSY_TEXT, chat_id)
                     else:
-                        send(model_answer(text))
+                        send(model_answer(state, text), chat_id)
                 elif text == '/reload':
-                    # Refresh only the Pi child: it reads its session once at start, so a
-                    # repaired or rotated session is invisible until it is replaced. The
-                    # service, its poll offset and the approval state all survive, which
-                    # is the difference from /restart.
+                    # Refresh only this chat's child: it reads its session once at start,
+                    # so a repaired or rotated session is invisible until it is replaced.
+                    # The service, its poll offset and the approval state all survive,
+                    # which is the difference from /restart.
                     # Only when idle: replacing a child mid-turn would discard the answer
                     # the user is still waiting for.
-                    if busy.locked():
-                        send(BUSY_TEXT)
+                    if state.busy.locked():
+                        send(BUSY_TEXT, chat_id)
                     else:
-                        pi.discard()
+                        state.pi.discard()
                         # Start the replacement now rather than on the next message: the
                         # reply then means the session was actually re-read, not queued to.
-                        pi.start()
-                        send(reply('reloaded'))
+                        state.pi.start()
+                        send(reply('reloaded'), chat_id)
                 elif text.split()[0] == '/update':
                     # Updating without restarting is a no-op here: the bridge resolves its
                     # Pi executable once at start, so the new files would sit unused. The
                     # restart is therefore the default, and "keep" is for a turn that must
                     # not be dropped. Acknowledge first: the restart ends this process.
                     keep = len(text.split()) > 1 and text.split()[1] in ('keep', '--keep', '--no-restart')
-                    if busy.locked():
-                        send(BUSY_TEXT)
+                    # Owner only: the update and the restart it ends with take the whole
+                    # service down for every chat, so the decision is not one guest makes.
+                    if chat_id != USER_ID:
+                        send(reply('owner_only'), chat_id)
+                    elif state.busy.locked():
+                        send(BUSY_TEXT, chat_id)
                     else:
-                        busy.acquire()
+                        state.busy.acquire()
                         try:
-                            send(reply('updating'))
-                            threading.Thread(target=handle_update, args=(keep,), daemon=True).start()
+                            send(reply('updating'), chat_id)
+                            threading.Thread(target=handle_update, args=(state, keep),
+                                             daemon=True).start()
                         except Exception:
-                            busy.release()
+                            state.busy.release()
                             raise
                 elif text == '/restart':
-                    send(reply('restarting'))
+                    if chat_id != USER_ID:
+                        send(reply('owner_only'), chat_id)
+                        continue
+                    send(reply('restarting'), chat_id)
                     # Acknowledge the restart update before restarting to prevent a loop.
                     api('getUpdates', {'offset': offset, 'timeout': 0, 'limit': 1, 'allowed_updates': ['message', 'callback_query']})
                     subprocess.run(['/usr/bin/systemctl', '--no-block', 'restart', 'pi-telegram.service'], check=True)
@@ -934,25 +1053,26 @@ def main():
                     # ("/session" used to come back as 没有这个命令).
                     # A route that needs the child waits its turn like /model: one command
                     # per child at a time, or the two answers read each other's lines.
-                    if route['action'] and busy.locked():
-                        send(BUSY_TEXT)
+                    if route['action'] and state.busy.locked():
+                        send(BUSY_TEXT, chat_id)
                     else:
-                        send(builtin_answer(route))
+                        send(builtin_answer(state, route), chat_id)
                 elif is_command(text) and text.split()[0] not in KNOWN_COMMANDS:
                     # Only a bare command word is treated as a command; paths such as
                     # /var/log are ordinary messages and reach the model.
-                    send(reply('unknown_command'))
+                    send(reply('unknown_command'), chat_id)
                 else:
                     busy_notice = False
-                    with busy_lock:
-                        if busy.acquire(blocking=False):
+                    with state.busy_lock:
+                        if state.busy.acquire(blocking=False):
                             # A reply carries the message it answers; without it the request is
                             # ambiguous and the model has to guess what was meant.
-                            threading.Thread(target=handle_task, args=(with_quote(text, msg),), daemon=True).start()
+                            threading.Thread(target=handle_task,
+                                             args=(state, with_quote(text, msg)), daemon=True).start()
                         else:
                             busy_notice = True
                     if busy_notice:
-                        send(BUSY_TEXT)
+                        send(BUSY_TEXT, chat_id)
         except telegram_api.RateLimited as exc:
             logging.warning('Telegram 限流，%s 秒后重试。', exc.retry_after)
             time.sleep(exc.retry_after)

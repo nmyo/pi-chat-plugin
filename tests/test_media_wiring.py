@@ -59,10 +59,14 @@ class PendingMediaKeepsCaption(unittest.TestCase):
         start = TELEGRAM.index('def remember_media')
         end = TELEGRAM.index('\n\n\n', TELEGRAM.index('def take_media'))
         namespace = {'secrets': __import__('secrets'), 'time': __import__('time'),
-                     'pending_media': {}, 'PENDING_TTL_SECONDS': 600}
+                     'PENDING_TTL_SECONDS': 600}
         exec(TELEGRAM[start:end], namespace)
-        code = namespace['remember_media']('photo', {'file_id': 'f'}, '这只猫什么品种？')
-        self.assertEqual(namespace['take_media'](code), ('photo', {'file_id': 'f'}, '这只猫什么品种？'))
+        # Offers belong to the chat they were made in, so the helpers take the state
+        # that holds them; a module-level dict would hand one chat's file to another.
+        state = type('State', (), {'pending_media': {}})()
+        code = namespace['remember_media'](state, 'photo', {'file_id': 'f'}, '这只猫什么品种？')
+        self.assertEqual(namespace['take_media'](state, code),
+                         ('photo', {'file_id': 'f'}, '这只猫什么品种？'))
 
 
 class QqTextWithAttachment(unittest.TestCase):

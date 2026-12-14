@@ -85,6 +85,10 @@ async function createSchedule(kind: "once" | "daily", when: string, text: string
   try { await access(sender.file); } catch { return {ok: false, message: "当前平台缺少发送入口，无法创建定时任务。"}; }
   if (!text.trim()) return {ok: false, message: "定时内容不能为空。"};
   const name = `pi-${kind}-${Date.now()}`;
+  // The reminder goes back to the chat that created it: a guest's timer that rang in
+  // the owner's chat would show up where it was never asked for. Without a chat the
+  // sender falls back to the configured owner, which is the single-user case.
+  const chatUser = /^\d+$/.test(process.env.PI_CHAT_USER || "") ? process.env.PI_CHAT_USER : "";
   const unitDir = "/etc/systemd/system";
   // A one-off timer stays loaded after it fires: systemd keeps it `active
   // (elapsed)` and its two files in /etc/systemd/system forever, so every reminder
@@ -102,7 +106,7 @@ async function createSchedule(kind: "once" | "daily", when: string, text: string
     "[Unit]", `Description=Pi scheduled ${kind} message`, "", "[Service]", "Type=oneshot",
     platform === "qq"
       ? `Environment=PI_NOTIFY_TEXT=${JSON.stringify(text)}\nExecStart=${sender.args} ${sender.file} --notify`
-      : `ExecStart=${sender.args} ${sender.file} ${JSON.stringify(escapeSpecifiers(text))}`,
+      : `ExecStart=${sender.args} ${sender.file}${chatUser ? ` --chat ${chatUser}` : ""} ${JSON.stringify(escapeSpecifiers(text))}`,
     selfClean, "", "",
   ].filter((line, i, all) => !(line === "" && all[i - 1] === "" && all[i - 2] === "")).join("\n");
   const timer = kind === "once"

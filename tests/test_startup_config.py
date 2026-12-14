@@ -126,6 +126,19 @@ class StartupProblemsAreReadable(unittest.TestCase):
         result = run_bridge('telegram', self.base_env(path))
         self.assert_readable_failure(result, mentions='token')
 
+    def test_a_malformed_user_whitelist_names_the_field(self):
+        """Dropping a typo'd ID silently is what makes the bot look broken."""
+        path = self.dir / 'platforms.json'
+        path.write_text(json.dumps({'telegram': {
+            'user_id': 1,
+            'user_ids': ['7'],
+            'token_file': str(self.credentials / 'absent-token'),
+            'session_dir': str(self.state),
+        }}), encoding='utf-8')
+        result = run_bridge('telegram', self.base_env(path))
+        self.assert_readable_failure(result, mentions='user_ids')
+        self.assertIn('deployment.md', result.stderr, 'point at the field documentation')
+
     def test_inline_config_is_still_accepted(self):
         """PI_BRIDGE_CONFIG is the container path and must keep working."""
         env = self.base_env(self.dir / 'unused.json')

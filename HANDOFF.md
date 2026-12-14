@@ -20,11 +20,13 @@ agent 无法替你做的事只有一件——它不能凭空得到凭据。
 | QQ | AppID、AppSecret、你自己的 openid |
 | 微信 | 无预先准备，安装后在 Pi 本机终端用 `/wx` 扫码绑定（仅授权该账号） |
 
-`user_id` / `openid` 是**白名单**：只有这个账号发消息机器人会理，其他账号的消息被静默丢弃。这是唯一的身份验证，填错了就等于机器人对你不响应。
+`user_id` / `openid` 是**白名单**：只有这个账号发消息机器人会理，其他账号的消息不回复。这是唯一的身份验证，填错了就等于机器人对你不响应。
+
+Telegram 可以再允许几个人一起用：在配置的 `telegram.user_ids` 里列出他们的数字 ID（主人 `user_id` 不用重复）。每人一个独立的子进程和会话，忙碌、待处理文件、审批按钮互不影响；`/update` 和 `/restart` 只有主人能用。详见 `docs/features.md` 第 14 节。
 
 拿 token 的地方：Telegram 找 [@BotFather](https://t.me/BotFather)，`/newbot` 走完流程就给你。QQ 在 QQ 开放平台的机器人管理后台。
 
-user_id 不知道自己是多少的话，给 bot 随便发条消息，然后看日志里的 `from.id`；或者用任何 Telegram userinfo bot 查。
+user_id 不知道自己是多少的话，给 bot 随便发条消息，然后看日志里的 `from.id`（名单外的账号会留下 `忽略未授权账号 <id>` 这一行）；或者用任何 Telegram userinfo bot 查。
 
 **不要**把这些值粘到聊天窗口里发给 agent 之外的地方。agent 会让你在 Pi 本机终端用 `/tg`、`/qq` 输入，输入内容以 `*` 遮蔽显示、不写入日志。
 

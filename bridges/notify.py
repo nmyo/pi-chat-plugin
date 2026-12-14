@@ -16,11 +16,21 @@ from shared.telegram_api import send_message
 
 
 def main(argv):
-    if len(argv) != 2:
-        print('usage: notify.py <text>', file=sys.stderr)
+    args = argv[1:]
+    chat_id = None
+    # A reminder belongs to the chat that created it. Without `--chat` the shared
+    # sender falls back to the configured owner, which is the single-user case.
+    if args[:1] == ['--chat']:
+        args = args[1:]
+        if not args or not args[0].isdigit():
+            print('usage: notify.py [--chat <id>] <text>', file=sys.stderr)
+            return 2
+        chat_id = int(args.pop(0))
+    if len(args) != 1:
+        print('usage: notify.py [--chat <id>] <text>', file=sys.stderr)
         return 2
     try:
-        send_message(argv[1])
+        send_message(args[0], chat_id)
     except Exception as exc:
         print('scheduled send failed (%s)' % type(exc).__name__, file=sys.stderr)
         return 1
