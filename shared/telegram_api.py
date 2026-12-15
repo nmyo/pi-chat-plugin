@@ -42,9 +42,28 @@ API_HOST = 'api.telegram.org'
 _pool = threading.local()
 
 
+def _proxy():
+    proxy = urllib.request.getproxies().get('https')
+    return proxy if proxy and not urllib.request.proxy_bypass(API_HOST) else None
+
+
 def _connect(timeout):
     """The only place a socket is created; tests stub this to stay off the network."""
-    return http.client.HTTPSConnection(API_HOST, timeout=timeout)
+    proxy = _proxy()
+    if not proxy:
+        return http.client.HTTPSConnection(API_HOST, timeout=timeout)
+    endpoint = urlsplit(proxy if '://' in proxy else 'http://' + proxy)
+    if endpoint.scheme != 'http' or not endpoint.hostname:
+        raise ValueError('请使用 HTTP CONNECT 代理，已阻止直连')
+    headers = {}
+    if endpoint.username is not None:
+        import base64
+        from urllib.parse import unquote
+        auth = unquote(endpoint.username) + ':' + unquote(endpoint.password or '')
+        headers['Proxy-Authorization'] = 'Basic ' + base64.b64encode(auth.encode()).decode()
+    connection = http.client.HTTPSConnection(endpoint.hostname, endpoint.port or 80, timeout=timeout)
+    connection.set_tunnel(API_HOST, 443, headers=headers)
+    return connection
 
 
 def _alive(connection):
@@ -102,12 +121,14 @@ def _post(request, timeout=45):
     parts = urlsplit(request.full_url)
     target = parts.path + ('?' + parts.query if parts.query else '')
     connection = getattr(_pool, 'connection', None)
-    if connection is not None and (connection.timeout != timeout or not _alive(connection)):
+    proxy = _proxy()
+    if connection is not None and (getattr(_pool, 'proxy', None) != proxy or connection.timeout != timeout or not _alive(connection)):
         _forget()
         connection = None
     if connection is None:
         connection = _connect(timeout)
         _pool.connection = connection
+        _pool.proxy = proxy
     headers = {name: value for name, value in request.headers.items() if name.lower() != 'host'}
     try:
         connection.request(request.get_method(), target, body=request.data, headers=headers)
@@ -152,7 +173,7 @@ def token():
 class RateLimited(RuntimeError):
     def __init__(self, seconds):
         super().__init__('Telegram 请求过于频繁，请稍后重试。')
-        self.retry_after = seconds
+        self.retry_after = min(seconds, 60)
 
 
 def api(method, data):

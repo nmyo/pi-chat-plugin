@@ -384,11 +384,15 @@ sudo systemctl enable --now pi-cleanup.timer
 哪些内容可丢弃只由 `shared/retention.py` 的 `SWEPT_DIRS` 说了算。**备份脚本不得自己再列一份排除名单**，而应向它索取：
 
 ```bash
-EXCLUDES=""
-for pattern in $(python3 "$BRIDGE/shared/retention.py" --exclude-patterns); do
-  EXCLUDES="$EXCLUDES --exclude=$pattern"
-done
-tar -czf "$OUT" $EXCLUDES -C / $TARGETS
+# TARGETS 是相对于 / 的 Bash 路径数组；使用与服务相同的 PI_BRIDGE_UPLOADS_DIR。
+patterns=$(python3 "$BRIDGE/shared/retention.py" --exclude-patterns) || exit 1
+[[ -n $patterns ]] || exit 1
+EXCLUDES=()
+while IFS= read -r pattern; do
+  [[ -n $pattern ]] || exit 1
+  EXCLUDES+=("--exclude=$pattern")
+done <<< "$patterns"
+tar -czf "$OUT" "${EXCLUDES[@]}" -C / -- "${TARGETS[@]}"
 ```
 
 这曾是一处真缺陷：备份按目录名打包（`qq-sessions` 整个收下），把 `.trash/` 一起带进了每个快照，而同一批文件正是保留期会删的。两份名单方向相反，彼此不知道，也没人会去对。从声明派生就不会再打架。
@@ -396,6 +400,10 @@ tar -czf "$OUT" $EXCLUDES -C / $TARGETS
 索取失败时必须**拒绝备份**，不能回退成「不排除」：那会静默把回收站和附件塞进快照。同理，`--exclude-patterns` 返回空也要拒绝。
 
 ## 7. 升级
+
+- 需要 util-linux 的 `/usr/bin/flock` 和 systemd 的 `/usr/bin/busctl`（结构化核对服务启动参数），提醒需要 systemd 247+。提醒目录由服务用户持有，权限 700。旧提醒可能在单元中含有私聊内容，请先核对、停用并重新创建；不要直接转发单元。无收件人的旧提醒和旧式 QQ 环境变量提醒不再发送。
+- Telegram、QQ 即使只有主用户，也改用 `session_dir/<id>`；原平铺会话保留，不自动续接或迁移。配置文件模式下每条消息复核名单，撤权不终止已经运行的命令。内联配置变更必须重启。
+- 新生成服务使用固定 PATH。已有单元不会自动覆盖，请核查解释器和 PATH，必要时用 drop-in 调整；重启后检查服务。自定义上传路径要给清理和备份任务传入同一规范绝对路径。
 
 ```bash
 cd <包目录> && git pull --ff-only
@@ -412,7 +420,7 @@ sudo systemctl restart pi-telegram pi-qq pi-weixin
 - QQ：`api.bot.qq.com:443` 和网关 WebSocket
 - 模型服务：由 `pi-defaults.json` 决定
 
-不需要入站端口，不需要公网 IP。需要代理时设置 `HTTPS_PROXY`，两个桥接都会遵循。
+不需要入站端口，不需要公网 IP。Telegram 可设置 `HTTPS_PROXY=http://代理地址:端口` 使用 HTTP CONNECT，并遵循 `NO_PROXY`。不要假设 QQ 的 Node HTTPS 和 WebSocket 自动遵循该变量。
 
 ## 9. 故障排查
 

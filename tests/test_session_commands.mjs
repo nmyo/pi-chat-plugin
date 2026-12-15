@@ -11,7 +11,7 @@
 //
 // The real source is loaded with a stub ExtensionAPI. Copying the handlers here
 // would test the copy.
-import {mkdtemp, writeFile, rm, mkdir, copyFile, readFile, readdir} from "node:fs/promises";
+import {stat, mkdtemp, writeFile, rm, mkdir, copyFile, readFile, readdir} from "node:fs/promises";
 import {existsSync as exists} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
@@ -97,6 +97,9 @@ assert.match(await run("schedule", "once 5m"), /定时内容不能为空/, "an e
   const systemctl = join(sched, "systemctl.sh");
   await writeFile(systemctl, "#!/bin/sh\nexit 0\n", {mode: 0o755});
 
+  process.env.PI_SCHEDULE_DIR = join(sched, 'private');
+  process.env.PI_REMINDER_BOT = 'test-bot';
+  process.env.PI_CHAT_ID = '42';
   process.env.PI_BRIDGE_ROOT = bridge;
   process.env.PI_PLATFORM = "telegram";
 
@@ -139,23 +142,20 @@ assert.match(await run("schedule", "once 5m"), /定时内容不能为空/, "an e
   assert.deepEqual((await readdir(units)).sort(), written, '微信不得创建其他平台的提醒');
   process.env.PI_PLATFORM = 'telegram';
 
-  // systemd expands unit specifiers (%n, %d, %t ...) in ExecStart's arguments, so a
-  // reminder that counts something -- "涨了 5% 记得看" followed by a letter -- would
-  // arrive rewritten (measured: "100%done" arrives as "/run/credentials/....done").
-  // Every % has to be doubled in the unit; the sender still receives one %.
+  const payload = async unit => {
+    const file = join(process.env.PI_SCHEDULE_DIR, unit.replace(/\.service$/, '.json'));
+    assert.equal((await stat(file)).mode & 0o777, 0o600);
+    return JSON.parse(await readFile(file, 'utf8'));
+  };
+  assert.doesNotMatch(service, /提醒我喝水|PI_NOTIFY_CHAT|--chat/);
   const beforePercent = new Set(await readdir(units));
   reply.length = 0;
-  await schedCommands.get("schedule").handler("once 5m 涨了 5%n 记得看", ctx);
+  await schedCommands.get("schedule").handler("once 5m 涨了 5%n ${HOME} 记得看", ctx);
   const percentUnit = (await readdir(units)).find((n) => !beforePercent.has(n) && n.endsWith(".service"));
   assert.ok(percentUnit, "the percent reminder created a unit");
   const percentService = await readFile(join(units, percentUnit), "utf-8");
-  const percentExec = percentService.split("\n").find((line) => line.startsWith("ExecStart=")) || "";
-  assert.ok(percentExec.includes("5%%n"), "the percent is escaped for systemd: " + percentExec);
-  assert.ok(!/(^|[^%])%[^%]/.test(percentExec.replace(/^ExecStart=/, "")), "no bare % is left for systemd to expand: " + percentExec);
-
-  // A reminder belongs to the chat that asked for it. With several accounts allowed,
-  // routing it to the configured owner would drop a guest's timer into another
-  // person's chat -- and `--chat` is the only thing that carries the chat across.
+  assert.doesNotMatch(percentService, /涨了|HOME/);
+  assert.equal((await payload(percentUnit)).text, '涨了 5%n ${HOME} 记得看');
   const beforeChat = new Set(await readdir(units));
   // The address is the platform id (`PI_CHAT_ID`); the session-directory token is
   // set to something else on purpose, so a regression that sends to the token --
@@ -166,14 +166,14 @@ assert.match(await run("schedule", "once 5m"), /定时内容不能为空/, "an e
   await schedCommands.get("schedule").handler("once 5m 分给客人的提醒", ctx);
   const chatUnit = (await readdir(units)).find((n) => !beforeChat.has(n) && n.endsWith(".service"));
   assert.ok(chatUnit, "the chat reminder created a unit");
-  const chatExec = (await readFile(join(units, chatUnit), "utf-8"))
-    .split("\n").find((line) => line.startsWith("ExecStart=")) || "";
-  assert.match(chatExec, /notify\.py --chat 7 /, "the reminder names the chat that created it: " + chatExec);
-  // The single-account unit has no --chat: the sender's owner fallback is the whole
-  // of what stops a guest's reminder from arriving in the owner's chat.
-  assert.ok(!/--chat/.test(service), "without a chat the sender keeps the owner fallback");
+  assert.equal((await payload(chatUnit)).chat, '7');
+  assert.equal((await payload(chatUnit)).bot, 'test-bot');
   delete process.env.PI_CHAT_ID;
   delete process.env.PI_CHAT_USER;
+  const before = await readdir(units);
+  await schedCommands.get('schedule').handler('once 5m 无收件人', ctx);
+  assert.deepEqual(await readdir(units), before);
+  process.env.PI_CHAT_ID = '42';
 
   // A daily reminder uses a calendar expression instead of an offset.
   reply.length = 0;

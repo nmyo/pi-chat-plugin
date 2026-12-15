@@ -133,7 +133,8 @@ test('a failing fetch is retried without losing the cursor, and a failing messag
       calls += 1;
       if (calls === 1) throw Error('network');
       assert.equal(cursor, 'kept', 'a failed read does not move the position');
-      if (calls === 2) return {msgs: [{from_user_id: 'wxid_a', id: 1}]};
+      if (calls === 2) return {msgs: {}, get_updates_buf:'invalid'};
+      if (calls === 3) return {msgs: [{from_user_id: 'wxid_a', id: 1}]};
       abort.abort();
       return {msgs: []};
     },

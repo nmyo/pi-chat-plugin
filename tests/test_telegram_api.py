@@ -75,6 +75,15 @@ class ApiTests(unittest.TestCase):
                 telegram_api.api('sendMessage', {})
         self.assertIn('chat not found', str(caught.exception))
 
+    def test_long_cooldowns_are_bounded(self):
+        self.assertEqual(telegram_api.RateLimited(1000000).retry_after, 60)
+
+    def test_https_proxy_tunnels_to_the_api(self):
+        with patch('urllib.request.getproxies', return_value={'https':'http://proxy.invalid:8080'}), patch('urllib.request.proxy_bypass', return_value=False):
+            connection = telegram_api._connect(10)
+            self.assertEqual((connection.host, connection.port), ('proxy.invalid', 8080))
+            self.assertEqual(connection._tunnel_host, telegram_api.API_HOST)
+
     def test_rate_limit_exposes_server_wait_without_token(self):
         body = io.BytesIO(json.dumps({'ok': False, 'error_code': 429,
                                       'parameters': {'retry_after': 17}}).encode())

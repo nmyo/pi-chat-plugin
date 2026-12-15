@@ -24,8 +24,9 @@ class WeixinPi {
   }
   respond(id, confirmed) { if (this.proc?.stdin.writable) this.proc.stdin.write(JSON.stringify({type:'extension_ui_response',id,confirmed})+'\n'); }
   decide(text) {
-    if (!this.approval) return false;
-    const value = text.trim().toLowerCase();
+    if (!this.approval?.sent) return false;
+    const [value,code,...extra] = text.trim().toLowerCase().split(/\s+/);
+    if (extra.length || code !== this.approval.code) return false;
     if (!approval.approve_words.includes(value) && !approval.deny_words.includes(value)) return false;
     const {id,timer}=this.approval; clearTimeout(timer); this.approval=null;
     this.respond(id, approval.approve_words.includes(value)); return true;
@@ -42,8 +43,9 @@ class WeixinPi {
         if (event.method!=='confirm' || !String(event.title||'').startsWith(approval.title) || typeof event.message!=='string' || this.approval || event.message.length>approval.max_details.qq) { this.respond(event.id,false); return; }
         const id=event.id;
         const timer=setTimeout(()=>{ if(this.approval?.id===id) {this.approval=null; this.respond(id,false);} },approval.ttl_seconds*1000);
-        this.approval={id,timer};
-        Promise.resolve().then(()=>this.sendApproval(`${approval.label}\n${event.message}\n\n回复“同意”或“拒绝”。`)).catch(()=>{if(this.approval?.id===id){clearTimeout(timer);this.approval=null;this.respond(id,false);}});
+        const code=require('node:crypto').randomBytes(6).toString('hex');
+        const pending=this.approval={id,timer,code,sent:false};
+        Promise.resolve().then(()=>this.sendApproval(`${approval.label}\n${event.message}\n\n回复“同意 ${code}”或“拒绝 ${code}”。`)).then(()=>{pending.sent=true;}).catch(()=>{if(this.approval===pending){clearTimeout(timer);this.approval=null;this.respond(id,false);}});
       }
       if (event.type==='response' && event.id==='weixin') {
         // A command is not a turn: its failure says nothing about the child's health,
@@ -61,7 +63,7 @@ class WeixinPi {
     const died=()=>{ if(this.proc===proc){this.proc=null;this.finish('Pi 后端已退出，请重试。');} };
     proc.on('error',died); proc.on('exit',died);
   }
-  finish(text) { if(this.pending){const p=this.pending;this.pending=null;clearTimeout(p.timer);p.resolve(text);} this.armIdle(); }
+  finish(text) { if(this.approval){clearTimeout(this.approval.timer);this.approval=null;} if(this.pending){const p=this.pending;this.pending=null;clearTimeout(p.timer);p.resolve(text);} this.armIdle(); }
   newSession() {
     // Pi's own /new is an interactive-mode command, so over RPC the switch has to be
     // requested from here. The child stays: replacing it would resume the session it

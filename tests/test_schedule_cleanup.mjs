@@ -32,15 +32,9 @@ assert.match(onceBranch, /rm -f[^"]*\.service/, 'the service file is removed');
 assert.match(onceBranch, /rm -f[^"]*\.timer/, 'the timer file is removed');
 assert.match(onceBranch, /daemon-reload/, 'systemd is told the files are gone');
 
-// The reminder rings in the chat that created it. The QQ sender reads Pi's chat from
-// the environment (its notify path takes no argument), so without this line every
-// guest's timer rang in the owner's chat.
-assert.match(body, /Environment=PI_NOTIFY_CHAT=/, 'the QQ notification carries the chat that asked');
-// The address is the id itself, not the session-directory token: for an id that is
-// not a plain token the token is a digest, and a reminder sent to a digest arrives
-// nowhere. The rule lives in reminderChat so it can be run, not pattern-matched.
-assert.match(body, /reminderChat\(process\.env, platform\)/, 'the unit takes its address from reminderChat');
-assert.match(body, /\$\{chatUser \? ` --chat \$\{chatUser\}`/, 'notify.py gets the chat as an argument');
+assert.match(body, /LoadCredential=/);
+assert.doesNotMatch(body, /PI_NOTIFY_CHAT|PI_NOTIFY_TEXT/);
+assert.match(body, /ExecStopPost=.*rm/);
 
 // A .mts copy loads as ESM even though the package has no "type": "module".
 const modDir = mkdtempSync(join(tmpdir(), 'sched-mod-'));
@@ -54,7 +48,7 @@ assert.equal(reminderChat({PI_CHAT_ID: 'owner'}, 'qq'), 'owner');
 assert.equal(reminderChat({PI_CHAT_ID: '807354927', PI_CHAT_USER: '807354927'}, 'telegram'), '807354927');
 assert.equal(reminderChat({PI_CHAT_ID: 'name-not-a-number'}, 'telegram'), '',
   'notify.py only understands numeric ids');
-assert.equal(reminderChat({}, 'qq'), '', 'no chat means the sender falls back to the owner');
+assert.equal(reminderChat({}, 'qq'), '', 'no chat means no delivery');
 assert.equal(reminderChat({PI_CHAT_ID: 'a b'}, 'qq'), '', 'a value that would break the unit line is refused');
 assert.equal(reminderChat({PI_CHAT_USER: 'session-token'}, 'qq'), '',
   'the session token is never used as an address');

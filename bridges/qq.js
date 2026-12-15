@@ -10,7 +10,7 @@ const path = require('path');
 // The bridge lives in bridges/; shared modules and data files sit at the repo root.
 const ROOT = path.join(__dirname, '..');
 const {config: paths, readSettings} = require(path.join(ROOT, 'lib', 'config.js'));
-const {validateCredentialPath} = require(path.join(ROOT, 'lib', 'credentials.js'));
+const {readCredential} = require(path.join(ROOT, 'lib', 'credentials.js'));
 const {allowedUsers, chatToken, unknownTracker, ChatStates} = require(path.join(ROOT, 'lib', 'chat-state.js'));
 const modelCommand = require(path.join(ROOT, 'lib', 'model-command.js'));
 // Everything below assumes the host is configured. When it is not, say which
@@ -22,10 +22,10 @@ function loadStartupConfig() {
   if (!platform || typeof platform !== 'object') {
     throw new Error('平台配置里没有 qq 这一段。加上 {"qq": {"appid_file": ..., "secret_file": ..., "user_openid_file": ..., "session_dir": ...}}，字段说明见 docs/deployment.md 第 3 节。');
   }
-  const readCredential = (file, what) => {
+  const readLegacy = (file, what) => {
     if (!file) throw new Error(`qq 配置缺 ${what} 文件路径。`);
     try {
-      const value = fs.readFileSync(validateCredentialPath(paths.agentDir,file), 'utf8').trim();
+      const value = readCredential(paths.agentDir,file).trim();
       if (!value) throw new Error(`文件是空的`);
       return value;
     } catch (error) {
@@ -34,16 +34,16 @@ function loadStartupConfig() {
   };
   if (platform.credentials_file) {
     let credentials;
-    try { credentials = JSON.parse(fs.readFileSync(validateCredentialPath(paths.agentDir,platform.credentials_file), 'utf8')); }
+    try { credentials = JSON.parse(readCredential(paths.agentDir,platform.credentials_file)); }
     catch { throw new Error('QQ 凭据文件无法读取，请在 Pi 本机终端重新运行 /qq。'); }
     if (![credentials.appid, credentials.secret, credentials.owner].every(v => typeof v === 'string' && v.trim())) throw new Error('QQ 凭据不完整，请在 Pi 本机终端重新运行 /qq。');
     return {config:platform, appId:credentials.appid.trim(), secret:credentials.secret.trim(), owner:credentials.owner.trim()};
   }
   return {
     config: platform,
-    appId: readCredential(platform.appid_file, 'AppID'),
-    secret: readCredential(platform.secret_file, 'AppSecret'),
-    owner: readCredential(platform.user_openid_file, 'owner openid'),
+    appId: readLegacy(platform.appid_file, 'AppID'),
+    secret: readLegacy(platform.secret_file, 'AppSecret'),
+    owner: readLegacy(platform.user_openid_file, 'owner openid'),
   };
 }
 
@@ -70,6 +70,9 @@ try {
 }
 const ACCESS = require(path.join(ROOT, 'shared', 'access.json'));
 const accessRequests = new Map();
+const accessCooldown = new Map();
+const accessTimes = [];
+let notifying = 0;
 const inlineConfig = Boolean(process.env.PI_BRIDGE_CONFIG);
 let token, expires = 0, session, seq = null, ws, heartbeat, ack = true;
 const seen = new Map();
@@ -232,7 +235,7 @@ const builtinCommand = require('../lib/builtin-command');
 const HELP_TEXT = [...COMMANDS.filter(c => c.help).map(c => `${c.name} ${c.help}`), ...builtinCommand.helpLines()].join('\n');
 const BUSY_TEXT = REPLIES.busy;
 // Environment overrides the launcher understands; anything else is not forwarded.
-const BRIDGE_ENV = ['PI_MODEL_ENDPOINTS', 'PI_DEFAULT_PROVIDER', 'PI_DEFAULT_MODEL', 'PI_MODEL_STATE_FILE', 'PI_BRIDGE_CONFIG'];
+const BRIDGE_ENV = ['PI_MODEL_ENDPOINTS', 'PI_DEFAULT_PROVIDER', 'PI_DEFAULT_MODEL', 'PI_MODEL_STATE_FILE', 'PI_BRIDGE_CONFIG', 'PI_PLATFORM_CONFIG', 'PI_AGENT_DIR', 'PI_BRIDGE_STATE_DIR'];
 const APPROVAL_HINT = APPROVAL.label + '\n';
 // The only requests that wait for a human. Everything else Pi sends is either a
 // notify (shown as text) or a one-way decoration for a TUI this channel does not
@@ -246,6 +249,7 @@ const INTERACTIVE_METHODS = new Set(APPROVAL.interactive_methods);
 const keepAliveAgent = new httpsClient.Agent({keepAlive:true, maxSockets:8, keepAliveMsecs:30000});
 function request(url, options={}) {
   const body = options.body;
+  let deadline;
   return new Promise((resolve, reject) => {
     const target = new URL(url);
     const req = httpsClient.request({
@@ -255,7 +259,14 @@ function request(url, options={}) {
     }, res => {
       let raw = '';
       res.setEncoding('utf8');
-      res.on('data', chunk => { raw += chunk; });
+      let bytes = 0;
+      res.on('error',reject);
+      res.on('aborted',()=>reject(Error('response aborted')));
+      res.on('data', chunk => {
+        bytes += require('node:buffer').Buffer.byteLength(chunk);
+        if (bytes > 1024 * 1024) { reject(Error('response too large')); req.destroy(); return; }
+        raw += chunk;
+      });
       res.on('end', () => {
         if (res.statusCode < 200 || res.statusCode >= 300) return reject(new Error('HTTP ' + res.statusCode));
         try { resolve(JSON.parse(raw)); } catch { reject(new Error('Invalid JSON')); }
@@ -263,10 +274,11 @@ function request(url, options={}) {
     });
     req.on('error', reject);
     req.on('timeout', () => req.destroy(new Error('timeout')));
+    deadline = setTimeout(()=>{reject(Error('timeout')); req.destroy();},20000);
     // Never log the body: it can carry a token or message text.
     if (body) req.write(body);
     req.end();
-  });
+  }).finally(()=>clearTimeout(deadline));
 }
 const http = request;
 // The TLS session and DNS entry for the API host are refreshed while idle so the
@@ -334,9 +346,8 @@ async function reply(msg, text) {
 // active-message permission; failure is reported, never silently dropped.
 async function notifyActive(text, to) {
   const auth = await getToken();
-  // A reminder goes to the chat that created it; without a chat it is the owner,
-  // which is the single-account case and the shape an old unit file still has.
-  const url = 'https://api.bot.qq.com/v2/users/' + encodeURIComponent(to || owner) + '/messages';
+  if (!to || !users.includes(to)) throw Error('invalid recipient');
+  const url = 'https://api.bot.qq.com/v2/users/' + encodeURIComponent(to) + '/messages';
   // An active message has no msg_id to answer with, so it stays a single message:
   // the same clamp drops the tail and says so instead of cutting mid-sentence.
   return http(url, {method:'POST',headers:{Authorization:'QQBot '+auth,'Content-Type':'application/json'},body:JSON.stringify({msg_type:0,content:fitOne(text)})});
@@ -344,22 +355,30 @@ async function notifyActive(text, to) {
 
 async function requestAccess(d, id) {
   if (typeof id !== 'string' || !id || id.length > 128 || /[\s\p{C}]/u.test(id)) return;
-  unknownAccount(id);
-  reply(d, ACCESS.denied).catch(() => console.error('[qq] 权限提示发送失败'));
   const now = Date.now();
   for (const [key, entry] of accessRequests) {
     if (entry.until <= now) accessRequests.delete(key);
   }
-  if (accessRequests.has(id) || accessRequests.size >= ACCESS.limit) return;
+  for (const [key, until] of accessCooldown) if (until <= now) accessCooldown.delete(key);
+  while (accessTimes.length && accessTimes[0] <= now - ACCESS.window_seconds * 1000) accessTimes.shift();
+  if (accessCooldown.has(id) || accessRequests.size >= ACCESS.limit ||
+      accessTimes.length >= ACCESS.burst || notifying >= ACCESS.burst) return;
+  accessTimes.push(now);
+  accessCooldown.set(id, now + ACCESS.minutes * 60000);
+  unknownAccount(id);
   const code = crypto.randomBytes(6).toString('hex');
   const prompt = ACCESS.prompt.replaceAll('{code}', code).replace('{minutes}', ACCESS.minutes).replace('{id}', () => id);
   const entry = {code, until:now + ACCESS.minutes * 60000, prompt};
   accessRequests.set(id, entry);
-  try { await notifyActive(prompt, owner); }
+  notifying++;
+  try {
+    await reply(d, ACCESS.denied).catch(() => console.error('[qq] 权限提示发送失败'));
+    await notifyActive(prompt, owner);
+  }
   catch {
     console.error('[qq] 请检查主动消息权限，主用户下次私聊时补发申请');
     entry.retry = true;
-  }
+  } finally { notifying--; }
 }
 
 async function decideAccess(d, text) {
@@ -368,7 +387,7 @@ async function decideAccess(d, text) {
   const request = code && !extra.length && [...accessRequests].find(([, item]) => item.code === code && Date.now() < item.until);
   if (!request) return reply(d, ACCESS.expired);
   const [id, entry] = request;
-  entry.code = null;
+  accessRequests.delete(id);
   if (action === '/deny') return reply(d, ACCESS.rejected.replace('{id}', () => id));
   if (inlineConfig) return reply(d, ACCESS.inline);
   try {
@@ -376,7 +395,7 @@ async function decideAccess(d, text) {
       timeout:10000, env:{PI_PLATFORM_CONFIG:paths.platformConfig, ACCESS_OWNER:owner, ACCESS_ACCOUNT:id},
     });
   } catch {
-    accessRequests.delete(id);
+    accessCooldown.delete(id);
     console.error('[qq] 添加账号失败，请检查配置、主用户和写入权限');
     return reply(d, ACCESS.failed);
   }
@@ -410,15 +429,9 @@ class Pi {
     // from BRIDGE_ENV below. HOME stays as given so Pi finds its own agent dir.
     const env={HOME:process.env.HOME||'/root',PATH:process.env.PATH||'/usr/local/bin:/usr/bin:/bin',LANG:process.env.LANG||'C.UTF-8',PI_APPROVAL_HOST_READY:'1'};
     for (const key of BRIDGE_ENV) if (process.env[key] !== undefined) env[key]=process.env[key];
-    // Only several accounts need their own session directory: a single-account setup
-    // keeps the old flat layout, including its existing conversation.
-    if (users.length > 1) {
-      env.PI_CHAT_USER = chatToken(this.chat);
-      // A second variable for a different purpose: `PI_CHAT_USER` names the session
-      // directory and may be a digest, while a scheduled reminder has to be sent to
-      // the openid itself. Two names keep the two uses from being confused.
-      env.PI_CHAT_ID = String(this.chat);
-    }
+    env.PI_CHAT_USER = chatToken(this.chat);
+    env.PI_CHAT_ID = String(this.chat);
+    env.PI_REMINDER_BOT = appId;
     this.proc=spawn(paths.node,args,{cwd:ROOT,env,stdio:['pipe','pipe','ignore']});
     const proc=this.proc;
     readline.createInterface({input:proc.stdout,crlfDelay:Infinity}).on('line',line=>{
@@ -576,7 +589,8 @@ async function systemStatus() {
 }
 // Attachments are stored locally and referenced by path; Pi receives a text
 // prompt because its RPC accepts images only.
-const httpClient = require('http');
+const {pipeline} = require('node:stream/promises');
+const {Transform} = require('node:stream');
 const uploadsDir = paths.uploadsFor('qq');
 // Two different caps, because they answer different questions.
 //
@@ -628,24 +642,29 @@ function mediaKind(contentType) {
 }
 const MEDIA_EXT = {image: '.jpg', video: '.mp4', voice: '.ogg', file: ''};
 
-function downloadTo(url, target, limitBytes) {
-  return new Promise((resolve, reject) => {
-    const client = url.startsWith('https:') ? httpsClient : httpClient;
-    const req = client.get(url, {timeout: 60000}, res => {
-      if (res.statusCode !== 200) { res.resume(); return reject(new Error('HTTP ' + res.statusCode)); }
-      let size = 0;
-      const out = fs.createWriteStream(target);
-      res.on('data', chunk => {
-        size += chunk.length;
-        if (size > limitBytes) { req.destroy(); out.destroy(); reject(new Error('too large')); }
-      });
-      res.pipe(out);
-      out.on('finish', () => out.close(() => resolve(size)));
-      out.on('error', reject);
+async function downloadTo(url, target, limitBytes) {
+  const parsed = new URL(url);
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) throw Error('invalid URL');
+  const file = await fs.promises.open(target, 'wx', 0o600);
+  let req, timer, response;
+  try {
+    response = await new Promise((resolve, reject) => {
+      req = httpsClient.get(url, {timeout:60000}, resolve);
+      req.on('error', error => { response?.destroy(error); reject(error); });
+      timer = setTimeout(() => req.destroy(Error('timeout')), 60000);
     });
-    req.on('timeout', () => req.destroy(new Error('timeout')));
-    req.on('error', reject);
-  });
+    if (response.statusCode !== 200) throw Error('download failed');
+    const cap = new Transform({transform(chunk, encoding, done) {
+      limitBytes -= chunk.length;
+      if (limitBytes < 0) return done(Error('too large'));
+      done(null, chunk);
+    }});
+    await pipeline(response, cap, file.createWriteStream());
+  } catch (error) {
+    response?.destroy();
+    await fs.promises.unlink(target).catch(()=>console.error('[qq] 清理未完成附件失败'));
+    throw error;
+  } finally { clearTimeout(timer); await file.close(); }
 }
 
 // Free space is measured on the filesystem the file lands on. Uploads can sit on
@@ -654,36 +673,45 @@ function downloadTo(url, target, limitBytes) {
 // comes from the nearest ancestor that does -- that is the filesystem it will be
 // created on.
 //
-// A statfs that fails for another reason reports no limit instead of refusing: the
-// refusal wording promises a full disk, which is not what happened, and the write
-// that follows fails with the real cause.
 function freeBytes(dir) {
   for (let target = dir; ; target = path.dirname(target)) {
     try {
       const stat = fs.statfsSync(target);
       return stat.bavail * stat.bsize;
     } catch (err) {
-      if (err.code !== 'ENOENT' || path.dirname(target) === target) return Infinity;
+      if (err.code !== 'ENOENT' || path.dirname(target) === target) return 0;
     }
   }
 }
 
 async function receiveAttachment(att) {
+  // Serialize the budget check and stream across both bridges. Never block the gateway.
+  let fd;
+  try {
+    fs.mkdirSync(uploadsDir, {recursive:true,mode:0o700});
+    fd=fs.openSync(path.dirname(uploadsDir),fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);
+    require('node:child_process').execFileSync('/usr/bin/flock',['-n','3'],{stdio:['ignore','ignore','pipe',fd]});
+    return await receiveLocked(att);
+  } catch {
+    console.error('[qq] 无法锁定附件目录');
+    return {reason:REPLIES.upload_busy};
+  } finally { if(fd!==undefined) fs.closeSync(fd); }
+}
+
+async function receiveLocked(att) {
   const declared = Number(att.size || 0);
   if (declared > MAX_MEDIA_BYTES) return {reason: '文件太大，无法接收。'};
   const free = freeBytes(uploadsDir);
-  if (free - declared < MIN_FREE_BYTES) return {reason: REPLIES.disk_full};
+  const budget = Math.min(MAX_MEDIA_BYTES, free - MIN_FREE_BYTES);
+  if (!Number.isFinite(budget) || budget <= 0 || budget < declared) return {reason: REPLIES.disk_full};
   if (!att.url) return {reason: '拿不到这个文件，请重发一次。'};
-  fs.mkdirSync(uploadsDir, {recursive: true});
   const kind = mediaKind(att.content_type);
   const ext = (att.filename && path.extname(att.filename)) || MEDIA_EXT[kind];
-  const safeName = String(att.filename || ('file-' + Date.now())).replace(/[^\w.-]/g, '_').replace(/\.[^.]*$/, '').slice(0, 80);
-  const target = path.join(uploadsDir, safeName + ext);
+  const target = path.join(uploadsDir, crypto.randomUUID() + (/^\.[a-z0-9]{1,12}$/i.test(ext) ? ext : '.bin'));
   try {
-    await downloadTo(att.url, target, MAX_MEDIA_BYTES);
+    await downloadTo(att.url, target, budget);
   } catch (err) {
-    try { fs.rmSync(target, {force: true}); } catch {}
-    console.error('Attachment download failed: ' + (err && err.message ? err.message.slice(0, 30) : 'error'));
+    console.error('[qq] 附件下载失败，请检查网络和大小后重发');
     return {reason: '下载失败，可能是链接过期或文件太大，请重发一次。'};
   }
   return {path: target};
@@ -828,19 +856,23 @@ async function connect() {
     else if(p.op===9){session=null;seq=null;ws.close();}
     else if(p.t==='READY'){session=p.d.session_id;console.log('QQ gateway ready');}
     else if(p.t==='RESUMED') console.log('QQ gateway resumed');
-    else if(p.t==='C2C_MESSAGE_CREATE') {
-      const d=p.d, text=(d?.content||'').trim(), word=text.toLowerCase();
-      // Parsed once: the helper is pure today, and calling it in both the branch
-      // test and the body let the two disagree the moment it gains any state.
-      const scheduleCommand=scheduleFromText(text);
-      // Parsed once: the branch test and the body must agree, and re-parsing in the
-      // body is how they come to disagree after an edit.
-      const confirmation=parseConfirmation(text);
+    else if(p.t==='C2C_MESSAGE_CREATE' && !process.argv?.includes('--probe')) {
+      const d=p.d;
       if (!d || !d.id) return;
       if (seen.has(d.id)) return;
       seen.set(d.id, Date.now()); if (seen.size > 1000) seen.delete(seen.keys().next().value);
       const sender = d.author?.user_openid;
+      let current;
+      try {
+        const live=loadStartupConfig();
+        if(live.owner!==owner || live.appId!==appId || live.secret!==secret) return;
+        current=allowedUsers(live.config,owner,'qq');
+      } catch { console.error('[qq] 无法复核授权，已拒绝请求'); return; }
       if (!users.includes(sender)) return requestAccess(d, sender).catch(()=>console.error('[qq] 申请发送失败'));
+      if (!current.includes(sender)) return;
+      const text=typeof d.content==='string'?d.content.trim():'', word=text.toLowerCase();
+      const scheduleCommand=text.length<=4096?scheduleFromText(text):null;
+      const confirmation=parseConfirmation(text);
       if (/^\/(allow|deny)(?:\s|$)/.test(text)) return decideAccess(d, text).catch(()=>console.error('[qq] 授权结果发送失败'));
       if (sender === owner) {
         // 主动消息受限时只能借主用户自己的消息被动回复，不能借申请人的消息 ID。
@@ -1017,14 +1049,14 @@ function scheduleConnect(attempt = 0) {
     catch { console.error('Gateway connection failed'); scheduleConnect(attempt + 1); }
   }, delay);
 }
-// A scheduled unit runs this same file with --notify and PI_NOTIFY_TEXT, so the
-// sender is the bridge itself rather than a second implementation.
-if (typeof module !== 'undefined' && typeof require !== 'undefined' && require.main === module && process.argv.includes('--notify') && process.env.PI_NOTIFY_TEXT) {
-  // A scheduled reminder carries the chat that asked for it, so it does not ring in
-  // the owner's window; without one it is the single-account case.
-  notifyActive(process.env.PI_NOTIFY_TEXT, process.env.PI_NOTIFY_CHAT)
+if (typeof module !== 'undefined' && require.main === module && process.argv.includes('--notify')) {
+  Promise.resolve().then(()=>{
+    const {text,chat,bot}=JSON.parse(fs.readFileSync(path.join(process.env.CREDENTIALS_DIRECTORY,'reminder'),'utf8'));
+    if(bot!==appId || typeof text!=='string' || !users.includes(chat)) throw Error('invalid recipient');
+    return notifyActive(text,chat);
+  })
     .then(()=>process.exit(0))
-    .catch(err=>{ console.error('Scheduled send failed: ' + (err && err.message ? err.message.slice(0, 20) : 'error')); process.exit(1); });
+    .catch(()=>{ console.error('[qq] 无法发送提醒，请核对收件人并重新创建'); process.exit(1); });
 } else {
   connect().catch(()=>{ console.error('Startup failed'); scheduleConnect(0); });
 }

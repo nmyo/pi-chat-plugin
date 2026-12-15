@@ -261,7 +261,9 @@ class InitWritesSkeletons(CliContract):
         settings = json.loads(self.config.read_text(encoding='utf-8'))
         self.assertEqual(settings['telegram']['user_id'], 424242)
 
+        old = self.config.stat().st_ino
         self.cli('init', '--force', '--json')
+        self.assertNotEqual(old, self.config.stat().st_ino, 'replace the complete file atomically')
         rewritten = json.loads(self.config.read_text(encoding='utf-8'))
         self.assertNotEqual(rewritten['telegram']['user_id'], 424242)
 

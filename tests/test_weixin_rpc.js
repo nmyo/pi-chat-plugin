@@ -50,10 +50,10 @@ test('a builtin command answer comes back raw and keeps the child', async () => 
 });
 test('denial rejects the pending approval', async () => {
  const proc=child(), input=[]; proc.stdin.on('data',x=>input.push(JSON.parse(String(x))));
- const pi=new WeixinPi({spawn:()=>proc,sendApproval:async()=>{}});
+ const sent=[]; const pi=new WeixinPi({spawn:()=>proc,sendApproval:async t=>sent.push(t)});
  const result=pi.ask('do work'); await tick();
  proc.stdout.write(JSON.stringify({type:'extension_ui_request',method:'confirm',id:'deny',title:'需要你确认的操作（以 root 权限执行）',message:'操作详情'})+'\n');
- await tick(); assert.equal(pi.decide('拒绝'),true); await tick();
+ await tick(); assert.equal(pi.decide(sent[0].match(/拒绝 [0-9a-f]{12}/)[0]),true); await tick();
  assert.ok(input.some(e=>e.type==='extension_ui_response' && e.id==='deny' && e.confirmed===false));
  proc.stdout.write(JSON.stringify({type:'agent_settled'})+'\n'); await result; pi.close();
 });
@@ -62,7 +62,7 @@ test('approval waits for owner decision and writes confirmation', async () => {
  const pi = new WeixinPi({spawn:()=>proc,sendApproval:async text=>sent.push(text)});
  const result = pi.ask('do work'); await tick();
  proc.stdout.write(JSON.stringify({type:'extension_ui_request',method:'confirm',id:'a',title:'需要你确认的操作（以 root 权限执行）',message:'操作详情'})+'\n');
- await tick(); assert.match(sent[0],/操作详情/); assert.equal(pi.decide('同意'),true); await tick();
+ await tick(); assert.match(sent[0],/操作详情/); assert.equal(pi.decide('同意'),false); assert.equal(pi.decide(sent[0].match(/同意 [0-9a-f]{12}/)[0]),true); await tick();
  assert.ok(input.some(e=>e.type==='extension_ui_response' && e.id==='a' && e.confirmed));
  proc.stdout.write(JSON.stringify({type:'agent_settled'})+'\n'); await result; pi.close();
 });

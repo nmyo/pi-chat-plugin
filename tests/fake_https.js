@@ -17,6 +17,11 @@ function makeHttps(handler) {
         // the response straight to disk, so it needs `pipe` and raw chunks rather
         // than a stringified body.
         const binary = Buffer.isBuffer(payload);
+        if (binary) {
+          const res = require('node:stream').Readable.from([payload]);
+          res.statusCode = status;
+          return onResponse(res);
+        }
         // A response's body is delivered as chunks, the way a socket delivers them:
         // Buffers split every 64KB for a file download, one stringified chunk for a
         // JSON API reply. Stringifying a 21MB image produced a 44MB JSON string and

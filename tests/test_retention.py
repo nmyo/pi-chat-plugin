@@ -57,6 +57,44 @@ class Sweep(unittest.TestCase):
         os.utime(path, (stamp, stamp))
         return path
 
+    def test_directory_links_never_expand_the_sweep(self):
+        target = self.old_file(self.root / 'private' / 'qq' / 'keep', 40)
+        (self.root / 'uploads').symlink_to(self.root / 'private')
+        (self.root / 'trash').symlink_to(target.parent)
+        self.assertEqual(retention.sweep(self.root).removed, 0)
+        self.assertTrue(target.exists())
+
+    def test_documented_backup_stops_on_invalid_policy(self):
+        import subprocess
+        import tarfile
+        repo = Path(__file__).resolve().parents[1]
+        doc = (repo / 'docs/deployment.md').read_text()
+        snippet = doc.split('### 单一真相源', 1)[1].split('```bash', 1)[1].split('```', 1)[0]
+        archive = self.root / 'archive.tar.gz'
+        source = self.root / 'data'
+        custom = source / 'custom media'
+        custom.mkdir(parents=True)
+        (custom / 'private').touch()
+        (source / 'keep').touch()
+        def run(upload):
+            return subprocess.run(['bash', '-c', 'TARGETS=("$1")\n' + snippet, 'backup', str(source).lstrip('/')],
+                env=dict(os.environ, BRIDGE=str(repo), OUT=str(archive), PI_BRIDGE_UPLOADS_DIR=str(upload)),
+                capture_output=True, timeout=10).returncode
+        self.assertNotEqual(run('../bad'), 0)
+        self.assertFalse(archive.exists())
+        self.assertEqual(run(custom), 0)
+        with tarfile.open(archive) as backup:
+            self.assertEqual([Path(n).name for n in backup.getnames()], ['data', 'keep'])
+
+    def test_custom_uploads_are_swept_and_excluded(self):
+        from unittest.mock import patch
+        uploads = self.root / 'media cache'
+        target = self.old_file(uploads / 'qq' / 'item', 40)
+        with patch.dict(os.environ, PI_BRIDGE_UPLOADS_DIR=str(uploads)):
+            self.assertIn(str(uploads).lstrip('/'), retention.exclusion_patterns())
+        self.assertEqual(retention.sweep(self.root / 'state', uploads=uploads).removed, 1)
+        self.assertFalse(target.exists())
+
     def test_expired_upload_is_removed(self):
         target = self.old_file(self.root / 'uploads' / 'telegram' / 'a.jpg', 40)
         result = retention.sweep(self.root, days=30)

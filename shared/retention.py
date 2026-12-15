@@ -39,7 +39,14 @@ def exclusion_patterns():
     A single `*/<name>` is enough. GNU tar drops the directory and everything under
     it; `*/<name>/*` would leave an empty directory in the archive instead.
     """
-    return [f'*/{name}' for name in SWEPT_DIRS]
+    patterns = [f'*/{name}' for name in SWEPT_DIRS]
+    custom = os.environ.get('PI_BRIDGE_UPLOADS_DIR')
+    if custom:
+        from glob import escape
+        if not Path(custom).is_absolute() or any(c in custom for c in '\r\n\\') or '..' in Path(custom).parts or not Path(custom).name:
+            raise ValueError('上传目录必须使用规范绝对路径')
+        patterns.append(escape(str(Path(custom)).lstrip('/')))
+    return patterns
 
 
 def retention_days(environ=None):
@@ -80,6 +87,9 @@ def _swept_roots(root):
     for dirpath, dirnames, _ in os.walk(root):
         for name in list(dirnames):
             path = Path(dirpath) / name
+            if path.is_symlink():
+                dirnames.remove(name)
+                continue
             if name in ('trash', '.trash'):
                 yield path
                 dirnames.remove(name)
@@ -93,24 +103,7 @@ def _swept_roots(root):
                     continue
 
 
-def _files_in(directory):
-    """Regular files directly inside `directory`, never following a symlink."""
-    try:
-        entries = list(directory.iterdir())
-    except OSError:
-        return
-    for entry in entries:
-        try:
-            # `is_file` follows symlinks, so check the link itself first: a link out
-            # of the swept directory must not delete something outside it.
-            if entry.is_symlink() or not entry.is_file():
-                continue
-        except OSError:
-            continue
-        yield entry
-
-
-def sweep(root, *, days=None, now=None):
+def sweep(root, *, days=None, now=None, uploads=None):
     """Remove files older than `days` from the swept directories.
 
     Only regular files are removed. An empty directory is left in place: the bridge
@@ -124,22 +117,36 @@ def sweep(root, *, days=None, now=None):
     cutoff = (time.time() if now is None else now) - days * 86400
     result = Result()
     root = Path(root)
-    if not root.is_dir():
-        return result
-    for directory in _swept_roots(root):
-        for entry in _files_in(directory):
-            try:
-                stat = entry.stat()
-                if stat.st_mtime >= cutoff:
+    import stat as filemode
+    directories = set(_swept_roots(root)) if root.is_dir() and not root.is_symlink() else set()
+    if uploads is not None:
+        directories.update(Path(uploads) / platform for platform in ('telegram', 'qq'))
+    for directory in directories:
+        # Pin every component, including custom mount points, before unlinking by name.
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        fd = os.open('/', flags)
+        try:
+            for part in directory.absolute().parts[1:]:
+                if part == '..':
+                    raise ValueError('清理目录不能包含上级路径')
+                child = os.open(part, flags, dir_fd=fd)
+                os.close(fd)
+                fd = child
+            for name in os.listdir(fd):
+                try:
+                    stat = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                    if not filemode.S_ISREG(stat.st_mode) or stat.st_mtime >= cutoff:
+                        continue
+                    os.unlink(name, dir_fd=fd)
+                except OSError:
                     continue
-                entry.unlink()
-            except FileNotFoundError:
-                continue
-            except OSError:
-                continue
-            result.removed += 1
-            result.freed += stat.st_size
-            result.paths.append(str(entry))
+                result.removed += 1
+                result.freed += stat.st_size
+                result.paths.append(str(directory / name))
+        except OSError:
+            continue
+        finally:
+            os.close(fd)
     return result
 
 
@@ -166,7 +173,7 @@ def main(argv=None):
     from lib.config import config
 
     days = retention_days()
-    result = sweep(config.state_dir, days=days)
+    result = sweep(config.state_dir, days=days, uploads=config.uploads_dir)
     if result.removed:
         print(f'removed {result.removed} file(s), {result.freed} bytes older than {days} days')
         for path in result.paths:

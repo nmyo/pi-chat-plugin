@@ -21,6 +21,9 @@ async function login({file,api,print,input,onLink,replace=false,signal,expiresIn
  let qr; try {qr=await api.beginLogin(signal);} catch(error) {if(signal?.aborted) throw cancelled();throw error;}
  if(signal?.aborted) throw cancelled();
  if(!qr.qrcode || !qr.qrcode_img_content) throw Error('服务未返回登录二维码');
+ const link=qr.qrcode_img_content;
+ if(typeof link!=='string'||link.length>4096||/[\s\p{C}\\]/u.test(link)||!/^https:\/\//i.test(link)) throw Error('微信扫码链接无效，请重新申请');
+ trustedBase(link);
  print(`请用微信打开并扫描：${qr.qrcode_img_content}`);
  if(onLink) onLink(qr.qrcode_img_content);
  let base='https://ilinkai.weixin.qq.com',code; const deadline=now()+expiresIn;

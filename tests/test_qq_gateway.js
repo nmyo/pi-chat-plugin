@@ -756,6 +756,7 @@ const tick = () => new Promise(r=>setTimeout(r,20));
     send2('again', 'again', 'stranger');
     send2('forged', allow, 'guest'); await new Promise(r=>setTimeout(r,100));
     assert.equal(requests().length, 1);
+    assert.ok(!replies.some(r=>r.msg_id==='again'), 'duplicate denied messages consume no sends');
     assert.ok(replies.some(r => r.msg_id === 'forged' && r.content.includes('主用户')));
     assert.equal(siblings.length, 1, 'an unlisted account does not start a child');
     assert.ok(rejectedLogs.some(l => l.includes('忽略未授权账号 stranger')), 'the id is logged so it can be added');
@@ -830,6 +831,9 @@ const tick = () => new Promise(r=>setTimeout(r,20));
     send2('granted', 'hi', 'stranger'); await new Promise(r=>setTimeout(r,150));
     assert.equal(siblings.at(-1).env.PI_CHAT_ID,'stranger');
     settle(siblings.at(-1));
+    fs.writeFileSync(multiPath,JSON.stringify({qq:{...qqConfig.qq,user_ids:['guest']}}));
+    send2('revoked', 'after-revocation', 'stranger'); await tick();
+    assert.ok(!siblings.at(-1).written.includes('after-revocation'));
     console.log('QQ multi-user isolation passed');
   }
   const errorLogs=[]; const originalError=console.error; console.error=(...args)=>errorLogs.push(args.map(String).join(' '));

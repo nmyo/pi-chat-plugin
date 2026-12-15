@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, realpathSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { join } from 'node:path';
+import { join, resolve, dirname, basename } from 'node:path';
 
 // This is an application-level gate, not an OS privilege boundary. It must
 // only be deployed together with an authenticated approval-capable RPC host.
@@ -110,10 +110,36 @@ function leaksEnvironment(command: string): boolean {
   return /(^|[\s;&|(])(printenv|env)\b(?!\s*\|)/.test(command) || /\/proc\/\w+\/environ/.test(command);
 }
 
-function credentialRisk(toolName: string, input: Record<string, unknown>): string | undefined {
+function actualPath(value: string, cwd: string): string {
+  if (/^@|^file:\/\/|[\\\u00A0\u2000-\u200A\u202F\u205F\u3000]/.test(value)) throw Error('请使用普通文件路径');
+  let current = resolve(cwd, value.replace(/^~(?=\/)/,process.env.HOME || '~'));
+  const suffix: string[] = [];
+  for (;;) {
+    try {
+      lstatSync(current);
+      break;
+    } catch (error: any) {
+      if (error.code !== 'ENOENT' || dirname(current) === current) throw error;
+      suffix.unshift(basename(current));
+      current = dirname(current);
+    }
+  }
+  return join(realpathSync(current), ...suffix);
+}
+
+function credentialRisk(toolName: string, input: Record<string, unknown>, cwd: string): string | undefined {
   const texts = Object.values(input).filter((value): value is string => typeof value === 'string');
-  const pathText = typeof input.path === 'string' ? input.path.replace(/\\/g, '/') : '';
-  const hitsSecretPath = SECRET_PATHS.some((p) => pathText.includes(p)) || SECRET_NAME.test(pathText);
+  const pathText = typeof input.path === 'string' ? input.path : '';
+  let hitsSecretPath = SECRET_PATHS.some(p=>pathText.includes(p)) || SECRET_NAME.test(pathText);
+  if (pathText && ['read','write','edit','grep','glob','find','ls'].includes(toolName)) {
+    try {
+      const target = actualPath(pathText,cwd);
+      const credentials = actualPath(join(AGENT_DIR,'chat-bridge','credentials'),cwd);
+      hitsSecretPath ||= SECRET_NAME.test(target) || target===credentials || target.startsWith(credentials+'/') ||
+        target.includes('/chat-bridge/credentials/') || target.endsWith('/chat-bridge/credentials');
+      if (hitsSecretPath || pathText.split('/').includes('..')) return '拒绝访问。';
+    } catch { return '路径无法安全解析，请检查目录或符号链接。'; }
+  }
   if (toolName === 'read') {
     if (hitsSecretPath) return '拒绝访问。';
     return undefined;
@@ -141,49 +167,6 @@ function credentialRisk(toolName: string, input: Record<string, unknown>): strin
   return undefined;
 }
 
-// Only deletions are reviewed. Everything else runs directly; the platform user
-// accepted that trade-off, so this list stays deliberately narrow.
-export const DELETE_PATTERNS: RegExp[] = [
-  /(^|[\s;&|(])rm\b/,
-  /(^|[\s;&|(])rmdir\b/,
-  /(^|[\s;&|(])shred\b/,
-  /(^|[\s;&|(])unlink\b/,
-  /(^|[\s;&|(])find\b[^\n]*\s-delete\b/,
-  /(^|[\s;&|(])truncate\b/,
-  /(^|[\s;&|(])git\s+clean\b/,
-  /\bDROP\s+(TABLE|DATABASE)\b/i,
-];
-
-// `>` into a path that already exists destroys its contents, which is the same
-// loss as `rm`. Creating a file is the ordinary way to write scratch output, so
-// the target's existence — not the presence of `>` — is what decides. Appending
-// (`>>`) and discarding (`2>`, `&>`, `/dev/*`) keep whatever was there.
-//
-// A redirect target is resolved against the Pi child's cwd, which is the
-// configured work_dir: that is where the shell will write it. `2>`/`1>` keep a
-// digit before the operator and are not modelled, because those are diagnostics
-// fingers into a log file rather than an intent to destroy it.
-const REDIRECT = /(?:^|[^0-9>])(>>?)\s*(?:"([^"]*)"|'([^']*)'|([^\s;&|<>]+))/g;
-
-export function overwritesExisting(command: string): boolean {
-  for (const match of command.matchAll(REDIRECT)) {
-    const [, operator, quoted, single, bare] = match;
-    if (operator !== '>') continue;
-    const raw = (quoted ?? single ?? bare ?? '').trim();
-    // Devices are not storage: writing to them destroys nothing.
-    if (!raw || raw.startsWith('/dev/')) continue;
-    // A variable or substitution hides the real target, which may be any file
-    // on the machine. Refusing to guess is the only safe answer.
-    if (/[$`]/.test(raw)) return true;
-    const path = raw.startsWith('~/') ? raw.replace('~', process.env.HOME || '~') : raw;
-    const resolved = path.startsWith('/') ? path : `${process.cwd()}/${path}`;
-    try {
-      if (existsSync(resolved)) return true;
-    } catch { /* unreadable path: treat as absent */ }
-  }
-  return false;
-}
-
 // Bound each string field so a long file body or script still yields a readable
 // summary; the operation itself is unchanged.
 export function shorten(input: Record<string, unknown>): Record<string, unknown> {
@@ -196,12 +179,6 @@ export function shorten(input: Record<string, unknown>): Record<string, unknown>
   return out;
 }
 
-function isRisky(toolName: string, input: Record<string, unknown>): boolean {
-  if (toolName !== 'bash') return false;
-  const command = typeof input.command === 'string' ? input.command : '';
-  return DELETE_PATTERNS.some((pattern) => pattern.test(command)) || overwritesExisting(command);
-}
-
 export type Decision =
   | { action: 'allow' }
   | { action: 'refuse'; reason: string }
@@ -210,13 +187,14 @@ export type Decision =
 // The whole policy, as one function. The handler below only carries the side
 // effects (building a summary, asking the user), so the decision can be tested
 // without an extension host.
-export function decide(toolName: string, input: unknown, opts?: { hostReady?: boolean }): Decision {
+export function decide(toolName: string, input: unknown, opts?: { hostReady?: boolean; cwd?: string }): Decision {
   // Disabled until the bridge implements authenticated concurrent replies.
   if (!(opts?.hostReady ?? process.env.PI_APPROVAL_HOST_READY === '1')) {
     return { action: 'refuse', reason: '审批桥接尚未启用，操作已拒绝。' };
   }
   const fields = (input ?? {}) as Record<string, unknown>;
-  const risk = credentialRisk(toolName, fields);
+  const cwd = opts?.cwd || process.cwd();
+  const risk = credentialRisk(toolName, fields, cwd);
   if (risk) return { action: 'refuse', reason: risk };
   // File reads may include credentials and enter the model context.
   if (toolName === 'read') return { action: 'allow' };
@@ -227,11 +205,12 @@ export function decide(toolName: string, input: unknown, opts?: { hostReady?: bo
     const onlyPlainKeys = Object.keys(fields).every((key) => key === 'command' || key === 'timeout');
     if (AUTO_COMMANDS.includes(command.trim()) && onlyPlainKeys) return { action: 'allow' };
   }
-  if (!isRisky(toolName, fields)) return { action: 'allow' };
-  // The reason shows up in the approval prompt, so it names the loss rather than
-  // the mechanism: a redirect into an existing file is not an `rm`, but the file
-  // is gone either way.
-  return { action: 'ask', reason: '删除或覆盖操作需要确认。' };
+  if (toolName === 'bash') return {action:'ask', reason:'执行 Shell 命令需要确认。'};
+  if (toolName === 'write' || toolName === 'edit') {
+    if (typeof fields.path !== 'string' || !fields.path) return {action:'refuse', reason:'没有目标路径。'};
+    if (existsSync(actualPath(fields.path,cwd))) return {action:'ask', reason:'修改已有文件需要确认。'};
+  }
+  return {action:'allow'};
 }
 
 export default function (pi: ExtensionAPI) {
@@ -242,7 +221,7 @@ export default function (pi: ExtensionAPI) {
   // instead of registering handlers that can only refuse.
   if (!process.env.PI_PLATFORM) return;
   pi.on('tool_call', async (event, ctx) => {
-    const decision = decide(event.toolName, event.input);
+    const decision = decide(event.toolName, event.input, {cwd:ctx.cwd});
     if (decision.action === 'allow') return;
     if (decision.action === 'refuse') return { block: true, reason: decision.reason };
     let details: string;

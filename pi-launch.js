@@ -19,9 +19,7 @@ const directPi = !overrides.cli && !settings.common?.cli;
 // scanned bot in one process, so the platform entry has no single session directory
 // and the bridge passes the account's own one in. Nothing else sets this.
 const baseSession = (platform==='weixin' && process.env.PI_SESSION_DIR) || settings[platform]?.session_dir;
-// One Pi child per chat once the bridge allows several accounts: a shared session
-// directory with --continue resumes whichever conversation was written last, which
-// is another person's. A single-account install keeps the old layout untouched.
+// Scope sessions even for one user: a replacement owner must not resume prior history.
 // Only a plain token is accepted, so this cannot address a directory outside it:
 // Telegram ids are numeric, QQ openids and WeChat ids are not, and llm-visible
 // digests are only used when the id needs one (see lib/chat-state.js::chatToken).
@@ -84,7 +82,7 @@ if (process.argv[2] === '--describe') {
     // The extensions read their locations from the environment, so the published
   // package does not depend on one host layout.
   const childEnv = {
-    ...process.env,
+    ...require('./lib/child-env').childEnv(),
     PI_APPROVAL_HOST_READY: '1',
     PI_MODEL_ENDPOINTS: JSON.stringify({...modelEndpoints, ...configuredEndpoints}),
     ...(activeProvider && activeModel ? {PI_DEFAULT_PROVIDER: activeProvider, PI_DEFAULT_MODEL: activeModel} : {}),

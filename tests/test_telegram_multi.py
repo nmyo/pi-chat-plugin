@@ -128,8 +128,12 @@ class AccountsAreIsolated(unittest.TestCase):
             self.assertIn(str(GUEST), [env.get('PI_CHAT_ID') for env in envs],
                           'the reminder address was not passed to the child')
 
-    def test_the_session_directory_is_split_only_when_several_accounts_are_allowed(self):
+    def test_even_a_single_owner_has_a_private_session(self):
         """Both ends of the env var, because a rename on one side is silent."""
+        with MultiGateway(self, guests=()) as gateway:
+            gateway.message(1, 'hello')
+            gateway.wait_prompt()
+            self.assertEqual(RecordingProcess.envs[-1]['PI_CHAT_USER'], str(OWNER))
         self.assertIn('PI_CHAT_USER', TELEGRAM)
         self.assertIn('PI_CHAT_USER', LAUNCH)
         self.assertIn('path.join(baseSession, chatUser)', LAUNCH)
@@ -157,6 +161,12 @@ class AccountsAreIsolated(unittest.TestCase):
             gateway.message(6, 'hi', chat_id=9)
             gateway.wait_prompt()
             self.assertEqual(RecordingProcess.envs[-1]['PI_CHAT_USER'], '9')
+            config_path.write_text(json.dumps(gateway.config))
+            gateway.message(7, 'revoked', chat_id=9)
+            gateway.message(8, '/status')
+            gateway.wait_body(lambda b: b['chat_id'] == OWNER and 'CPU' in b['text'], 3)
+            self.assertNotIn('revoked', FakeProcess.instances[-1].prompts)
+            self.assertEqual(sum('没有权限' in t for t in gateway.sent_to(9)), 1)
 
     def test_expired_access_does_not_grant(self):
         gateway = MultiGateway(self)

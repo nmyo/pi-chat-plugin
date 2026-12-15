@@ -36,6 +36,10 @@ async function poll({ account, cursorPath, api, onMessage, abort, log = () => {}
       let batch;
       try {
         batch = await api.getUpdates(account, cursor, abort.signal);
+        if (!batch || typeof batch !== 'object' || Array.isArray(batch) ||
+            (batch.msgs != null && (!Array.isArray(batch.msgs) || batch.msgs.some(m=>!m || typeof m!=='object' || Array.isArray(m))))) {
+          throw Error('微信批次无效');
+        }
       } catch {
         if (abort.signal.aborted) break;
         log('接收失败，5 秒后重试');

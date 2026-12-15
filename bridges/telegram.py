@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 import base64
+import fcntl
 import json
 import logging
 import os
@@ -19,6 +20,7 @@ sys.path.insert(0, str(ROOT))
 
 from lib.config import config, read_settings
 from lib.access import grant
+from lib.credential_path import validate_credential_path
 from lib import builtin_command, model_command
 from shared import media, telegram_api, update as pi_update
 from shared.approval import Approvals
@@ -86,6 +88,26 @@ USERS = set(_allowed_users(USER_ID))
 # keeps its existing session directory and layout untouched.
 ACCESS = json.loads((ROOT / 'shared/access.json').read_text(encoding='utf-8'))
 access_requests = {}
+access_cooldown = {}
+access_times = []
+access_workers = threading.BoundedSemaphore(ACCESS['burst'])
+
+
+def authorized(account):
+    if type(account) is not int or account not in USERS:
+        return False
+    try:
+        current = read_settings()['telegram']
+        owner = current.get('user_id')
+        if current.get('credentials_file'):
+            with open(validate_credential_path(current['credentials_file']), encoding='utf8') as source:
+                owner = json.load(source)['userId']
+        ids = current.get('user_ids', [])
+        return (type(owner) is int and owner == USER_ID and isinstance(ids, list)
+                and (account == owner or any(type(i) is int and i == account for i in ids)))
+    except Exception as exc:
+        logging.error('无法复核 Telegram 授权，已拒绝请求 (%s)', type(exc).__name__)
+        return False
 # Credential lookup, request shape and chunking live in one module shared with the
 # scheduled sender; TOKEN is only needed to build file download URLs.
 TOKEN = _credential(telegram_api.token, 'bot token',
@@ -110,7 +132,7 @@ api = telegram_api.api
 
 # Environment overrides the launcher understands; anything else is not forwarded.
 BRIDGE_ENV = ('PI_MODEL_ENDPOINTS', 'PI_DEFAULT_PROVIDER',
-              'PI_DEFAULT_MODEL', 'PI_MODEL_STATE_FILE', 'PI_BRIDGE_CONFIG')
+              'PI_DEFAULT_MODEL', 'PI_MODEL_STATE_FILE', 'PI_BRIDGE_CONFIG', 'PI_PLATFORM_CONFIG', 'PI_AGENT_DIR', 'PI_BRIDGE_STATE_DIR')
 
 # Every sentence both bridges can send in the same situation lives in one file, for
 # the same reason the command catalog does: two copies drift, and the drift is only
@@ -295,13 +317,8 @@ class Pi:
         # the bridge's own overrides are added on top.
         env.update(HOME=os.environ.get('HOME', '/root'), PATH=os.environ.get('PATH', '/usr/local/bin:/usr/bin:/bin'),
                    LANG=os.environ.get('LANG', 'C.UTF-8'), PI_APPROVAL_HOST_READY='1')
-        if len(USERS) > 1:
-            # One session directory per chat: --continue on a shared directory resumes
-            # whichever conversation was written last, which would be somebody else's.
-            env['PI_CHAT_USER'] = str(self.chat.chat_id)
-            # The same value for a second purpose: a scheduled reminder is addressed
-            # with this, and unlike a directory name it has to be the real chat id.
-            env['PI_CHAT_ID'] = str(self.chat.chat_id)
+        env['PI_REMINDER_BOT'] = TOKEN.partition(':')[0] if ':' in TOKEN else ''
+        env['PI_CHAT_USER'] = env['PI_CHAT_ID'] = str(self.chat.chat_id)
         args = [config.node, str(ROOT / 'pi-launch.js'), 'telegram']
         self.process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=str(ROOT), env=env, text=True, encoding='utf-8', bufsize=1)
     def discard(self):
@@ -607,22 +624,29 @@ def handle_media(state, kind, value, caption=None, handling=None):
 def free_bytes(directory):
     """Free space on the filesystem `directory` lands on.
 
-    It may not exist yet; the answer then comes from the nearest ancestor that does,
-    which is the filesystem it will be created on. A statvfs that fails for another
-    reason reports no limit instead of refusing: the refusal wording promises a full
-    disk, which is not what happened, and the write that follows names the real cause.
+    The caller creates the directory first; unknown capacity blocks the transfer.
     """
-    path = Path(directory)
-    while True:
-        try:
-            return shutil.disk_usage(str(path)).free
-        except OSError:
-            if path.parent == path:
-                return float('inf')
-            path = path.parent
+    try:
+        return shutil.disk_usage(str(directory)).free
+    except OSError:
+        return 0
 
 
 def receive_media(kind, value):
+    try:
+        UPLOAD_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+        directory = os.open(UPLOAD_DIR.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return receive_locked(kind, value)
+        finally:
+            os.close(directory)
+    except OSError as error:
+        logging.warning('附件目录暂时不可用 (%s)', type(error).__name__)
+        return None, reply('upload_busy')
+
+
+def receive_locked(kind, value):
     """Download an attachment to the uploads directory and return its path.
 
     Size, free space and the Bot API limit are checked before downloading; any
@@ -637,17 +661,33 @@ def receive_media(kind, value):
     size = info.get('file_size') or expected or 0
     if size > MAX_MEDIA_BYTES:
         return None, '这个文件超过了 %dMB，Telegram 不允许机器人下载。请压缩后重发。' % (MAX_MEDIA_BYTES // (1024 * 1024))
-    if free_bytes(UPLOAD_DIR) - size < MIN_FREE_BYTES:
+    budget_start = budget = min(MAX_MEDIA_BYTES, free_bytes(UPLOAD_DIR) - MIN_FREE_BYTES)
+    if budget <= 0 or budget < size:
         return None, reply('disk_full')
-    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    target = UPLOAD_DIR / (info.get('file_unique_id', 'file') + suffix)
-    url = 'https://api.telegram.org/file/bot' + TOKEN + '/' + info['file_path']
+    import tempfile
+    target = None
     try:
-        with urllib.request.urlopen(url, timeout=300) as response, open(target, 'wb') as out:
-            shutil.copyfileobj(response, out, 1024 * 1024)
+        if not re.fullmatch(r'\.[A-Za-z0-9]{1,12}', suffix):
+            suffix = ext
+        url = 'https://api.telegram.org/file/bot' + TOKEN + '/' + info['file_path']
+        with urllib.request.urlopen(url, timeout=300) as response, tempfile.NamedTemporaryFile(
+                dir=UPLOAD_DIR, suffix=suffix, delete=False) as out:
+            target = Path(out.name)
+            while chunk := response.read(65536):
+                budget -= len(chunk)
+                if budget < 0:
+                    raise OverflowError('attachment exceeds budget')
+                out.write(chunk)
+            if getattr(response, 'length', None) not in (None, 0):
+                raise EOFError('incomplete attachment')
     except Exception as exc:
-        target.unlink(missing_ok=True)
+        if target is not None:
+            target.unlink(missing_ok=True)
         logging.error('Media download failed (%s)', type(exc).__name__)
+        if isinstance(exc, OverflowError):
+            if media.kind_of(kind) == 'image' and media.too_large_to_solve(budget_start - budget):
+                return None, media.too_large_reason()
+            return None, reply('disk_full') if budget_start < MAX_MEDIA_BYTES else '文件太大，请压缩后重发。'
         return None, '下载失败，可能是文件太大或链接已过期，请重发一次。'
     return str(target), None
 
@@ -674,7 +714,7 @@ def handle_callback(callback):
     chat_id = (message.get('chat') or {}).get('id')
     # A decision is only accepted from the account whose prompt it was, in the chat
     # that prompt was sent to: forwarding the button to another chat does nothing.
-    if chat_id not in USERS or str((callback.get('from') or {}).get('id')) != str(chat_id):
+    if not authorized(chat_id) or str((callback.get('from') or {}).get('id')) != str(chat_id):
         return
     state = state_for(chat_id)
     callback_id = callback.get('id')
@@ -807,16 +847,30 @@ def unknown_account(account_id):
     for key, (_, until) in list(access_requests.items()):
         if until <= now:
             del access_requests[key]
-    try:
-        send(ACCESS['denied'], account_id)
-    except Exception as error:
-        logging.warning('权限提示发送失败: %s', type(error).__name__)
-    if account_id in access_requests or len(access_requests) >= ACCESS['limit']:
+    for key, until in list(access_cooldown.items()):
+        if until <= now:
+            del access_cooldown[key]
+    access_times[:] = [t for t in access_times if now - t < ACCESS['window_seconds']]
+    if (account_id in access_cooldown or len(access_requests) >= ACCESS['limit']
+            or len(access_times) >= ACCESS['burst'] or not access_workers.acquire(False)):
         return
+    access_times.append(now)
     logging.info('忽略未授权账号 %s', account_id)
     code = secrets.token_hex(6)
-    access_requests[account_id] = (code, now + ACCESS['minutes'] * 60)
-    send(ACCESS['prompt'].format(id=account_id, code=code, minutes=ACCESS['minutes']))
+    access_cooldown[account_id] = now + ACCESS['minutes'] * 60
+    access_requests[account_id] = (code, access_cooldown[account_id])
+
+    def notify():
+        try:
+            for target, body in ((account_id, ACCESS['denied']), (USER_ID, ACCESS['prompt'].format(
+                    id=account_id, code=code, minutes=ACCESS['minutes']))):
+                try:
+                    send(body, target)
+                except Exception as error:
+                    logging.warning('权限提示发送失败: %s', type(error).__name__)
+        finally:
+            access_workers.release()
+    threading.Thread(target=notify, daemon=True).start()
 
 
 def decide_access(chat_id, text):
@@ -833,7 +887,7 @@ def decide_access(chat_id, text):
         send(ACCESS['expired'])
         return True
     # Keep the cooldown even after rejection. A replay must not change a decision.
-    access_requests[account] = (None, until)
+    del access_requests[account]
     if parts[0] == '/deny':
         send(ACCESS['rejected'].format(id=account))
     elif os.environ.get('PI_BRIDGE_CONFIG'):
@@ -843,7 +897,7 @@ def decide_access(chat_id, text):
             grant(config.platform_config, 'telegram', USER_ID, account)
         except Exception as error:
             logging.error('添加账号失败: %s', type(error).__name__)
-            del access_requests[account]
+            access_cooldown.pop(account, None)
             send(ACCESS['failed'])
         else:
             USERS.add(account)
@@ -935,8 +989,9 @@ def main():
                 # operator to fix the wrong thing.
                 if chat.get('type') != 'private' or sender.get('id') != chat_id:
                     continue
-                if chat_id not in USERS:
-                    unknown_account(chat_id)
+                if not authorized(chat_id):
+                    if chat_id not in USERS and authorized(USER_ID):
+                        unknown_account(chat_id)
                     continue
                 text = msg.get('text')
                 if decide_access(chat_id, text):

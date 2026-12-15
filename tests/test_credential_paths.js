@@ -8,6 +8,7 @@ test('bridge rejects outside files and symlinks but accepts private managed file
  const dir=require('../lib/credentials').credentialDirectory(root);
  const good=path.join(dir,'account'); fs.writeFileSync(good,'x',{mode:0o600});
  assert.equal(validateCredentialPath(root,good),good);
+ assert.throws(()=>validateCredentialPath(root,path.dirname(good)+'/nested/../'+path.basename(good)));
  const outside=path.join(root,'outside'); fs.writeFileSync(outside,'x',{mode:0o600});
  assert.throws(()=>validateCredentialPath(root,outside));
  const link=path.join(dir,'link'); fs.symlinkSync(good,link);

@@ -10,7 +10,7 @@ const {WeixinPi}=require('./weixin-rpc');
 const {acquire}=require('./weixin-lock');
 const {poll}=require('./weixin-poll');
 const {readAccounts}=require('../lib/weixin-accounts');
-const {validateCredentialPath}=require('../lib/credentials');
+const {readCredential}=require('../lib/credentials');
 const {unknownTracker, ChatStates}=require('../lib/chat-state');
 const modelCommand=require('../lib/model-command');
 const builtinCommand=require('../lib/builtin-command');
@@ -21,7 +21,7 @@ const ROOT=path.join(__dirname,'..');
 // 是"一个机器人服务的人名单"。所以这里一个账号建一个轮询、一个会话目录、一个子进程
 // 池；配置里有几个账号就起几个，全都跑在同一个进程、同一个 systemd 单元里。
 function openAccount(entry, {api, abort}) {
-  const account=JSON.parse(fs.readFileSync(validateCredentialPath(config.agentDir,entry.account_file),'utf8'));
+  const account=JSON.parse(readCredential(config.agentDir,entry.account_file));
   if(typeof account.owner!=='string' || !account.owner || !account.token || !account.baseUrl) {
     throw Error(`微信账号文件 ${entry.account_file} 不完整，请在本机终端用 /wx 重新扫码绑定。`);
   }
@@ -41,7 +41,7 @@ function openAccount(entry, {api, abort}) {
       const chat={id,busy:false,context:undefined,prompted:false};
       chat.pi=new WeixinPi({
         spawn:()=>{
-          const env={...process.env};
+          const env=require('../lib/child-env').childEnv(true);
           // 这个 bot 的会话目录就写在账号条目里：同一个进程里的另一个 bot 有另一个。
           env.PI_SESSION_DIR=entry.session_dir;
           return spawn(config.node,[path.join(ROOT,'pi-launch.js'),'weixin'],{cwd:ROOT,stdio:['pipe','pipe','ignore'],env});
@@ -88,7 +88,12 @@ function openAccount(entry, {api, abort}) {
   return {
     owner:account.owner,
     // 收消息、存光标、分发。账号之间唯一的共享是这个进程本身。
-    run:()=>poll({account,cursorPath,api,onMessage:handler,abort,log:(message)=>console.error(`[weixin] ${message}`)}),
+    run:()=>poll({account,cursorPath,api,onMessage:async msg=>{
+      const current=readAccounts(readSettings().weixin);
+      if(!current.some(item=>item.account_file===entry.account_file)) return;
+      const saved=JSON.parse(readCredential(config.agentDir,entry.account_file));
+      if(saved.owner===account.owner && saved.token===account.token) await handler(msg);
+    },abort,log:(message)=>console.error(`[weixin] ${message}`)}),
     close:()=>{try {for(const chat of states.all()) chat.pi.close();} finally {release();}},
   };
 }
@@ -115,8 +120,13 @@ async function main({api: injectedApi, abort: injectedAbort} = {}) {
     return;
   }
   console.log(`[weixin] 桥接已启动（${servers.length} 个账号）`);
-  try { await Promise.all(servers.map(server=>server.run())); }
-  finally { for(const server of servers) server.close(); }
+  const loops=servers.map(server=>server.run());
+  try { await Promise.all(loops); }
+  finally {
+    abort.abort();
+    await Promise.allSettled(loops);
+    for(const server of servers) server.close();
+  }
 }
 
 if(require.main===module) {

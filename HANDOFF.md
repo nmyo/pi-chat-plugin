@@ -28,7 +28,7 @@ Telegram 和 QQ 是一个机器人服务几个人：在对应平台段的 `user_
 
 拿 token 的地方：Telegram 找 [@BotFather](https://t.me/BotFather)，`/newbot` 走完流程就给你。QQ 在 QQ 开放平台的机器人管理后台。
 
-user_id 不知道自己是多少的话，给 bot 随便发条消息，然后看日志里的 `from.id`（名单外的账号会留下 `忽略未授权账号 <id>` 这一行）；或者用任何 Telegram userinfo bot 查。
+通过本人控制的 Telegram 客户端核对自己的数字 ID，不能把机器人日志中的陌生 ID 当成本人身份凭据。
 
 **不要**把这些值粘到聊天窗口里发给 agent 之外的地方。agent 会让你在 Pi 本机终端用 `/tg`、`/qq` 输入，输入内容以 `*` 遮蔽显示、不写入日志。
 

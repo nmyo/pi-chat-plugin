@@ -151,15 +151,15 @@ function initCommand(options) {
       return;
     }
     fs.mkdirSync(path.dirname(target), {recursive: true});
-    fs.writeFileSync(target, JSON.stringify(value, null, 2) + '\n', {mode: mode ?? 0o644});
-    if (mode) fs.chmodSync(target, mode);
+    if (mode) require('../lib/credentials').writeSettings(target, value, mode);
+    else fs.writeFileSync(target, JSON.stringify(value, null, 2) + '\n', {mode: 0o644});
     planned.push({path: target, written: true, replaced: exists});
   };
 
   try {
     write(defaultsPath, defaults);
     // platforms.json can name user IDs and session paths, so keep it 0600.
-    write(platformPath, platforms, 0o600);
+    require('../lib/config-lock').locked(()=>write(platformPath, platforms, 0o600))({file:platformPath});
   } catch (error) {
     planned.push({path: 'init', written: false, reason: error.message});
   }
@@ -245,19 +245,28 @@ async function selftestCommand(options) {
 // "running" from "crashed", and it leaves no process behind.
 function startBriefly([command, script], timeoutSeconds) {
   return new Promise((resolve) => {
-    const child = spawn(command, [script], {cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe']});
+    const child = spawn(command, path.basename(script)==='qq.js' ? [script,'--probe'] : [script], {cwd: ROOT, detached:true, stdio: ['ignore', 'pipe', 'pipe']});
     let stderr = '';
     let settled = false;
     const finish = (value) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      // Ask politely, then insist: a bridge that ignores SIGTERM must not be
-      // left polling the platform after the self-test returns.
-      try { child.kill('SIGTERM'); } catch { /* already gone */ }
-      const force = setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* already gone */ } }, 3000);
-      force.unref();
-      resolve(value);
+      if (!child.pid) return resolve(value);
+      const signal = sig => {
+        try { process.kill(-child.pid, sig); return true; }
+        catch (error) { return error.code !== 'ESRCH'; }
+      };
+      signal('SIGTERM');
+      const start = Date.now();
+      const wait = () => {
+        if (!signal(0)) return resolve(value);
+        const elapsed = Date.now() - start;
+        if (elapsed > 3000) signal('SIGKILL');
+        if (elapsed > 6000) return resolve({started:false, reason:'自检进程组未退出，请检查残留进程'});
+        setTimeout(wait, 50);
+      };
+      wait();
     };
     const timer = setTimeout(() => finish({started: true, seconds: timeoutSeconds}), timeoutSeconds * 1000);
     timer.unref();

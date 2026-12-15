@@ -9,16 +9,17 @@ const {whitelistCommand}=require('../lib/whitelist');
 const {allowedUsers}=require('../lib/chat-state');
 function sandbox(platform,{owner='OWNER',userIds,accounts}={}) {
  const root=fs.mkdtempSync(path.join(os.tmpdir(),`pi-wl-${platform}-`));
- const config=path.join(root,'platforms.json'),file=path.join(root,`${platform}-credentials.json`);
+ const dir=require('../lib/credentials').credentialDirectory(root);
+ const config=path.join(root,'platforms.json'),file=path.join(dir,`${platform}-credentials.json`);
  const account={owner,...(platform==='telegram'?{token:'t',userId:Number(owner)}:{token:'t',appid:'a',secret:'s'})};
- fs.writeFileSync(file,JSON.stringify(account));
+ fs.writeFileSync(file,JSON.stringify(account),{mode:0o600});
  // 微信不是名单：每个账号就是一台机器人，各有自己的三个路径。`accounts` 给的就是
  // 已经绑定的那些账号的 owner；不给时用单账号的旧布局。
  let section;
  if(platform==='weixin' && accounts) {
   section={accounts:accounts.map((id,index)=>{
-   const accountFile=path.join(root,`weixin-${index}.json`);
-   fs.writeFileSync(accountFile,JSON.stringify({owner:id,token:'t',baseUrl:'https://ilinkai.weixin.qq.com'}));
+   const accountFile=path.join(dir,`weixin-${index}.json`);
+   fs.writeFileSync(accountFile,JSON.stringify({owner:id,token:'t',baseUrl:'https://ilinkai.weixin.qq.com'}),{mode:0o600});
    return {account_file:accountFile,session_dir:path.join(root,`sessions-${index}`),state_dir:path.join(root,`state-${index}`)};
   })};
  } else {
@@ -32,7 +33,7 @@ function sandbox(platform,{owner='OWNER',userIds,accounts}={}) {
   fs.writeFileSync(config,JSON.stringify(settings),{mode:0o600});
  }
  const messages=[];let restarts=0;
- const run=(args,uid=0)=>whitelistCommand({platform,parts:String(args).split(/\s+/).filter(Boolean),config,
+ const run=(args,uid=0)=>whitelistCommand({platform,agentDir:root,parts:String(args).split(/\s+/).filter(Boolean),config,
   notify:(message,level)=>messages.push({message,level}),restart:async()=>{restarts+=1;},uid});
  return {root,config,messages,restarts:()=>restarts,run,section:()=>JSON.parse(fs.readFileSync(config,'utf8'))[platform]};
 }

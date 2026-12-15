@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { readFile, access, writeFile, mkdir } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { lstat, readFile, access, writeFile, mkdir } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
@@ -62,13 +63,7 @@ function schedulePlatform(): string {
   return process.env.PI_PLATFORM || "telegram";
 }
 
-// systemd expands unit specifiers (%n, %d, %t ...) in ExecStart's arguments, so a
-// reminder that contains a percent sign would be rewritten: measured on this host,
-// `100%done` reaches the sender as `/run/credentials/<unit>.servicedone`. Doubling
-// every % is the documented escape. Environment= values are not expanded (measured
-// the same way), which is why the QQ path below needs no escaping -- the two
-// platforms compose their unit differently.
-const escapeSpecifiers = (text: string) => text.replace(/%/g, "%%");
+const unitArg = (value: string) => JSON.stringify(value.replaceAll('%','%%'));
 
 function parseDelay(value: string): number | undefined {
   const match = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/.exec(value);
@@ -98,11 +93,11 @@ async function createSchedule(kind: "once" | "daily", when: string, text: string
   if (!sender) return {ok: false, message: "当前平台不支持定时任务。"};
   try { await access(sender.file); } catch { return {ok: false, message: "当前平台缺少发送入口，无法创建定时任务。"}; }
   if (!text.trim()) return {ok: false, message: "定时内容不能为空。"};
-  const name = `pi-${kind}-${Date.now()}`;
-  // The reminder goes back to the chat that created it: a guest's timer that rang in
-  // the owner's chat would show up where it was never asked for. Without a chat the
-  // sender falls back to the configured owner, which is the single-user case.
+  const name = `pi-${kind}-${Date.now()}-${randomBytes(8).toString('hex')}`;
   const chatUser = reminderChat(process.env, platform);
+  const bot = process.env.PI_REMINDER_BOT;
+  if (!bot || !chatUser) return {ok:false, message:'缺少提醒收件人，请从机器人私聊重新创建。'};
+  const payload = SCHEDULE_DIR + '/' + name + '.json';
   const unitDir = "/etc/systemd/system";
   // A one-off timer stays loaded after it fires: systemd keeps it `active
   // (elapsed)` and its two files in /etc/systemd/system forever, so every reminder
@@ -118,21 +113,23 @@ async function createSchedule(kind: "once" | "daily", when: string, text: string
     : "";
   const service = [
     "[Unit]", `Description=Pi scheduled ${kind} message`, "", "[Service]", "Type=oneshot",
-    platform === "qq"
-      ? `Environment=PI_NOTIFY_TEXT=${JSON.stringify(text)}${chatUser ? `\nEnvironment=PI_NOTIFY_CHAT=${JSON.stringify(chatUser)}` : ""}\nExecStart=${sender.args} ${sender.file} --notify`
-      // notify.py takes the chat as an argument; the QQ sender reads Pi's chat from
-      // the environment above. reminderChat has already dropped an id notify.py
-      // could not use.
-      : `ExecStart=${sender.args} ${sender.file}${chatUser ? ` --chat ${chatUser}` : ""} ${JSON.stringify(escapeSpecifiers(text))}`,
+    'LoadCredential=' + unitArg('reminder:' + payload),
+    ...['PI_PLATFORM_CONFIG','PI_AGENT_DIR'].filter(k=>process.env[k]).map(k=>'Environment='+unitArg(k+'='+process.env[k])),
+    'ExecStart=:' + unitArg(sender.args) + ' ' + unitArg(sender.file) + ' --notify',
+    kind === 'once' ? 'ExecStopPost=-:/usr/bin/rm -f -- ' + unitArg(payload) : '',
     selfClean, "", "",
   ].filter((line, i, all) => !(line === "" && all[i - 1] === "" && all[i - 2] === "")).join("\n");
   const timer = kind === "once"
     ? ["[Unit]", `Description=One-off Pi message in ${when}`, "", "[Timer]", `OnActiveSec=${when}`, `Unit=${name}.service`, "", "[Install]", "WantedBy=timers.target", ""].join("\n")
     : ["[Unit]", `Description=Daily Pi message at ${when}`, "", "[Timer]", `OnCalendar=*-*-* ${when}:00`, "Persistent=true", `Unit=${name}.service`, "", "[Install]", "WantedBy=timers.target", ""].join("\n");
   try {
+    await mkdir(SCHEDULE_DIR, {recursive:true, mode:0o700});
+    const dir = await lstat(SCHEDULE_DIR);
+    if (!dir.isDirectory() || dir.uid !== process.getuid?.() || (dir.mode & 0o077)) throw Error('提醒目录必须由当前用户持有且权限为 700');
+    await writeFile(payload, JSON.stringify({chat:chatUser,text,bot}), {mode:0o600,flag:'wx'});
     await mkdir(unitDir, {recursive: true});
-    await writeFile(`${unitDir}/${name}.service`, service, {mode: 0o644});
-    await writeFile(`${unitDir}/${name}.timer`, timer, {mode: 0o644});
+    await writeFile(`${unitDir}/${name}.service`, service, {mode: 0o644,flag:'wx'});
+    await writeFile(`${unitDir}/${name}.timer`, timer, {mode: 0o644,flag:'wx'});
     await execFileAsync("/usr/bin/systemctl", ["daemon-reload"]);
     await execFileAsync("/usr/bin/systemctl", kind === "once" ? ["start", `${name}.timer`] : ["enable", "--now", `${name}.timer`]);
     // Report the real fire time from systemd. One-off timers expose only a

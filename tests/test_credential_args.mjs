@@ -24,19 +24,21 @@ fs.symlinkSync(path.join(ROOT, 'lib'), path.join(dir, 'lib'));
 fs.copyFileSync(path.join(ROOT, 'extensions', 'credentials.ts'),
                 path.join(dir, 'extensions', 'credentials.mts'));
 
+process.env.PI_AGENT_DIR = dir;
+const managed = require(path.join(ROOT, 'lib', 'credentials.js')).credentialDirectory(dir);
 const platforms = path.join(dir, 'platforms.json');
 const sessions = path.join(dir, 'sessions');
 const settings = {
-  telegram: {user_id: 42, token_file: path.join(dir, 'token'), session_dir: sessions},
-  qq: {appid_file: path.join(dir, 'appid'), secret_file: path.join(dir, 'secret'),
-       user_openid_file: path.join(dir, 'owner'), session_dir: sessions + '-qq'},
-  weixin: {account_file: path.join(dir, 'account'), session_dir: sessions + '-wx',
+  telegram: {user_id: 42, token_file: path.join(managed, 'token'), session_dir: sessions},
+  qq: {appid_file: path.join(managed, 'appid'), secret_file: path.join(managed, 'secret'),
+       user_openid_file: path.join(managed, 'owner'), session_dir: sessions + '-qq'},
+  weixin: {account_file: path.join(managed, 'account'), session_dir: sessions + '-wx',
            state_dir: sessions + '-wx-state'},
 };
 fs.writeFileSync(platforms, JSON.stringify(settings, null, 2));
-fs.writeFileSync(path.join(dir, 'owner'), 'OWNER\n');
-fs.writeFileSync(path.join(dir, 'token'), JSON.stringify({userId: 42}));
-fs.writeFileSync(path.join(dir, 'account'), JSON.stringify({owner: 'wxid_owner'}));
+fs.writeFileSync(path.join(managed, 'owner'), 'OWNER\n', {mode:0o600});
+fs.writeFileSync(path.join(managed, 'token'), JSON.stringify({userId: 42}));
+fs.writeFileSync(path.join(managed, 'account'), JSON.stringify({owner: 'wxid_owner'}), {mode:0o600});
 process.env.PI_PLATFORM_CONFIG = platforms;
 
 // Two modules the handlers would otherwise talk to the host through: the TTY check
@@ -106,11 +108,11 @@ test('the subcommands themselves reach the whitelist', async () => {
   // second scan would have written.
   const settings = JSON.parse(fs.readFileSync(platforms, 'utf8'));
   settings.telegram.user_ids = [807354928];
-  const guest = path.join(dir, 'account-guest');
+  const guest = path.join(managed, 'account-guest');
   fs.writeFileSync(guest, JSON.stringify({owner: 'wxid_guest', token: 't',
-                                           baseUrl: 'https://ilinkai.weixin.qq.com'}));
+                                           baseUrl: 'https://ilinkai.weixin.qq.com'}), {mode:0o600});
   settings.weixin = {accounts: [
-    {account_file: path.join(dir, 'account'), session_dir: sessions + '-wx', state_dir: sessions + '-wx-state'},
+    {account_file: path.join(managed, 'account'), session_dir: sessions + '-wx', state_dir: sessions + '-wx-state'},
     {account_file: guest, session_dir: sessions + '-wx-guest', state_dir: sessions + '-wx-guest-state'},
   ]};
   fs.writeFileSync(platforms, JSON.stringify(settings, null, 2), { mode: 0o600 });
@@ -123,7 +125,7 @@ test('the subcommands themselves reach the whitelist', async () => {
   // A WeChat delete takes the whole bot out, and only that one.
   assert.match(await run('wx', 'deluser wxid_guest'), /已删除微信账号 wxid_guest/);
   const remaining = JSON.parse(fs.readFileSync(platforms, 'utf8')).weixin.accounts;
-  assert.deepEqual(remaining.map((entry) => entry.account_file), [path.join(dir, 'account')],
+  assert.deepEqual(remaining.map((entry) => entry.account_file), [path.join(managed, 'account')],
                    'the guest bot is gone and the first one still points at its own directories');
   // Telegram and QQ: the configured account is not in the list and cannot be deleted.
   // WeChat: the same account is the only bot left, and removing it would leave the

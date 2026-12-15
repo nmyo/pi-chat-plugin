@@ -90,7 +90,7 @@ class ModelSwitchTests(unittest.TestCase):
         self.assertIn("OnActiveSec=", source)
         self.assertIn("OnCalendar=", source)
         self.assertIn("notify.py", source)
-        self.assertIn("PI_NOTIFY_TEXT", source)
+        self.assertIn("LoadCredential=", source)
 
 
 if __name__ == "__main__":

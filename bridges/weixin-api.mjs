@@ -16,7 +16,15 @@ async function request(base, endpoint, { body, token, signal, timeoutMs = 40000 
   }
   const response = await fetch(new URL(endpoint, safeBase(base)), { method: body === undefined ? 'GET' : 'POST', headers: h, body: body === undefined ? undefined : JSON.stringify(body), signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs), redirect: 'error' });
   if (!response.ok) throw Error(`微信接口 HTTP ${response.status}`);
-  const data = await response.json();
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of response.body) {
+    size += chunk.length;
+    if (size > 4 * 1024 * 1024) throw Error('微信响应过大');
+    chunks.push(chunk);
+  }
+  const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error('微信响应格式无效');
   if ((data.ret != null && data.ret !== 0) || (data.errcode != null && data.errcode !== 0)) throw Error(`微信接口错误 ${data.ret ?? data.errcode}`);
   return data;
 }

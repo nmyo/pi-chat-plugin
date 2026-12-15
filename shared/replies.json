@@ -1,4 +1,5 @@
 {
+  "upload_busy": "暂时无法接收附件，请稍后重试。",
   "_comment": "User-visible sentences both bridges send in the same situation. One home: the two languages render this file, and a copy in either bridge drifts silently (one platform then explains itself differently for the same failure). Anything only one platform can produce does not belong here.",
   "busy": "上一个任务还没结束，等它跑完或者先处理审批。",
   "empty_answer": "任务跑完了，但没有输出。再发一次试试。",

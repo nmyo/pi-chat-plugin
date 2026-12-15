@@ -36,7 +36,7 @@ function createHandler({users = [], ask, send, status, newSession, model, builti
     // An unlisted account is dropped without a reply; the bridge logs its id once so
     // the whitelist can be filled in.
     if (!users.includes(msg.from_user_id)) {
-      if (msg.from_user_id) unknown(msg.from_user_id);
+      if (typeof msg.from_user_id==='string' && /^[a-zA-Z0-9_@.:-]{1,128}$/.test(msg.from_user_id)) unknown(msg.from_user_id);
       return;
     }
     const items = msg.item_list || [];

@@ -51,18 +51,30 @@ class NotifyTests(unittest.TestCase):
         with redirect_stderr(err):
             self.assertEqual(notify.main(['notify.py', 'a', 'b']), 2)
 
-    def test_the_text_is_forwarded_unchanged(self):
+    def test_legacy_unaddressed_reminder_is_rejected(self):
         seen = []
         with patch.object(notify, 'send_message', lambda text, chat_id=None: seen.append((text, chat_id))):
-            self.assertEqual(notify.main(['notify.py', '喝水']), 0)
-        # No chat means the configured owner, which the shared sender resolves.
-        self.assertEqual(seen, [('喝水', None)])
+            self.assertEqual(notify.main(['notify.py', '喝水']), 2)
+        self.assertEqual(seen, [])
 
     def test_a_reminder_can_name_the_chat_that_created_it(self):
+        config = patch.object(notify, 'load_config', return_value={'user_id': 1, 'user_ids': [7]})
+        config.start()
+        self.addCleanup(config.stop)
         seen = []
         with patch.object(notify, 'send_message', lambda text, chat_id=None: seen.append((text, chat_id))):
             self.assertEqual(notify.main(['notify.py', '--chat', '7', '喝水']), 0)
         self.assertEqual(seen, [('喝水', 7)])
+
+    def test_private_reminder_requires_original_bot_and_current_recipient(self):
+        import json, os, tempfile
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, CREDENTIALS_DIRECTORY=directory), \
+                patch.object(notify, 'send_message') as send, patch.object(notify, 'token', return_value='42:fixture'), \
+                patch.object(notify, 'load_config', return_value={'user_id': 7}):
+            for bot, chat, expected in [('41','7',2),('42','8',2),('42','7',0)]:
+                (Path(directory) / 'reminder').write_text(json.dumps(dict(bot=bot, chat=chat, text='$HOME')))
+                self.assertEqual(notify.main(['notify.py', '--notify']), expected)
+            send.assert_called_once_with('$HOME', 7)
 
     def test_a_chat_without_an_id_is_a_usage_error(self):
         err = io.StringIO()
@@ -75,8 +87,8 @@ class NotifyTests(unittest.TestCase):
             raise RuntimeError('https://api.telegram.org/botSECRET/sendMessage')
 
         err = io.StringIO()
-        with patch.object(notify, 'send_message', boom), redirect_stderr(err):
-            self.assertEqual(notify.main(['notify.py', 'x']), 1)
+        with patch.object(notify, 'send_message', boom), patch.object(notify, 'load_config', return_value={'user_id': 7}), redirect_stderr(err):
+            self.assertEqual(notify.main(['notify.py', '--chat', '7', 'x']), 1)
         # An HTTP error can contain the bot token; only the type may be printed.
         self.assertNotIn('SECRET', err.getvalue())
         self.assertIn('RuntimeError', err.getvalue())

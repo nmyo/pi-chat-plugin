@@ -13,7 +13,7 @@ const { createManager, preparePlatform } = require('../lib/service-manager.js');
 const manager = createManager({root:join(dirname(fileURLToPath(import.meta.url)),'..'),node:config.node,python:config.python,config:config.platformConfig,agentDir:config.agentDir,stateDir:config.stateDir});
 async function control(ctx: any, platform: string, action: string) {
  try { await manager.control(platform, action); ctx.ui.notify(`${platform} 服务${action === 'stop' ? '已停止' : '已启动'}。`, 'info'); }
- catch (e) { console.error('[credentials] 服务操作失败:', e instanceof Error ? e.name : '未知错误'); ctx.ui.notify(`${platform} 服务操作失败，请检查 systemd 和管理员权限。`, 'error'); }
+ catch (e) { console.error('[credentials] 服务操作失败:', e instanceof Error ? e.name : '未知错误'); ctx.ui.notify(`${platform} 服务操作失败，旧进程可能仍在运行。请立即检查 systemd，确认停止旧进程并重启，不能假定撤权已生效。`, 'error'); }
 }
 
 // Who may talk to a bot, decided here rather than from a chat message: the same
@@ -21,7 +21,7 @@ async function control(ctx: any, platform: string, action: string) {
 // these cannot let themselves in, and no guest sees a button that lets them.
 async function whitelist(ctx: any, platform: string, parts: string[]): Promise<boolean> {
   return await whitelistCommand({
-    platform, parts, config: config.platformConfig,
+    platform, parts, config: config.platformConfig, agentDir: config.agentDir,
     notify: (message: string, level: 'info' | 'error') => ctx.ui.notify(message, level),
     restart: () => control(ctx, platform, 'apply'),
   });
