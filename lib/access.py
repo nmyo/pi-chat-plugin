@@ -1,4 +1,4 @@
-"""Persist Telegram owner-approved grants."""
+"""Persist Telegram owner-approved grants and revocations."""
 import fcntl
 import json
 import os
@@ -8,6 +8,14 @@ import tempfile
 
 
 def grant(path, platform, owner, account):
+    return _change(path, platform, owner, account, remove=False)
+
+
+def revoke(path, owner, account):
+    return _change(path, 'telegram', owner, account, remove=True)
+
+
+def _change(path, platform, owner, account, *, remove):
     if os.environ.get('PI_BRIDGE_CONFIG'):
         raise ValueError('inline configuration is read-only')
     path = Path(path)
@@ -30,9 +38,14 @@ def grant(path, platform, owner, account):
         ids = section.setdefault('user_ids', [])
         if not isinstance(ids, list) or not all(map(valid, ids)):
             raise ValueError('invalid user_ids')
-        if account in ids:
+        if remove:
+            if account not in ids:
+                return False
+            ids[:] = [i for i in ids if i != account]
+        elif account in ids:
             return
-        ids.append(account)
+        else:
+            ids.append(account)
         with tempfile.NamedTemporaryFile(dir=path.parent, mode='w', encoding='utf-8', delete=False) as out:
             tmp = Path(out.name)
             try:
@@ -43,5 +56,6 @@ def grant(path, platform, owner, account):
                 os.replace(tmp, path)
             finally:
                 tmp.unlink(missing_ok=True)
+        return True
     finally:
         os.close(directory)

@@ -138,6 +138,56 @@ class AccountsAreIsolated(unittest.TestCase):
         self.assertIn('PI_CHAT_USER', LAUNCH)
         self.assertIn('path.join(baseSession, chatUser)', LAUNCH)
 
+    def test_owner_lists_and_revokes_in_private(self):
+        gateway = MultiGateway(self, guests=(7, 7, 8))
+        path = Path(gateway.dir) / 'platforms.json'
+        path.write_text(json.dumps(gateway.config))
+        from lib.config import config
+        with gateway, patch.dict('os.environ', {'PI_BRIDGE_CONFIG': ''}), patch.object(config, 'platform_config', path):
+            gateway.message(1, '/users', chat_id=7)
+            gateway.message(2, '/deluser 8', chat_id=7)
+            gateway.message(3, '/users')
+            gateway.wait_body(lambda b: b['chat_id'] == OWNER and '其他用户：7、8' in b['text'], 2)
+            self.assertEqual(sum('只有主用户' in t for t in gateway.sent_to(7)), 2)
+            gateway.message(4, '/deluser 42')
+            gateway.message(5, '/deluser 8 extra')
+            gateway.message(6, '/deluser 7')
+            gateway.wait_text('已撤销账号 7')
+            self.assertEqual(json.loads(path.read_text())['telegram']['user_ids'], [8])
+            self.assertTrue(any('不能删除主用户' in t for t in gateway.sent_to(OWNER)))
+            gateway.message(7, '/status', chat_id=7)
+            gateway.wait_body(lambda b: b['chat_id'] == 7 and '没有权限' in b['text'], 2)
+            gateway.message(8, '/deluser 7')
+            gateway.wait_text('不在授权名单')
+            self.assertFalse(FakeProcess.instances)
+
+    def test_newly_granted_user_can_approve_until_revoked(self):
+        gateway = MultiGateway(self, guests=())
+        path = Path(gateway.dir) / 'platforms.json'
+        path.write_text(json.dumps(gateway.config))
+        from lib.config import config
+        with gateway, patch.dict('os.environ', {'PI_BRIDGE_CONFIG': ''}), patch.object(config, 'platform_config', path):
+            gateway.message(1, 'hello', chat_id=7)
+            request = gateway.wait_body(lambda b: '/allow ' in b['text'], 2)
+            gateway.message(2, re.search(r'/allow [a-f0-9]+', request['text'])[0])
+            gateway.wait_text('已添加账号 7')
+            for n in (1, 2):
+                gateway.emit_next({'type': 'extension_ui_request', 'method': 'confirm',
+                                   'title': APPROVAL_TITLE, 'id': str(n), 'message': f'operation {n}'})
+            gateway.message(3, 'run', chat_id=7)
+            child = gateway.process()
+            first = gateway.wait_body(lambda b: b['chat_id'] == 7 and 'reply_markup' in b, 2)
+            gateway.callback(4, first['reply_markup']['inline_keyboard'][0][0]['callback_data'], chat_id=7)
+            second = gateway.wait_body(lambda b: b['chat_id'] == 7 and 'reply_markup' in b and b != first, 2)
+            self.assertTrue(child.responses[0]['confirmed'])
+            gateway.message(5, '/deluser 7')
+            gateway.wait_body(lambda b: '已撤销账号 7' in b['text'], 2)
+            gateway.callback(6, second['reply_markup']['inline_keyboard'][0][0]['callback_data'], chat_id=7)
+            deadline = time.monotonic() + 2
+            while len(child.responses) < 2 and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertEqual([r['confirmed'] for r in child.responses], [True, False])
+
     def test_only_owner_can_grant_access(self):
         gateway = MultiGateway(self, guests=())
         config_path = Path(gateway.dir) / 'platforms.json'

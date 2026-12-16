@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from lib.config import config, read_settings
-from lib.access import grant
+from lib.access import grant, revoke
 from lib.credential_path import validate_credential_path
 from lib import builtin_command, model_command
 from shared import media, telegram_api, update as pi_update
@@ -84,8 +84,7 @@ def _allowed_users(owner):
 
 
 USERS = set(_allowed_users(USER_ID))
-# Only more than one account needs the per-chat isolation: a single-user install
-# keeps its existing session directory and layout untouched.
+USER_HELP = '/users 查看授权名单\n/deluser 用户ID 撤销授权'
 ACCESS = json.loads((ROOT / 'shared/access.json').read_text(encoding='utf-8'))
 access_requests = {}
 access_cooldown = {}
@@ -93,9 +92,7 @@ access_times = []
 access_workers = threading.BoundedSemaphore(ACCESS['burst'])
 
 
-def authorized(account):
-    if type(account) is not int or account not in USERS:
-        return False
+def active_users():
     try:
         current = read_settings()['telegram']
         owner = current.get('user_id')
@@ -103,11 +100,18 @@ def authorized(account):
             with open(validate_credential_path(current['credentials_file']), encoding='utf8') as source:
                 owner = json.load(source)['userId']
         ids = current.get('user_ids', [])
-        return (type(owner) is int and owner == USER_ID and isinstance(ids, list)
-                and (account == owner or any(type(i) is int and i == account for i in ids)))
+        if type(owner) is not int or owner != USER_ID or not isinstance(ids, list):
+            return set()
+        return USERS.intersection({owner, *(i for i in ids if type(i) is int)})
     except Exception as exc:
         logging.error('无法复核 Telegram 授权，已拒绝请求 (%s)', type(exc).__name__)
-        return False
+        return set()
+
+
+def authorized(account):
+    return type(account) is int and account in USERS and account in active_users()
+
+
 # Credential lookup, request shape and chunking live in one module shared with the
 # scheduled sender; TOKEN is only needed to build file download URLs.
 TOKEN = _credential(telegram_api.token, 'bot token',
@@ -472,6 +476,11 @@ class Pi:
                     result = {'approved': False}
                     ready = threading.Event()
                     with chat.pending_lock:
+                        if not authorized(chat.chat_id):
+                            approvals.decide('telegram', str(chat.chat_id), req.code, False)
+                            self.process.stdin.write(json.dumps({'type': 'extension_ui_response', 'id': event['id'], 'confirmed': False}) + '\n')
+                            self.process.stdin.flush()
+                            continue
                         chat.pending_ui[req.code] = (ready, result)
                     # The prompt is already a sign of life and it asks a question: a
                     # "still running" line next to it would talk over the answer it
@@ -905,8 +914,45 @@ def unknown_account(account_id):
     threading.Thread(target=notify, daemon=True).start()
 
 
+def manage_users(parts):
+    if parts == ['/users']:
+        users = active_users()
+        if USER_ID not in users:
+            return '无法读取名单，请检查 Telegram 配置后重试。'
+        others = '、'.join(map(str, sorted(users - {USER_ID}))) or '无'
+        return f'主用户：{USER_ID}\n其他用户：{others}'
+    if len(parts) != 2 or parts[0] != '/deluser' or not re.fullmatch(r'[1-9][0-9]{0,15}', parts[1]):
+        return USER_HELP
+    account = int(parts[1])
+    if account == USER_ID:
+        return '不能删除主用户。发 /users 查看其他用户。'
+    if os.environ.get('PI_BRIDGE_CONFIG'):
+        return '当前使用只读配置，请在 PI_BRIDGE_CONFIG 中移除对应用户并重启服务。'
+    try:
+        removed = revoke(config.platform_config, USER_ID, account)
+    except Exception as error:
+        logging.error('撤销授权失败: %s', type(error).__name__)
+        return '未能撤销授权，请检查配置文件、写入权限和主用户设置后重试。'
+    if not removed:
+        return f'账号 {account} 不在授权名单中。发 /users 核对 ID。'
+    USERS.discard(account)
+    access_requests.pop(account, None)
+    with STATES_LOCK:
+        state = STATES.get(account)
+    if state:
+        with state.pending_lock:
+            for code, (ready, result) in state.pending_ui.items():
+                approvals.decide('telegram', str(account), code, False)
+                result['approved'] = False
+                ready.set()
+    return f'已撤销账号 {account} 的授权。已执行的操作不会回滚。'
+
+
 def decide_access(chat_id, text):
     parts = (text or '').split()
+    if parts and parts[0] in ('/users', '/deluser'):
+        send(manage_users(parts) if chat_id == USER_ID else '只有主用户可以管理授权名单。', chat_id)
+        return True
     if not parts or parts[0] not in ('/allow', '/deny'):
         return False
     if chat_id != USER_ID:
@@ -1129,7 +1175,7 @@ def main():
                 # the task. Keeping one order means the same message gets the same
                 # answer on both platforms.
                 elif text.split()[0] == '/help':
-                    send(HELP_TEXT, chat_id)
+                    send(HELP_TEXT + ('\n' + USER_HELP if chat_id == USER_ID else ''), chat_id)
                 elif text == '/start':
                     send(reply('connected'), chat_id)
                 elif text == '/status':
