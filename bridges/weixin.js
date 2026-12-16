@@ -56,7 +56,7 @@ function openAccount(entry, {api, abort}) {
   const stateOf=msg=>states.get(msg.from_user_id);
   const send=async (msg,text)=>{ for(const chunk of splitText(text)) await api.sendText(account,msg.from_user_id,msg.context_token,chunk,abort.signal); };
   const unknownAccounts=unknownTracker({log:id=>console.error(`[weixin] 忽略未授权账号 ${id}`)});
-  const handler=createHandler({users,unknown:unknownAccounts,decide:(text,msg)=>stateOf(msg).pi.decide(text),send,prompted:msg=>stateOf(msg).prompted,status:async()=>{const {stdout}=await execFileAsync(config.python,[path.join(ROOT,'shared','status.py')],{timeout:10000});return stdout.trim();},ask:async (text,msg)=>{
+  const handler=createHandler({users,unknown:unknownAccounts,decide:(text,msg)=>stateOf(msg).pi.decide(text,msg),send,prompted:msg=>stateOf(msg).prompted,status:async()=>{const {stdout}=await execFileAsync(config.python,[path.join(ROOT,'shared','status.py')],{timeout:10000});return stdout.trim();},ask:async (text,msg)=>{
     const chat=stateOf(msg);
     if(chat.busy) return REPLIES.busy;
     chat.busy=true; chat.context=msg; chat.prompted=false;

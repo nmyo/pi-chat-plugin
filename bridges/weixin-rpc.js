@@ -1,11 +1,13 @@
 'use strict';
 const readline = require('node:readline');
+const {decision,decisionHint}=require('./weixin-core');
 const approval = require('../shared/approval-protocol.json');
 const {idleMs: childIdleMs} = require('../shared/child-lifecycle');
 // Every sentence both bridges can send in the same situation has one home; the
 // model answers are shared with the Telegram bridge through lib/model-command.js.
 const REPLIES = require('../shared/replies.json');
 class WeixinPi {
+  recentDecisions = new Set();
   constructor({spawn, sendApproval}) { this.spawn=spawn; this.sendApproval=sendApproval; this.proc=null; this.pending=null; this.approval=null; this.idleTimer=null; }
   // Between messages the child is only the Pi runtime's memory: nothing in it is
   // needed to answer the next one, because ask() starts a fresh child when this
@@ -23,13 +25,18 @@ class WeixinPi {
     if (proc && proc.exitCode === null) { try { proc.kill('SIGTERM'); } catch {} }
   }
   respond(id, confirmed) { if (this.proc?.stdin.writable) this.proc.stdin.write(JSON.stringify({type:'extension_ui_response',id,confirmed})+'\n'); }
-  decide(text) {
-    if (!this.approval?.sent) return false;
-    const [value,code,...extra] = text.trim().toLowerCase().split(/\s+/);
-    if (extra.length || code !== this.approval.code) return false;
-    if (!approval.approve_words.includes(value) && !approval.deny_words.includes(value)) return false;
-    const {id,timer}=this.approval; clearTimeout(timer); this.approval=null;
-    const allowed=approval.approve_words.includes(value);
+  decide(text, msg={}) {
+    const allowed=decision(text), pending=this.approval;
+    if (allowed===undefined || !pending?.sent || Date.now()>=pending.until) return false;
+    // A delayed or redelivered message must not answer the next prompt.
+    if (msg.create_time_ms!=null && !(Number(msg.create_time_ms)>=pending.sent)) return false;
+    if (msg.message_id!=null) {
+      const key=String(msg.message_id);
+      if (this.recentDecisions.has(key)) return false;
+      this.recentDecisions.add(key);
+      if (this.recentDecisions.size>64) this.recentDecisions.delete(this.recentDecisions.values().next().value);
+    }
+    const {id,timer}=pending; clearTimeout(timer); this.approval=null;
     this.notice(allowed ? REPLIES.approval_given : REPLIES.approval_denied);
     this.respond(id,allowed); return true;
   }
@@ -47,10 +54,21 @@ class WeixinPi {
         if (!approval.interactive_methods.includes(event.method)) return;
         if (event.method!=='confirm' || !String(event.title||'').startsWith(approval.title) || typeof event.message!=='string' || this.approval || event.message.length>approval.max_details.qq) { p.text.push(typeof event.message==='string' && event.message.length>approval.max_details.qq ? REPLIES.approval_too_long : REPLIES.request_not_shown); this.respond(event.id,false); return; }
         const id=event.id;
-        const timer=setTimeout(()=>{ if(this.approval?.id===id) {this.approval=null; this.notice(REPLIES.approval_timeout); this.respond(id,false);} },approval.ttl_seconds*1000);
-        const code=require('node:crypto').randomBytes(6).toString('hex');
-        const pending=this.approval={id,timer,code,sent:false};
-        Promise.resolve().then(()=>this.sendApproval(`${approval.label}\n${event.message}\n\n回复“同意 ${code}”或“拒绝 ${code}”。`)).then(()=>{pending.sent=true;}).catch(()=>{if(this.approval===pending){clearTimeout(timer);this.approval=null;this.respond(id,false);}});
+        const ttl=approval.ttl_seconds*1000;
+        const pending=this.approval={id,until:Date.now()+ttl};
+        pending.timer=setTimeout(()=>{
+          if(this.approval!==pending) return;
+          this.approval=null;
+          this.notice(REPLIES.approval_timeout);
+          this.respond(id,false);
+        },ttl);
+        Promise.resolve().then(()=>this.sendApproval(approval.label+'\n'+event.message+'\n\n'+decisionHint))
+          .then(()=>{pending.sent=Date.now();})
+          .catch(()=>{
+            if(this.approval!==pending) return;
+            console.error('[weixin] 审批提示发送失败，已拒绝，请检查网络');
+            clearTimeout(pending.timer); this.approval=null; this.respond(id,false);
+          });
       }
       if (event.type==='response' && event.id==='weixin') {
         // A command is not a turn: its failure says nothing about the child's health,

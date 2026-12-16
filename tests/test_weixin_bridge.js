@@ -59,6 +59,13 @@ test('an approval answer is only a decision for the chat that was asked', async 
   assert.deepEqual(decisions, [['owner', 'do work'], ['guest', '同意']], 'the decision is taken with the chat it came from');
 });
 
+test('没有待审批时，快捷回复不启动模型',async()=>{
+  const sent=[];
+  const handle=createHandler({users:['owner'],ask:async()=>assert.fail('unexpected model task'),send:async(_,text)=>sent.push(text)});
+  for(const text of ['同意','否定','Y','n']) await handle({from_user_id:'owner',message_type:1,context_token:'ctx',item_list:[{type:1,text_item:{text}}]});
+  assert.deepEqual(sent,Array(4).fill(require('../shared/replies.json').approval_none));
+});
+
 test('approval replies can be delivered while a task is running', async () => {
  let resolve; const decisions=[];
  const handle=createHandler({users:['owner'], ask:()=>new Promise(r=>{resolve=r;}), send:async()=>{}, decide:text=>{decisions.push(text);return text==='同意';}});

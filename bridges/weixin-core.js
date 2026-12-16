@@ -5,6 +5,14 @@
 // and `/help` into a made-up list -- the other two bridges never do that. The
 // wording is here, not in shared/replies.json, because no other platform can
 // produce this situation (that file is for cross-platform sentences only).
+const REPLIES = require('../shared/replies.json');
+const approve = ['同意','y'], deny = ['否定','n'];
+const decisionHint = '回复“'+approve.join('”或“')+'”批准，回复“'+deny.join('”或“')+'”拒绝。';
+function decision(text) {
+  const value=text.trim().toLowerCase();
+  if (approve.includes(value)) return true;
+  if (deny.includes(value)) return false;
+}
 const NOT_HERE = '微信不支持这个命令；可用命令有 /status、/new、/model、/thinking、/name。';
 // A command is a slash followed by letters; "/etc/hosts" is a path.
 const isCommand = text => /^\/[A-Za-z][A-Za-z0-9_-]*(\s|$)/.test(text);
@@ -43,6 +51,7 @@ function createHandler({users = [], ask, send, status, newSession, model, builti
     if (!items.length || items.some(item => item.type !== 1)) return;
     const text = items.map(item => item.text_item?.text || '').join('\n').trim();
     if (!text || decide(text, msg)) return;
+    if (decision(text)!==undefined) return send(msg, REPLIES.approval_none);
     // Pi's builtin commands (/session, /thinking, /name ...) are dispatched by the
     // terminal and by nothing over RPC: `builtin` answers those, and returns null for
     // text that is not one of them.
@@ -60,4 +69,4 @@ function createHandler({users = [], ask, send, status, newSession, model, builti
     if (answer) await send(msg, answer);
   };
 }
-module.exports = {createHandler, splitText};
+module.exports = {createHandler, splitText, decision, decisionHint};

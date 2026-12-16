@@ -56,26 +56,50 @@ test('a builtin command answer comes back raw and keeps the child', async () => 
  assert.equal(event.success,true,'the raw answer is handed back');
  assert.equal(proc.exitCode,null); pi.close();
 });
-test('denial rejects the pending approval', async () => {
- const proc=child(), input=[]; proc.stdin.on('data',x=>input.push(JSON.parse(String(x))));
- const sent=[]; const pi=new WeixinPi({spawn:()=>proc,sendApproval:async t=>sent.push(t)});
- const result=pi.ask('do work'); await tick();
- proc.stdout.write(JSON.stringify({type:'extension_ui_request',method:'confirm',id:'deny',title:'需要你确认的操作（以 root 权限执行）',message:'操作详情'})+'\n');
- await tick(); assert.equal(pi.decide(sent[0].match(/拒绝 [0-9a-f]{12}/)[0]),true); await tick();
- assert.equal(sent[1],replies.approval_denied);
- assert.ok(input.some(e=>e.type==='extension_ui_response' && e.id==='deny' && e.confirmed===false));
- proc.stdout.write(JSON.stringify({type:'agent_settled'})+'\n'); await result; pi.close();
+test('微信审批超时后自动拒绝，迟到的同意无效',async t=>{
+  const proc=child(), sent=[], input=[];
+  proc.stdin.on('data',x=>input.push(JSON.parse(String(x))));
+  const pi=new WeixinPi({spawn:()=>proc,sendApproval:async text=>sent.push(text)});
+  t.after(()=>pi.close());
+  t.mock.timers.enable({apis:['setTimeout']});
+  const protocol=require('../shared/approval-protocol.json');
+  const result=pi.ask('work'); await tick();
+  proc.stdout.write(JSON.stringify({type:'extension_ui_request',method:'confirm',id:'late',title:protocol.title,message:'test'})+'\n');
+  await tick(); t.mock.timers.tick(protocol.ttl_seconds*1000); await tick();
+  assert.equal(sent[1],replies.approval_timeout);
+  assert.equal(pi.decide('同意'),false);
+  assert.equal(input.find(e=>e.type==='extension_ui_response').confirmed,false);
+  proc.stdout.write(JSON.stringify({type:'agent_settled'})+'\n'); await result;
 });
-test('approval waits for owner decision and writes confirmation', async () => {
- const proc = child(), sent = [], input = []; proc.stdin.on('data', x=>input.push(JSON.parse(String(x))));
- const pi = new WeixinPi({spawn:()=>proc,sendApproval:async text=>sent.push(text)});
- const result = pi.ask('do work'); await tick();
- proc.stdout.write(JSON.stringify({type:'extension_ui_request',method:'confirm',id:'a',title:'需要你确认的操作（以 root 权限执行）',message:'操作详情'})+'\n');
- await tick(); assert.match(sent[0],/操作详情/); assert.equal(pi.decide('同意'),false); assert.equal(pi.decide(sent[0].match(/同意 [0-9a-f]{12}/)[0]),true); await tick();
- assert.equal(sent[1],replies.approval_given);
- assert.ok(input.some(e=>e.type==='extension_ui_response' && e.id==='a' && e.confirmed));
- proc.stdout.write(JSON.stringify({type:'agent_settled'})+'\n'); await result; pi.close();
-});
+for (const [word, allowed] of [['同意',true],['否定',false],['y',true],['n',false],[' Y ',true],['N',false]]) {
+  test('微信仅接受本次提示送达后的独立回复：'+word, async t=>{
+    const proc=child(), input=[], sent=[];
+    proc.stdin.on('data',x=>input.push(JSON.parse(String(x))));
+    let deliver;
+    const pi=new WeixinPi({spawn:()=>proc,sendApproval:text=>{
+      sent.push(text);
+      if(sent.length===1) return new Promise(resolve=>{deliver=resolve;});
+    }});
+    t.after(()=>pi.close());
+    const result=pi.ask('do work'); await tick();
+    const prompt=id=>proc.stdout.write(JSON.stringify({type:'extension_ui_request',method:'confirm',id,title:'需要你确认的操作（以 root 权限执行）',message:'操作详情'})+'\n');
+    prompt('a'); await tick();
+    assert.equal(pi.decide('y'),false);
+    deliver(); await tick();
+    assert.match(sent[0],/操作详情[\s\S]*同意.*y.*否定.*n/);
+    assert.doesNotMatch(sent[0],/[0-9a-f]{12}/);
+    for(const bad of ['yes','是','同意 0123456789ab','同意继续','y n','不反对']) assert.equal(pi.decide(bad),false);
+    assert.equal(pi.decide('y',{create_time_ms:1}),false);
+    assert.equal(pi.decide(word,{message_id:'one'}),true);
+    assert.equal(pi.decide(word),false); await tick();
+    assert.equal(sent[1],allowed ? replies.approval_given : replies.approval_denied);
+    prompt('b'); await tick();
+    assert.equal(pi.decide('y',{message_id:'one'}),false);
+    assert.equal(pi.decide('n',{message_id:'two'}),true); await tick();
+    assert.deepEqual(input.filter(e=>e.type==='extension_ui_response').map(e=>[e.id,e.confirmed]),[['a',allowed],['b',false]]);
+    proc.stdout.write(JSON.stringify({type:'agent_settled'})+'\n'); await result;
+  });
+}
 test('an idle child is handed back instead of staying resident', async () => {
   // Between conversations the child is only the Pi runtime's memory. The next
   // message starts a fresh one anyway, so an idle child has to go.
