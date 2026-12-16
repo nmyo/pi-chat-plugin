@@ -48,6 +48,14 @@ class ModelSwitchTests(unittest.TestCase):
         self.assertNotIn('-e', args)
         self.assertIn(str(self.dir / 'qq' / '.groups' / 'g-test'), args)
 
+    def test_group_override_is_not_a_private_model_switch(self):
+        env={'PI_QQ_GROUP_MODEL':json.dumps({'provider':'demo','id':'large'}),'PI_CHAT_USER':'g-test'}
+        for platform,group in [('qq','1'),('qq','0'),('telegram','1')]:
+            args=self.describe(platform,dict(env,PI_QQ_GROUP=group))['args']
+            scoped=platform=='qq' and group=='1'
+            self.assertEqual(args[args.index('--provider')+1],'demo' if scoped else 'test-provider')
+            self.assertEqual(args[args.index('--model')+1],'large' if scoped else 'test-model')
+
     def test_describe_reports_the_shared_model_without_secrets(self):
         defaults = json.loads(self.defaults.read_text(encoding="utf-8"))
         for platform in ("telegram", "qq"):

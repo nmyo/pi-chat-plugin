@@ -25,6 +25,7 @@ test('one explicit binding for this group, app and private owner is required', (
   const binding={appid:'app',owner:'admin',group_openid:'team'};
   const matches=groups=>boundGroup({groups},{group_openid:'team',author:{member_openid:'member'}},'app','admin');
   assert.ok(matches([binding]));
+  assert.equal(matches([{...binding,model:{id:'--extension',provider:'demo'}}]),false);
   for (const bad of [null, {}, [], [binding,binding], [{...binding,member_openid:'other'}]]) assert.equal(matches(bad),false);
   for (const key of Object.keys(binding)) assert.equal(matches([{...binding,[key]:'other'}]),false);
 });

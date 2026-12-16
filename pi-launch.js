@@ -52,8 +52,13 @@ const selectedModel = (() => {
     return {provider, model};
   } catch { return undefined; }
 })();
-const activeProvider = selectedModel?.provider ?? common.provider;
-const activeModel = selectedModel?.model ?? common.model;
+// Explicit startup selection avoids RPC set_model changing Pi's global defaults.
+const groupModel = qqGroup && process.env.PI_QQ_GROUP_MODEL ? JSON.parse(process.env.PI_QQ_GROUP_MODEL) : null;
+if (groupModel && !require('./lib/chat-state').validGroupModel(groupModel)) {
+  console.error('群模型设置无效，请管理员私聊检查 /groupmodel。'); process.exit(1);
+}
+const activeProvider = groupModel?.provider ?? selectedModel?.provider ?? common.provider;
+const activeModel = groupModel?.id ?? selectedModel?.model ?? common.model;
 const SECRET_INSTRUCTION = `禁止输出 ${config.agentDir} 下 auth.json、models.json、models-store.json 的内容。\n`;
 const platformName = {telegram:'Telegram', qq:'QQ', weixin:'微信'}[platform];
 // Each bridge is its own channel: replies and scheduled notifications belong to

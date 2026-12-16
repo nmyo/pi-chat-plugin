@@ -214,7 +214,8 @@ const {idleMs: childIdleMs} = require('../shared/child-lifecycle');
 const builtinCommand = require('../lib/builtin-command');
 // The catalog's commands, then the Pi builtins chat can run (lib/builtin-command.js):
 // without the second half nobody would guess that /session works from a chat window.
-const HELP_TEXT = [...COMMANDS.filter(c => c.help).map(c => `${c.name} ${c.help}`), ...builtinCommand.helpLines()].join('\n');
+const HELP_TEXT = [...COMMANDS.filter(c => c.help).map(c => `${c.name} ${c.help}`), ...builtinCommand.helpLines(),
+  '/groupmodel 群标识 [编号或服务商/模型或default] 查看或设置群模型','/groups 查看已绑定群和申请','/bind 审批码 批准绑定','/unbind 群标识 解除绑定'].join('\n');
 const BUSY_TEXT = REPLIES.busy;
 // Environment overrides the launcher understands; anything else is not forwarded.
 const BRIDGE_ENV = ['PI_MODEL_ENDPOINTS', 'PI_DEFAULT_PROVIDER', 'PI_DEFAULT_MODEL', 'PI_MODEL_STATE_FILE', 'PI_BRIDGE_CONFIG', 'PI_PLATFORM_CONFIG', 'PI_AGENT_DIR', 'PI_BRIDGE_STATE_DIR'];
@@ -360,7 +361,10 @@ class Pi {
     const env={HOME:process.env.HOME||'/root',PATH:process.env.PATH||'/usr/local/bin:/usr/bin:/bin',LANG:process.env.LANG||'C.UTF-8',PI_APPROVAL_HOST_READY:'1'};
     for (const key of BRIDGE_ENV) if (process.env[key] !== undefined) env[key]=process.env[key];
     env.PI_CHAT_USER = chatToken(this.chat);
-    if (this.chat!==owner) env.PI_QQ_GROUP='1';
+    if (this.chat!==owner) {
+      env.PI_QQ_GROUP='1';
+      if(this.groupModel) env.PI_QQ_GROUP_MODEL=this.groupModel;
+    }
     else {
       env.PI_CHAT_ID = owner;
       env.PI_REMINDER_BOT = appId;
@@ -677,6 +681,24 @@ function scheduleFromText(text) {
   return '/schedule once ' + delays + ' ' + message;
 }
 
+async function groupModelCommand(text,section,child) {
+  const [,id,arg,...extra]=text.split(/\s+/);
+  if(!id || extra.length) return '用法：/groupmodel 群标识 [编号或服务商/模型或default]。发 /groups 查看群标识。';
+  const target=inbox.binding(section,id);
+  if(!target) return '未找到该群，请用 /groups 核对群标识。';
+  if(arg==='default') return inbox.setModel(id,null);
+  const event=await child.command({type:'get_available_models'});
+  if(!event?.success) return REPLIES.backend_down;
+  const models=event.data?.models;
+  if(!models?.length) return REPLIES.model_empty;
+  const prefix='/groupmodel '+id;
+  if(!arg) return '群 '+id+'：'+(target.model ? modelCommand.label(target.model) : '跟随默认模型')+'\n'+modelCommand.listing(models)+'\n切换：'+prefix+' 编号；恢复默认：'+prefix+' default';
+  const model=modelCommand.pick(models,arg);
+  if(!model) return REPLIES.model_unknown.replace('/model',prefix);
+  if(await modelCommand.unreachable(model.provider)) return modelCommand.fill(REPLIES.model_unreachable,{model:modelCommand.label(model)});
+  return inbox.setModel(id,{provider:model.provider,id:model.id});
+}
+
 async function handle(d, state) {
   if (!d || !d.id) return;
   if (state.id!==owner) return;
@@ -816,6 +838,9 @@ async function connect() {
       if(management) return reply(d,management).catch(()=>console.error('[qq] 群管理回复失败，请用 /groups 核实结果'));
       if(applying) return;
       const scheduleCommand=text.length<=4096?scheduleFromText(text):null;
+      if(group && (!text || d.attachments?.length || text.startsWith('/') || scheduleCommand || APPROVE_WORDS.includes(word) || DENY_WORDS.includes(word))) {
+        return reply(d,'群内仅支持提问和申请绑定，管理命令请由管理员私聊发送。').catch(()=>console.error('[qq] 群提示发送失败，请检查群消息权限'));
+      }
       // Reserve one slot for the owner even when many group members ask at once.
       if(group && states.all().filter(s=>s.id!==owner && s.busy).length>=states.max-1) {
         return reply(d,BUSY_TEXT).catch(()=>console.error('[qq] 群忙碌提示发送失败'));
@@ -823,15 +848,25 @@ async function connect() {
       const state=states.get(chat);
       if(group) {
         // A group has no path to the private command dispatcher or attachment flow.
-        if(!text || d.attachments?.length || text.startsWith('/') || scheduleCommand || APPROVE_WORDS.includes(word) || DENY_WORDS.includes(word)) {
-          return reply(d,'群里仅支持文字问答，其他操作请私聊机器人。').catch(()=>console.error('[qq] 群提示发送失败'));
-        }
         if(state.busy) return reply(d,BUSY_TEXT).catch(()=>console.error('[qq] 群忙碌提示发送失败'));
         state.busy=true;
         state.activeMessage=d;
+        const selected=JSON.stringify(inbox.binding(live.config,d.group_openid).model);
+        if(state.child.groupModel!==selected) {
+          state.child.discard();
+          state.child.groupModel=selected;
+        }
         Promise.resolve().then(()=>state.child.ask(text)).catch(()=>REPLIES.backend_down).then(answer=>reply(d,answer))
           .catch(()=>console.error('[qq] 群回复发送失败，请检查群消息权限'))
           .finally(()=>{state.activeMessage=null;state.busy=false;});
+        return;
+      }
+      if(text.split(/\s+/)[0]==='/groupmodel') {
+        if(state.busy || state.child.pending) return reply(d,BUSY_TEXT).catch(()=>console.error('[qq] 忙碌提示发送失败'));
+        state.busy=true;
+        groupModelCommand(text,live.config,state.child).catch(()=>{console.error('[qq] 群模型查询失败，请检查 Pi 连接');return REPLIES.backend_down;})
+          .then(answer=>reply(d,answer)).catch(()=>console.error('[qq] 群模型回复失败，请重新查询'))
+          .finally(()=>{state.busy=false;});
         return;
       }
       const confirmation=parseConfirmation(text);

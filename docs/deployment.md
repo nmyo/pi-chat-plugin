@@ -159,7 +159,7 @@ sudo install -m 600 /dev/null /etc/pi-chat-bridge/platforms.json
 {"groups": [{"appid":"APP_ID","owner":"PRIVATE_OPENID","group_openid":"GROUP_OPENID"}]}
 ```
 
-appid 和 owner 须匹配当前凭据。group_openid 为 GROUP_AT_MESSAGE_CREATE 事件中的群标识，不是群号。核实后再绑定，群内所有成员都可 @ 机器人并消耗模型额度。每群一条；未配置、重复或格式错误时群聊关闭，私聊不受影响。不同群、不同成员的历史分别放在 session_dir/.groups 下。仅文字问答，群内公开回复，不加载主机工具和私聊扩展。删除绑定后拒收该群新消息，不撤回已执行的任务。
+appid 和 owner 须匹配当前凭据。group_openid 为 GROUP_AT_MESSAGE_CREATE 事件中的群标识，不是群号。核实后再绑定，群内所有成员都可 @ 机器人并消耗模型额度。每群一条；未配置、重复或格式错误时群聊关闭，私聊不受影响。不同群、不同成员的历史分别放在 session_dir/.groups 下。群内只接受文字问答和申请绑定。群聊问答公开回复，管理员私聊 /groupmodel 群标识 编号 设置该群的模型（保存在绑定的 model 字段中）；内联配置只读。群聊中，不加载主机工具和私聊扩展。删除绑定后拒收该群新消息，不撤回已执行的任务。
 - 各平台的 `session_dir` 必须不同，否则会共用一个会话历史。微信的 `account_file` 由 `/wx` 扫码后写入配置；示例文件名不要求手工创建。
 - `common` 可覆盖 `pi-defaults.json` 的同名键，用于按部署调整而不改文件。
 
