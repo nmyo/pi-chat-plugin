@@ -11,13 +11,12 @@ const path = require('path');
 const ROOT = path.join(__dirname, '..');
 const {config: paths, readSettings} = require(path.join(ROOT, 'lib', 'config.js'));
 const {readCredential} = require(path.join(ROOT, 'lib', 'credentials.js'));
-const {chatToken, boundGroup, ChatStates} = require(path.join(ROOT, 'lib', 'chat-state.js'));
+const {chatToken, validGroupEvent, boundGroup, ChatStates} = require(path.join(ROOT, 'lib', 'chat-state.js'));
 const modelCommand = require(path.join(ROOT, 'lib', 'model-command.js'));
 // Everything below assumes the host is configured. When it is not, say which
 // file is wrong and how to fix it, then stop: a stack trace on stderr reads as a
 // crash to a person and gives an agent nothing to act on.
-function loadStartupConfig() {
-  const settings = readSettings();
+function loadStartupConfig(settings=readSettings()) {
   const platform = settings.qq;
   if (!platform || typeof platform !== 'object') {
     throw new Error('平台配置里没有 qq 这一段。加上 {"qq": {"appid_file": ..., "secret_file": ..., "user_openid_file": ..., "session_dir": ...}}，字段说明见 docs/deployment.md 第 3 节。');
@@ -54,10 +53,12 @@ try {
   console.error(`[qq] ${error.message}`);
   process.exit(1);
 }
-const config = startup.config;
 const appId = startup.appId;
 const secret = startup.secret;
 const owner = startup.owner;
+function sameBot(live) { return live.owner===owner && live.appId===appId && live.secret===secret; }
+const inbox=require('../lib/qq-groups').groupInbox({appId,owner,config:paths.platformConfig,
+  inline:Boolean(process.env.PI_BRIDGE_CONFIG),readSettings,verify:settings=>sameBot(loadStartupConfig(settings)),notify:notifyActive});
 let token, expires = 0, session, seq = null, ws, heartbeat, ack = true;
 const seen = new Map();
 // Keyed by a random code, but each entry remembers which conversation asked: a
@@ -799,16 +800,21 @@ async function connect() {
     else if(['C2C_MESSAGE_CREATE','GROUP_AT_MESSAGE_CREATE'].includes(p.t) && !process.argv?.includes('--probe')) {
       const d=p.d, group=p.t==='GROUP_AT_MESSAGE_CREATE';
       if(!d || !d.id || (!group && (d.group_openid || d.author?.user_openid!==owner))) return;
-      if(group && !boundGroup(config,d,appId,owner)) return;
+      if(group && !validGroupEvent(d)) return;
+      const text=typeof d.content==='string'?d.content.trim():'', word=text.toLowerCase();
+      const applying=group && text==='申请绑定' && !d.attachments?.length;
+      let live;
       try {
-        const live=loadStartupConfig();
-        if(live.owner!==owner || live.appId!==appId || live.secret!==secret || (group && !boundGroup(live.config,d,appId,owner))) return;
+        live=loadStartupConfig();
+        if(!sameBot(live) || (group && !applying && !boundGroup(live.config,d,appId,owner))) return;
       } catch { console.error('[qq] 无法复核授权，已拒绝请求'); return; }
       const chat=group ? JSON.stringify([appId,owner,d.group_openid,d.author.member_openid]) : owner;
       const key=JSON.stringify([chat,d.id]);
       if (seen.has(key)) return;
       seen.set(key, Date.now()); if (seen.size > 1000) seen.delete(seen.keys().next().value);
-      const text=typeof d.content==='string'?d.content.trim():'', word=text.toLowerCase();
+      const management=applying ? inbox.request(d.group_openid,live.config) : !group && inbox.command(text,live.config);
+      if(management) return reply(d,management).catch(()=>console.error('[qq] 群管理回复失败，请用 /groups 核实结果'));
+      if(applying) return;
       const scheduleCommand=text.length<=4096?scheduleFromText(text):null;
       // Reserve one slot for the owner even when many group members ask at once.
       if(group && states.all().filter(s=>s.id!==owner && s.busy).length>=states.max-1) {

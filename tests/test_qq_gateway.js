@@ -715,7 +715,7 @@ const tick = () => new Promise(r=>setTimeout(r,20));
     const multiPath = path.join(uploadsRoot,'platforms.json');
     fs.writeFileSync(multiPath,JSON.stringify({qq:{...qqConfig.qq,user_ids:['guest'],groups:[{appid:'dummy',owner:'owner',group_openid:'team'}]}}));
     const context2 = {
-      ...context, WebSocket: Socket2,
+      ...context, WebSocket: Socket2, process:{...process,env:{...process.env,PI_BRIDGE_CONFIG:''}},
       require(name) {
         if (name.endsWith('/lib/config.js')) return {config:{...realRequire(name).config,platformConfig:multiPath},readSettings:()=>JSON.parse(fs.readFileSync(multiPath))};
         if (name === 'child_process') return {spawn: spawn2, execFile: (file, args, options, callback) => { if (typeof options === 'function') callback = options; exec2.push({file, args}); callback(null, {stdout: '', stderr: ''}); }};
@@ -777,6 +777,26 @@ const tick = () => new Promise(r=>setTimeout(r,20));
     assert.ok(replies.some(r=>r.msg_id==='m-owner' && r.destination==='/v2/users/owner/messages'));
     fs.writeFileSync(multiPath,JSON.stringify(qqConfig));
     group('revoked','撤销后'); await tick(); assert.doesNotMatch(resumed.written,/撤销后/); assert.equal(siblings.at(-1),resumed);
+    const content=id=>replies.find(r=>r.msg_id===id)?.content || '';
+    const settings=()=>JSON.parse(fs.readFileSync(multiPath));
+    group('request','申请绑定','visitor','fresh'); await tick();
+    const notices=()=>replies.filter(r=>!r.msg_id && r.destination==='/v2/users/owner/messages' && r.content.includes('fresh'));
+    assert.equal(notices().length,1,'only the admin gets the binding request');
+    const bind=notices()[0].content.match(/\/bind [a-f0-9]{12}/)[0];
+    assert.match(content('request'),/申请/); assert.ok(!content('request').includes(bind));
+    group('again','申请绑定','visitor','fresh'); send2('forged',bind,'guest'); await tick();
+    assert.equal(notices().length,1); assert.deepEqual(settings(),qqConfig);
+    send2('grant',bind); await tick(); assert.match(content('grant'),/已绑定/);
+    assert.deepEqual(settings().qq.groups,[{appid:'dummy',owner:'owner',group_openid:'fresh'}]);
+    group('live','立刻提问','member','fresh'); await tick();
+    const fresh=siblings.at(-1); assert.match(fresh.written,/立刻提问/); settle(fresh); await tick();
+    send2('list','/groups'); send2('remove','/unbind fresh'); await tick();
+    assert.match(content('list'),/fresh/); assert.match(content('remove'),/已解除/);
+    send2('replay',bind); group('disabled','不再处理','member','fresh'); await tick();
+    assert.match(content('replay'),/失效/); assert.deepEqual(settings().qq.groups,[]);
+    assert.doesNotMatch(fresh.written,/不再处理/);
+    failActive=true; group('fallback','申请绑定','visitor','backup'); await tick(); failActive=false;
+    send2('pending','/groups'); await tick(); assert.match(content('pending'),/backup.*\/bind /);
     console.log('QQ single admin and group isolation passed');
   }
   const errorLogs=[]; const originalError=console.error; console.error=(...args)=>errorLogs.push(args.map(String).join(' '));

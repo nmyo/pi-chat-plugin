@@ -151,7 +151,9 @@ sudo install -m 600 /dev/null /etc/pi-chat-bridge/platforms.json
 
 ### QQ 群聊
 
-在 QQ 开放平台开通群聊事件及群消息回复权限，邀请机器人入群。在 platforms.json 的 qq 段添加如下字段（示例均为占位符），重启 pi-qq 后由管理员 @ 机器人测试：
+在 QQ 开放平台开通群聊事件及群消息回复权限，邀请机器人入群。推荐群内 @机器人 发送“申请绑定”，管理员私聊 /groups 核实群标识后用 /bind 审批码 批准，/unbind 群标识 解除。命令原子更新配置，无需重启；QQ 不允许主动消息时用 /groups 查询。PI_BRIDGE_CONFIG 为只读，须手工更新并重启。
+
+手动配置：在 platforms.json 的 qq 段添加如下字段（示例均为占位符），重启 pi-qq 后由管理员 @ 机器人测试：
 
 ```json
 {"groups": [{"appid":"APP_ID","owner":"PRIVATE_OPENID","group_openid":"GROUP_OPENID"}]}

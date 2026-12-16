@@ -29,6 +29,25 @@ test('one explicit binding for this group, app and private owner is required', (
   for (const key of Object.keys(binding)) assert.equal(matches([{...binding,[key]:'other'}]),false);
 });
 
+test('group codes expire, are not restored on restart, and cannot change inline settings', () => {
+  const {groupInbox}=require('../lib/qq-groups');
+  const policy=require('../shared/access.json');
+  let clock=0;
+  const notices=[];
+  const options={appId:'app',owner:'owner',now:()=>clock,notify:async text=>notices.push(text)};
+  const inbox=groupInbox(options);
+  assert.match(inbox.request('team',{}),/team/);
+  const bind=notices[0].match(/\/bind [a-f0-9]{12}/)[0];
+  assert.match(groupInbox(options).command(bind,{}),/失效/);
+  clock=policy.minutes*60000;
+  assert.match(inbox.command(bind,{}),/失效/);
+  assert.ok(!inbox.command('/groups',{}).includes(bind));
+  const readonly=groupInbox({...options,inline:true});
+  assert.match(readonly.request('second',{}),/服务器/);
+  assert.match(readonly.command('/unbind team',{}),/只读/);
+  assert.equal(notices.length,1);
+});
+
 test('an idle chat is evicted, a chat in the middle of a turn is not', () => {
   const disposed = [];
   const states = new ChatStates({
