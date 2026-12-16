@@ -24,7 +24,10 @@ const baseSession = (platform==='weixin' && process.env.PI_SESSION_DIR) || setti
 // Telegram ids are numeric, QQ openids and WeChat ids are not, and llm-visible
 // digests are only used when the id needs one (see lib/chat-state.js::chatToken).
 const chatUser = /^[A-Za-z0-9_-]{1,64}$/.test(process.env.PI_CHAT_USER || '') ? process.env.PI_CHAT_USER : '';
-const session = chatUser && baseSession ? path.join(baseSession, chatUser) : baseSession;
+const qqGroup = platform==='qq' && process.env.PI_QQ_GROUP==='1';
+const session = qqGroup
+  ? chatUser && baseSession && path.join(baseSession,'.groups',chatUser)
+  : chatUser && baseSession ? path.join(baseSession, chatUser) : baseSession;
 if (!common.cli) {console.error(`找不到 Pi：PATH 和 ${config.agentDir}/bin 里都没有可执行文件，请先安装 Pi。`); process.exit(1);}
 if (!session || !['node','cli','work_dir','agent_dir'].every(k=>typeof common[k]==='string' && common[k])) {console.error('Pi 启动配置不完整，请检查平台会话目录和可选覆盖配置。'); process.exit(1);}
 // Explicit bridge configuration wins over the built-in defaults.
@@ -70,10 +73,13 @@ const platformInstruction = [
   '默认 3 句以内；确需展开时分点，每点一句，不复述问题、背景和已知信息。',
   '纯文本，不用 Markdown。',
 ].join('\n');
-args.push('--append-system-prompt', SECRET_INSTRUCTION + replyTo + scheduleRule + timeRule + platformInstruction);
-// Built-in extensions stay loaded so settings' defaultTools (for example
-// codemode) take effect; the bridge extensions are added on top.
-for (const extension of require('./package.json').pi.extensions) args.push('-e', path.resolve(__dirname, extension));
+if (qqGroup) {
+  // No private memories, host tools, schedules or bridge commands in public replies.
+  args.push('--no-tools','--no-extensions','--append-system-prompt','当前是公开的 QQ 群聊，只回答文字问题，无权访问主机或私聊。');
+} else {
+  args.push('--append-system-prompt', SECRET_INSTRUCTION + replyTo + scheduleRule + timeRule + platformInstruction);
+  for (const extension of require('./package.json').pi.extensions) args.push('-e', path.resolve(__dirname, extension));
+}
 args.push('--no-mcp','--no-skills','--no-prompt-templates','--no-context-files','--agent-dir',common.agent_dir,'--session-dir',session,'--continue');
 if (activeProvider && activeModel) args.push('--provider',activeProvider,'--model',activeModel);
 if (process.argv[2] === '--describe') {

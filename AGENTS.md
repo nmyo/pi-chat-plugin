@@ -143,7 +143,7 @@ G2 过、G3 不过 = 桥接正常但模型或凭据有问题，去查 Pi 自己�
 | 启动即退出，或 `doctor` 报找不到 `pi` | 把 `node`、`cli` 绝对路径写进 `$BRIDGE/pi-defaults.json`（第 2 步） |
 | 启动即退出 | 用前台方式跑（第 4 步）直接看报错 |
 | 连续 `HTTPError; retrying` | 同 bot 有第二个进程轮询（409）。`pgrep -af "bridges/telegram.py"` 应只有一个 |
-| 服务 active 但没回复 | 发消息的账号必须是凭据里配置的那个，或者已经列进该平台的 `user_ids`。Telegram、QQ 由主用户通过可信渠道核实申请人身份后审批；日志只能排障，不得根据日志直接授权。微信须由本人扫码绑定 |
+| 服务 active 但没回复 | QQ 私聊仅管理员，绑定群内所有成员可 @ 机器人提问；Telegram 由主用户通过可信渠道核实申请人身份后审批；日志只能排障，不得根据日志直接授权。微信须由本人扫码绑定 |
 | `/status` 无反应 | 查 `journalctl`；确认出站到 `api.telegram.org:443` 或 `api.bot.qq.com:443` 可达 |
 | 有回复但报模型错 | Pi 侧模型配置问题，与桥接无关 |
 

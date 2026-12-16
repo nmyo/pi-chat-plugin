@@ -47,18 +47,13 @@ function itemFor(options, id, platformsChecked) {
   return items(options, platformsChecked).find((item) => item.id === id);
 }
 
-test('a malformed qq.user_ids blocks a doctor that would otherwise say ready', () => {
-  const item = itemFor({userIds: 'owner1'}, 'qq.user_ids');
-  assert.ok(item, 'the list is reported at all');
-  assert.equal(item.ok, false, 'a string is not a list');
-  assert.equal(item.blocking, true, 'the bridge will not start on it, so it blocks');
-  assert.match(item.fix, /docs\/deployment\.md/, 'the fix names the section that explains the field');
-});
-
-test('a list of account ids is accepted and counted', () => {
-  const item = itemFor({userIds: ['owner1', 'guest+1==']}, 'qq.user_ids');
-  assert.equal(item.ok, true, 'QQ openids are tokens, not numbers');
-  assert.match(item.detail, /2 个额外用户/);
+test('QQ lists grant nothing and invalid group bindings are rejected', () => {
+  const legacy=itemFor({userIds:['other']}, 'qq.user_ids');
+  assert.match(legacy.detail,/不再授权/);
+  const binding={appid:'app',owner:'admin',group_openid:'team'};
+  const check=groups=>itemFor({qqExtra:{groups}},'qq.groups');
+  assert.equal(check([binding]).ok,true);
+  for(const bad of [{},[{}],[binding,binding]]) assert.equal(check(bad).ok,false);
 });
 
 test('a Telegram list of negative or fractional ids is refused', () => {

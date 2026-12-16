@@ -1,10 +1,9 @@
-"""Both bridges persist owner-approved grants through this writer."""
+"""Persist Telegram owner-approved grants."""
 import fcntl
 import json
 import os
 from pathlib import Path
 import stat
-import sys
 import tempfile
 
 
@@ -21,16 +20,11 @@ def grant(path, platform, owner, account):
         if platform == 'telegram':
             valid = lambda v: type(v) is int and 0 < v <= 2**53 - 1
             current = section.get('user_id')
-        elif platform == 'qq':
-            valid = lambda v: isinstance(v, str) and 0 < len(v) <= 128 and not any(c.isspace() for c in v)
-            current = None
-            if not section.get('credentials_file'):
-                current = Path(section['user_openid_file']).read_text(encoding='utf-8').strip()
         else:
             raise ValueError('unsupported platform')
         if section.get('credentials_file'):
             creds = json.loads(Path(section['credentials_file']).read_text(encoding='utf-8'))
-            current = creds['userId' if platform == 'telegram' else 'owner']
+            current = creds['userId']
         if not valid(current) or current != owner or not valid(account) or account == owner:
             raise ValueError('invalid account or owner changed')
         ids = section.setdefault('user_ids', [])
@@ -51,10 +45,3 @@ def grant(path, platform, owner, account):
                 tmp.unlink(missing_ok=True)
     finally:
         os.close(directory)
-
-
-if __name__ == '__main__':
-    try:
-        grant(os.environ['PI_PLATFORM_CONFIG'], 'qq', os.environ['ACCESS_OWNER'], os.environ['ACCESS_ACCOUNT'])
-    except Exception as error:
-        sys.exit(type(error).__name__)

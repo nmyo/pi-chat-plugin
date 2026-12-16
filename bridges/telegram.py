@@ -25,7 +25,7 @@ from lib import builtin_command, model_command
 from shared import media, telegram_api, update as pi_update
 from shared.approval import Approvals
 from shared.child_lifecycle import idle_ms as child_idle_ms
-from shared.progress import ProgressTurn
+from shared.progress import ProgressTurn, turn_timeout
 from shared.status import status_text as system_status
 
 # Configuration is read once at import time, so a host that is not set up yet must
@@ -320,7 +320,7 @@ class Pi:
         env['PI_REMINDER_BOT'] = TOKEN.partition(':')[0] if ':' in TOKEN else ''
         env['PI_CHAT_USER'] = env['PI_CHAT_ID'] = str(self.chat.chat_id)
         args = [config.node, str(ROOT / 'pi-launch.js'), 'telegram']
-        self.process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=str(ROOT), env=env, text=True, encoding='utf-8', bufsize=1)
+        self.process = subprocess.Popen(args, start_new_session=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=str(ROOT), env=env, text=True, encoding='utf-8', bufsize=1)
     def discard(self):
         """Forget the child so the next ask starts a fresh one.
 
@@ -411,6 +411,37 @@ class Pi:
     def _ask(self, message, images=None):
         if self.process is None or self.process.poll() is not None:
             self.start()
+        process = self.process
+        expired = threading.Event()
+
+        def expire():
+            if self.process is process and process.poll() is None:
+                expired.set()
+                try:
+                    if getattr(process, 'pid', None):
+                        os.killpg(process.pid, 9)
+                    else:
+                        process.kill()
+                except OSError as exc:
+                    logging.error('Pi timeout stop failed (%s)', type(exc).__name__)
+
+        timer = threading.Timer(turn_timeout(), expire)
+        timer.daemon = True
+        timer.start()
+        try:
+            answer = self._read_turn(message, images)
+        except (BrokenPipeError, OSError):
+            if not expired.is_set():
+                raise
+        finally:
+            timer.cancel()
+            timer.join()
+        if expired.is_set():
+            self.discard()
+            return reply('turn_timeout')
+        return answer
+
+    def _read_turn(self, message, images):
         payload = {'id': 'telegram', 'type': 'prompt', 'message': message}
         if images:
             payload['images'] = images
@@ -456,6 +487,7 @@ class Pi:
                             if self.process is None or self.process.poll() is not None:
                                 break
                             if time.monotonic() >= deadline:
+                                send(reply('approval_timeout'), chat.chat_id)
                                 break
                     except Exception as exc:
                         logging.error('Approval delivery failed (%s)', type(exc).__name__)
@@ -486,7 +518,7 @@ class Pi:
                     return reply('turn_failed',
                                  error=str(event.get('error') or REPLIES['unknown_error']))
                 if event.get('data', {}).get('disposition') == 'handled':
-                    return '\n'.join(texts)
+                    return '\n'.join(texts) or reply('empty_answer')
             if event.get('type') == 'message_end':
                 msg = event.get('message', {})
                 if msg.get('role') == 'assistant':
@@ -503,7 +535,7 @@ class Pi:
                 if joined:
                     return joined
                 if errors:
-                    return reply('model_no_output', reason='; '.join(errors))
+                    return reply('model_no_output')
                 return reply('empty_answer')
         self.discard()
         return reply('backend_down')

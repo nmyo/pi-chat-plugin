@@ -6,6 +6,14 @@ const {EventEmitter} = require('node:events');
 const {WeixinPi} = require('../bridges/weixin-rpc');
 function child() { const p = new EventEmitter(); p.stdout = new PassThrough(); p.stdin = new PassThrough(); p.exitCode = null; p.kill = () => {}; return p; }
 const tick = () => new Promise(resolve => setImmediate(resolve));
+const replies=require('../shared/replies.json');
+test('empty, failed and disconnected turns use shared replies',async()=>{
+ const proc=child(),pi=new WeixinPi({spawn:()=>proc,sendApproval:async()=>{}});
+ const emit=e=>proc.stdout.write(JSON.stringify(e)+'\n');
+ let result=pi.ask('empty');emit({type:'agent_settled'});assert.equal(await result,replies.empty_answer);
+ result=pi.ask('error');emit({type:'message_end',message:{role:'assistant',errorMessage:'PRIVATE'}});emit({type:'agent_settled'});assert.equal(await result,replies.model_no_output);
+ result=pi.ask('dead');proc.emit('exit');assert.equal(await result,replies.backend_down);pi.close();
+});
 test('RPC prompt returns settled assistant reply', async () => {
  const proc = child(), pi = new WeixinPi({spawn:()=>proc, sendApproval:async()=>{}});
  const result = pi.ask('hello'); await tick();
@@ -54,6 +62,7 @@ test('denial rejects the pending approval', async () => {
  const result=pi.ask('do work'); await tick();
  proc.stdout.write(JSON.stringify({type:'extension_ui_request',method:'confirm',id:'deny',title:'需要你确认的操作（以 root 权限执行）',message:'操作详情'})+'\n');
  await tick(); assert.equal(pi.decide(sent[0].match(/拒绝 [0-9a-f]{12}/)[0]),true); await tick();
+ assert.equal(sent[1],replies.approval_denied);
  assert.ok(input.some(e=>e.type==='extension_ui_response' && e.id==='deny' && e.confirmed===false));
  proc.stdout.write(JSON.stringify({type:'agent_settled'})+'\n'); await result; pi.close();
 });
@@ -63,6 +72,7 @@ test('approval waits for owner decision and writes confirmation', async () => {
  const result = pi.ask('do work'); await tick();
  proc.stdout.write(JSON.stringify({type:'extension_ui_request',method:'confirm',id:'a',title:'需要你确认的操作（以 root 权限执行）',message:'操作详情'})+'\n');
  await tick(); assert.match(sent[0],/操作详情/); assert.equal(pi.decide('同意'),false); assert.equal(pi.decide(sent[0].match(/同意 [0-9a-f]{12}/)[0]),true); await tick();
+ assert.equal(sent[1],replies.approval_given);
  assert.ok(input.some(e=>e.type==='extension_ui_response' && e.id==='a' && e.confirmed));
  proc.stdout.write(JSON.stringify({type:'agent_settled'})+'\n'); await result; pi.close();
 });

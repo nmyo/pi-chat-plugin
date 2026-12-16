@@ -11,7 +11,7 @@ const path = require('path');
 const ROOT = path.join(__dirname, '..');
 const {config: paths, readSettings} = require(path.join(ROOT, 'lib', 'config.js'));
 const {readCredential} = require(path.join(ROOT, 'lib', 'credentials.js'));
-const {allowedUsers, chatToken, unknownTracker, ChatStates} = require(path.join(ROOT, 'lib', 'chat-state.js'));
+const {chatToken, boundGroup, ChatStates} = require(path.join(ROOT, 'lib', 'chat-state.js'));
 const modelCommand = require(path.join(ROOT, 'lib', 'model-command.js'));
 // Everything below assumes the host is configured. When it is not, say which
 // file is wrong and how to fix it, then stop: a stack trace on stderr reads as a
@@ -58,22 +58,6 @@ const config = startup.config;
 const appId = startup.appId;
 const secret = startup.secret;
 const owner = startup.owner;
-// One QQ bot is reachable by many accounts; the owner is still allowed without being
-// listed, so a single-account install keeps its configuration and its session
-// directory exactly as they were.
-let users;
-try {
-  users = allowedUsers(config, owner, 'qq');
-} catch (error) {
-  console.error(`[qq] ${error.message}`);
-  process.exit(1);
-}
-const ACCESS = require(path.join(ROOT, 'shared', 'access.json'));
-const accessRequests = new Map();
-const accessCooldown = new Map();
-const accessTimes = [];
-let notifying = 0;
-const inlineConfig = Boolean(process.env.PI_BRIDGE_CONFIG);
 let token, expires = 0, session, seq = null, ws, heartbeat, ack = true;
 const seen = new Map();
 // Keyed by a random code, but each entry remembers which conversation asked: a
@@ -91,9 +75,6 @@ const states = new ChatStates({
   // commands that are not a task (/new, /model): their replies arrive on its stream.
   active: state => state.busy || Boolean(state.child.pending),
 });
-// One line per unknown account, id only: names are personal data and the journal is
-// read by whoever sets the host up. The id is what they need to add to user_ids.
-const unknownAccount = unknownTracker({log: id => console.error(`[qq] 忽略未授权账号 ${id}`)});
 // A command is a slash followed by letters only; "/etc/hosts" is a path.
 const isCommand = text => /^\/[A-Za-z][A-Za-z0-9_-]*$/.test(text.split(/\s+/)[0] || '');
 // The approval protocol is shared with the gate and the Telegram bridge so the
@@ -304,12 +285,10 @@ function nextSeq(msgId) {
   return next;
 }
 async function postReply(auth, to, msgId, seq, content) {
-  return http('https://api.bot.qq.com/v2/users/'+encodeURIComponent(to)+'/messages', {method:'POST',headers:{Authorization:'QQBot '+auth,'Content-Type':'application/json'},body:JSON.stringify({msg_type:0,msg_id:msgId,msg_seq:seq,content})});
+  return http('https://api.bot.qq.com/v2/'+to+'/messages', {method:'POST',headers:{Authorization:'QQBot '+auth,'Content-Type':'application/json'},body:JSON.stringify({msg_type:0,msg_id:msgId,msg_seq:seq,content})});
 }
 async function reply(msg, text) {
-  // The answer goes back to whoever asked, not to the owner: with several accounts
-  // a hardcoded recipient delivers one person's answer into another's chat.
-  const to = msg.author?.user_openid || owner;
+  const to = msg.group_openid ? 'groups/'+encodeURIComponent(msg.group_openid) : 'users/'+encodeURIComponent(owner);
   const auth = await getToken();
   // Last resort, as in the Telegram sender: an empty message is rejected by the API,
   // and the same sentence is what the other platform would have said.
@@ -346,61 +325,11 @@ async function reply(msg, text) {
 // active-message permission; failure is reported, never silently dropped.
 async function notifyActive(text, to) {
   const auth = await getToken();
-  if (!to || !users.includes(to)) throw Error('invalid recipient');
+  if (to!==owner) throw Error('invalid recipient');
   const url = 'https://api.bot.qq.com/v2/users/' + encodeURIComponent(to) + '/messages';
   // An active message has no msg_id to answer with, so it stays a single message:
   // the same clamp drops the tail and says so instead of cutting mid-sentence.
   return http(url, {method:'POST',headers:{Authorization:'QQBot '+auth,'Content-Type':'application/json'},body:JSON.stringify({msg_type:0,content:fitOne(text)})});
-}
-
-async function requestAccess(d, id) {
-  if (typeof id !== 'string' || !id || id.length > 128 || /[\s\p{C}]/u.test(id)) return;
-  const now = Date.now();
-  for (const [key, entry] of accessRequests) {
-    if (entry.until <= now) accessRequests.delete(key);
-  }
-  for (const [key, until] of accessCooldown) if (until <= now) accessCooldown.delete(key);
-  while (accessTimes.length && accessTimes[0] <= now - ACCESS.window_seconds * 1000) accessTimes.shift();
-  if (accessCooldown.has(id) || accessRequests.size >= ACCESS.limit ||
-      accessTimes.length >= ACCESS.burst || notifying >= ACCESS.burst) return;
-  accessTimes.push(now);
-  accessCooldown.set(id, now + ACCESS.minutes * 60000);
-  unknownAccount(id);
-  const code = crypto.randomBytes(6).toString('hex');
-  const prompt = ACCESS.prompt.replaceAll('{code}', code).replace('{minutes}', ACCESS.minutes).replace('{id}', () => id);
-  const entry = {code, until:now + ACCESS.minutes * 60000, prompt};
-  accessRequests.set(id, entry);
-  notifying++;
-  try {
-    await reply(d, ACCESS.denied).catch(() => console.error('[qq] 权限提示发送失败'));
-    await notifyActive(prompt, owner);
-  }
-  catch {
-    console.error('[qq] 请检查主动消息权限，主用户下次私聊时补发申请');
-    entry.retry = true;
-  } finally { notifying--; }
-}
-
-async function decideAccess(d, text) {
-  if (d.author.user_openid !== owner) return reply(d, ACCESS.owner_only);
-  const [action, code, ...extra] = text.split(/\s+/);
-  const request = code && !extra.length && [...accessRequests].find(([, item]) => item.code === code && Date.now() < item.until);
-  if (!request) return reply(d, ACCESS.expired);
-  const [id, entry] = request;
-  accessRequests.delete(id);
-  if (action === '/deny') return reply(d, ACCESS.rejected.replace('{id}', () => id));
-  if (inlineConfig) return reply(d, ACCESS.inline);
-  try {
-    await execFileAsync(paths.python, [path.join(ROOT,'lib','access.py')], {
-      timeout:10000, env:{PI_PLATFORM_CONFIG:paths.platformConfig, ACCESS_OWNER:owner, ACCESS_ACCOUNT:id},
-    });
-  } catch {
-    accessCooldown.delete(id);
-    console.error('[qq] 添加账号失败，请检查配置、主用户和写入权限');
-    return reply(d, ACCESS.failed);
-  }
-  users.push(id);
-  return reply(d, ACCESS.added.replace('{id}', () => id));
 }
 
 class Pi {
@@ -430,14 +359,24 @@ class Pi {
     const env={HOME:process.env.HOME||'/root',PATH:process.env.PATH||'/usr/local/bin:/usr/bin:/bin',LANG:process.env.LANG||'C.UTF-8',PI_APPROVAL_HOST_READY:'1'};
     for (const key of BRIDGE_ENV) if (process.env[key] !== undefined) env[key]=process.env[key];
     env.PI_CHAT_USER = chatToken(this.chat);
-    env.PI_CHAT_ID = String(this.chat);
-    env.PI_REMINDER_BOT = appId;
-    this.proc=spawn(paths.node,args,{cwd:ROOT,env,stdio:['pipe','pipe','ignore']});
+    if (this.chat!==owner) env.PI_QQ_GROUP='1';
+    else {
+      env.PI_CHAT_ID = owner;
+      env.PI_REMINDER_BOT = appId;
+    }
+    this.proc=spawn(paths.node,args,{cwd:ROOT,env,detached:true,stdio:['pipe','pipe','ignore']});
     const proc=this.proc;
     readline.createInterface({input:proc.stdout,crlfDelay:Infinity}).on('line',line=>{
       let e; try { e=JSON.parse(line); } catch { return; }
-      const p=this.pending; if (!p) return;
+      const p=this.pending; if (this.proc!==proc || !p) return;
       if(e.type==='extension_ui_request') {
+        if(this.chat!==owner) {
+          if(INTERACTIVE_METHODS.has(e.method)) {
+            proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:e.id,confirmed:false,cancelled:true})+'\n');
+            p.text.push(REPLIES.request_not_shown);
+          }
+          return;
+        }
         if(e.method==='notify') p.text.push(e.message || '');
         // Fire-and-forget requests (setWidget, setStatus, setTitle, set_editor_text)
         // ask no question: Pi sends them to decorate a TUI this channel does not
@@ -462,11 +401,13 @@ class Pi {
           // notice next to it would talk over what the user has to answer.
           if(p.progress) p.progress.markPrompted();
           const timer=setTimeout(()=>{
-            pendingApprovals.delete(code);
+            if (!pendingApprovals.delete(code)) return;
+            reply(approvalMessage,REPLIES.approval_timeout).catch(()=>console.error('[qq] 审批超时提示发送失败，请检查网络'));
             if(proc.stdin.writable) proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:e.id,confirmed:false})+'\n');
           }, APPROVAL_TTL_MS);
+          const approvalMessage=this.state.activeMessage;
           pendingApprovals.set(code,{id:e.id,proc,timer,chat:this.chat});
-          reply(this.state.activeMessage,prompt).catch(()=>{
+          reply(approvalMessage,prompt).catch(()=>{
             const entry=pendingApprovals.get(code);
             if(entry){clearTimeout(entry.timer);pendingApprovals.delete(code);if(proc.stdin.writable)proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:e.id,confirmed:false})+'\n');}
           });
@@ -490,17 +431,17 @@ class Pi {
           // start, so it keeps failing after the file on disk is repaired. Drop it
           // so the next message starts a fresh one.
           this.discard();
-          return this.finish(REPLIES.turn_failed.replace('{error}', e.error||REPLIES.unknown_error));
+          return this.finish(REPLIES.turn_failed.replace('{error}', this.chat===owner && e.error || REPLIES.unknown_error));
         }
-        if(e.data?.disposition==='handled') return this.finish(p.text.join('\n'));
+        if(e.data?.disposition==='handled') return this.finish(p.text.join('\n') || REPLIES.empty_answer);
       }
       if(e.type==='message_end' && e.message?.role==='assistant') {
         for(const c of e.message.content||[]) if(c.type==='text') p.text.push(c.text);
         if(e.message.errorMessage) p.errors.push(e.message.errorMessage);
       }
-      if(e.type==='agent_settled') this.finish(p.text.join('\n') || (p.errors.length ? REPLIES.model_no_output.replace('{reason}', p.errors.join('; ')) : REPLIES.empty_answer));
+      if(e.type==='agent_settled') this.finish(p.text.join('\n') || (p.errors.length ? REPLIES.model_no_output : REPLIES.empty_answer));
     });
-    proc.on('error',()=>{if(this.proc===proc){this.proc=null;this.finish('后端没能启动，再发一次试试。');}});
+    proc.on('error',()=>{if(this.proc===proc){this.proc=null;this.finish(REPLIES.backend_down);}});
     proc.on('exit',()=>{
       for (const [code, entry] of pendingApprovals) {
         if (entry.proc === proc) { clearTimeout(entry.timer); pendingApprovals.delete(code); }
@@ -515,9 +456,13 @@ class Pi {
     // to it, and a turn that ended in an error keeps ending in that error.
     const proc = this.proc;
     this.proc = null;
-    if (proc && proc.exitCode === null) { try { proc.kill('SIGKILL'); } catch {} }
+    if (proc && proc.exitCode === null) { try { if(proc.pid) process.kill(-proc.pid,'SIGKILL'); else proc.kill('SIGKILL'); } catch { console.error('[qq] 无法停止任务，请检查子进程'); } }
   }
-  finish(text) { if(this.pending){const p=this.pending;this.pending=null;clearTimeout(p.timer);if(p.progress) p.progress.stop();p.resolve(text);} this.armIdle(); }
+  finish(text) {
+    for (const [code, entry] of pendingApprovals) {
+      if (entry.chat===this.chat) { clearTimeout(entry.timer); pendingApprovals.delete(code); }
+    }
+    if(this.pending){const p=this.pending;this.pending=null;clearTimeout(p.timer);if(p.progress) p.progress.stop();p.resolve(text);} this.armIdle(); }
   command(payload) {
     // One non-turn RPC command (/new, /model): the child answers it itself and emits
     // no agent_settled, so the answer event is what ends the wait. `raw` tells the
@@ -557,7 +502,7 @@ class Pi {
     this.clearIdle();
     if (!this.proc || this.proc.exitCode!==null) this.start();
     return new Promise(resolve=>{
-      const timer=setTimeout(()=>{ const proc=this.proc; this.proc=null; if(proc) proc.kill('SIGKILL'); this.finish('任务超时了，已经停下。'); }, 30*60*1000);
+      const timer=setTimeout(()=>{ this.discard(); this.finish(REPLIES.turn_timeout); }, require(path.join(ROOT,'shared','progress.json')).timeout_ms);
       const p=this.pending={resolve,timer,text:[],errors:[],progress:null};
       // The waiting message is the one to answer: notices and the answer share its
       // passive window, and reply() counts them together.
@@ -572,7 +517,7 @@ class Pi {
       // Same shape as the Telegram bridge: an image reaches the model only when it
       // is sent as an `images` block, and only if the model declares image input.
       if (images && images.length) payload.images=images;
-      this.proc.stdin.write(JSON.stringify(payload)+'\n', err=>{if(err)this.finish('消息没能送出去，再发一次试试。');});
+      this.proc.stdin.write(JSON.stringify(payload)+'\n', err=>{if(err)this.finish(REPLIES.backend_down);});
     });
   }
 }
@@ -733,8 +678,7 @@ function scheduleFromText(text) {
 
 async function handle(d, state) {
   if (!d || !d.id) return;
-  const from = d.author?.user_openid;
-  if (!users.includes(from)) return unknownAccount(from);
+  if (state.id!==owner) return;
   // A busy flag belongs to the conversation: one account's turn must not refuse
   // another account's message.
   const taskBusy = () => state.busy;
@@ -753,9 +697,7 @@ async function handle(d, state) {
     return reply(d, confirmPrompt(att.content_type, size, token, text));
   }
   if (text === '/restart') {
-    // Restarting the service drops every conversation, not just this one. Any
-    // allowed account may ask: everyone in the whitelist already runs as root, so a
-    // separate rank here would only be a rank, not a boundary.
+    // Only the private owner reaches service management.
     await reply(d, REPLIES.restarting);
     await execFileAsync('/usr/bin/systemctl', ['--no-block','restart','pi-qq.service']);
     return;
@@ -767,8 +709,6 @@ async function handle(d, state) {
     // that must not be dropped. Acknowledged first, because the restart ends the
     // process. The update itself is `pi update` via shared/update.py, run as a
     // separate process so a bridge redeploy cannot leave two implementations.
-    // Updating replaces the install for everybody, and any allowed account may ask
-    // for it: the whitelist is the boundary, not a second rank inside it.
     if (taskBusy()) return reply(d, BUSY_TEXT);
     const keep = /(^|\s)(keep|--keep|--no-restart)(\s|$)/.test(text);
     state.busy = true;
@@ -838,7 +778,7 @@ async function handle(d, state) {
     await reply(d, answer);
   } catch {
     // The task outcome must always be visible; details stay out of the chat.
-    await reply(d, '这次没跑成，再发一次试试。').catch(()=>{});
+    await reply(d, REPLIES.backend_down).catch(()=>{});
   } finally { state.activeMessage = null; }
 }
 async function connect() {
@@ -856,35 +796,39 @@ async function connect() {
     else if(p.op===9){session=null;seq=null;ws.close();}
     else if(p.t==='READY'){session=p.d.session_id;console.log('QQ gateway ready');}
     else if(p.t==='RESUMED') console.log('QQ gateway resumed');
-    else if(p.t==='C2C_MESSAGE_CREATE' && !process.argv?.includes('--probe')) {
-      const d=p.d;
-      if (!d || !d.id) return;
-      if (seen.has(d.id)) return;
-      seen.set(d.id, Date.now()); if (seen.size > 1000) seen.delete(seen.keys().next().value);
-      const sender = d.author?.user_openid;
-      let current;
+    else if(['C2C_MESSAGE_CREATE','GROUP_AT_MESSAGE_CREATE'].includes(p.t) && !process.argv?.includes('--probe')) {
+      const d=p.d, group=p.t==='GROUP_AT_MESSAGE_CREATE';
+      if(!d || !d.id || (!group && (d.group_openid || d.author?.user_openid!==owner))) return;
+      if(group && !boundGroup(config,d,appId,owner)) return;
       try {
         const live=loadStartupConfig();
-        if(live.owner!==owner || live.appId!==appId || live.secret!==secret) return;
-        current=allowedUsers(live.config,owner,'qq');
+        if(live.owner!==owner || live.appId!==appId || live.secret!==secret || (group && !boundGroup(live.config,d,appId,owner))) return;
       } catch { console.error('[qq] 无法复核授权，已拒绝请求'); return; }
-      if (!users.includes(sender)) return requestAccess(d, sender).catch(()=>console.error('[qq] 申请发送失败'));
-      if (!current.includes(sender)) return;
+      const chat=group ? JSON.stringify([appId,owner,d.group_openid,d.author.member_openid]) : owner;
+      const key=JSON.stringify([chat,d.id]);
+      if (seen.has(key)) return;
+      seen.set(key, Date.now()); if (seen.size > 1000) seen.delete(seen.keys().next().value);
       const text=typeof d.content==='string'?d.content.trim():'', word=text.toLowerCase();
       const scheduleCommand=text.length<=4096?scheduleFromText(text):null;
-      const confirmation=parseConfirmation(text);
-      if (/^\/(allow|deny)(?:\s|$)/.test(text)) return decideAccess(d, text).catch(()=>console.error('[qq] 授权结果发送失败'));
-      if (sender === owner) {
-        // 主动消息受限时只能借主用户自己的消息被动回复，不能借申请人的消息 ID。
-        const pending = [...accessRequests.values()].find(e => e.retry && e.code && e.until > Date.now());
-        if (pending) {
-          pending.retry = false;
-          reply(d, pending.prompt).catch(() => { pending.retry = true; console.error('[qq] 补发申请失败'); });
-        }
+      // Reserve one slot for the owner even when many group members ask at once.
+      if(group && states.all().filter(s=>s.id!==owner && s.busy).length>=states.max-1) {
+        return reply(d,BUSY_TEXT).catch(()=>console.error('[qq] 群忙碌提示发送失败'));
       }
-      // Everything below is one conversation's: its busy flag, its child, its
-      // pending files and the message an approval prompt belongs to.
-      const state = states.get(d.author.user_openid);
+      const state=states.get(chat);
+      if(group) {
+        // A group has no path to the private command dispatcher or attachment flow.
+        if(!text || d.attachments?.length || text.startsWith('/') || scheduleCommand || APPROVE_WORDS.includes(word) || DENY_WORDS.includes(word)) {
+          return reply(d,'群里仅支持文字问答，其他操作请私聊机器人。').catch(()=>console.error('[qq] 群提示发送失败'));
+        }
+        if(state.busy) return reply(d,BUSY_TEXT).catch(()=>console.error('[qq] 群忙碌提示发送失败'));
+        state.busy=true;
+        state.activeMessage=d;
+        Promise.resolve().then(()=>state.child.ask(text)).catch(()=>REPLIES.backend_down).then(answer=>reply(d,answer))
+          .catch(()=>console.error('[qq] 群回复发送失败，请检查群消息权限'))
+          .finally(()=>{state.activeMessage=null;state.busy=false;});
+        return;
+      }
+      const confirmation=parseConfirmation(text);
       // A waiting attachment claims "处理" and the decline words before anything else
       // looks at the message: "否" is also an approval denial word, so an approval
       // branch placed first answered a declined photo with "现在没有待处理的审批".
@@ -952,7 +896,7 @@ async function connect() {
               mediaPrompt(entry.att.content_type, received.path, entry.caption, confirmation.handling),
               images));
           } catch {
-            await reply(d, '这次没跑成，再发一次试试。');
+            await reply(d, REPLIES.backend_down);
           }
         })().catch(()=>console.error('Media processing failed')).finally(()=>{ state.busy = false; });
       } else if(APPROVE_WORDS.includes(word) || DENY_WORDS.includes(word)) {
@@ -1052,7 +996,7 @@ function scheduleConnect(attempt = 0) {
 if (typeof module !== 'undefined' && require.main === module && process.argv.includes('--notify')) {
   Promise.resolve().then(()=>{
     const {text,chat,bot}=JSON.parse(fs.readFileSync(path.join(process.env.CREDENTIALS_DIRECTORY,'reminder'),'utf8'));
-    if(bot!==appId || typeof text!=='string' || !users.includes(chat)) throw Error('invalid recipient');
+    if(bot!==appId || typeof text!=='string' || chat!==owner) throw Error('invalid recipient');
     return notifyActive(text,chat);
   })
     .then(()=>process.exit(0))

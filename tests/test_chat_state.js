@@ -4,7 +4,7 @@
 // another account's conversation, and a shared busy flag refuses the wrong person.
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {chatToken, allowedUsers, unknownTracker, ChatStates} = require('../lib/chat-state.js');
+const {chatToken, boundGroup, unknownTracker, ChatStates} = require('../lib/chat-state.js');
 
 test('a plain id names its own directory', () => {
   assert.equal(chatToken('807354927'), '807354927');
@@ -21,23 +21,12 @@ test('an id that cannot be a path component becomes a digest instead of being fl
   assert.equal(chatToken('a/b'), chatToken('a/b'), 'the same id always maps to the same directory');
 });
 
-test('the owner is allowed without being listed, so a single-account config is unchanged', () => {
-  assert.deepEqual(allowedUsers({}, 'owner', 'qq'), ['owner']);
-  assert.deepEqual(allowedUsers({user_ids: []}, 'owner', 'qq'), ['owner']);
-  assert.deepEqual(allowedUsers({user_ids: ['guest']}, 'owner', 'qq'), ['owner', 'guest']);
-  assert.deepEqual(allowedUsers({user_ids: ['owner', 'guest']}, 'owner', 'qq'), ['owner', 'guest'], 'a listed owner is not duplicated');
-});
-
-test('a malformed whitelist stops the bridge with a readable line', () => {
-  // Silently ignoring the list would leave the bridge answering the owner only,
-  // which looks exactly like a user who was never added.
-  for (const bad of ['guest', 42, null, ['ok', 42], ['a b'], ['   '], [''], ['x'.repeat(129)]]) {
-    assert.throws(() => allowedUsers({user_ids: bad}, 'owner', 'qq'), /user_ids/, 'rejects ' + JSON.stringify(bad));
-  }
-  assert.throws(() => allowedUsers({user_ids: ['a b']}, 'owner', 'weixin'), /weixin\.user_ids/,
-    'the message names the platform section the operator has to edit');
-  assert.throws(() => allowedUsers({user_ids: [42]}, 'owner', 'qq'), /docs\/deployment\.md/,
-    'the message says where the field is documented');
+test('one explicit binding for this group, app and private owner is required', () => {
+  const binding={appid:'app',owner:'admin',group_openid:'team'};
+  const matches=groups=>boundGroup({groups},{group_openid:'team',author:{member_openid:'member'}},'app','admin');
+  assert.ok(matches([binding]));
+  for (const bad of [null, {}, [], [binding,binding], [{...binding,member_openid:'other'}]]) assert.equal(matches(bad),false);
+  for (const key of Object.keys(binding)) assert.equal(matches([{...binding,[key]:'other'}]),false);
 });
 
 test('an idle chat is evicted, a chat in the middle of a turn is not', () => {

@@ -186,7 +186,6 @@ test('QQ accounts are removed from the same list Telegram uses',()=>{
  // list stores -- and the owner still comes from the credentials file, never from the
  // list. WeChat has no list at all (see the account tests below).
  const {removePlatformUser,platformUsers}=require('../lib/credentials');
- const {allowedUsers}=require('../lib/chat-state');
  for(const [platform,accountFile,owner,guest] of [['qq','qq-credentials.json','8A1B2C',"D4E5F6"]]){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),`pi-add-${platform}-`)),config=path.join(root,'platforms.json');
   const file=path.join(managedDir(root),accountFile);
@@ -199,14 +198,10 @@ test('QQ accounts are removed from the same list Telegram uses',()=>{
   fs.writeFileSync(config,JSON.stringify(seeded),{mode:0o600});
   assert.deepEqual(platformUsers(config,platform,root).ids,[owner,guest]);
   assert.equal(fs.statSync(config).mode&0o777,0o600,'the whitelist file keeps its mode');
-  // The bridge reads the same file with the same rule, so the account written by hand
-  // is the account it will answer on the next start.
-  assert.deepEqual(allowedUsers(JSON.parse(fs.readFileSync(config,'utf8'))[platform],owner,platform),[owner,guest]);
   const removed=removePlatformUser({config,platform,account:guest,agentDir:root});
   assert.equal(removed.removed,true);
   assert.deepEqual(removed.ids,[owner]);
   assert.deepEqual(JSON.parse(fs.readFileSync(config,'utf8'))[platform].user_ids,[]);
-  assert.deepEqual(allowedUsers(JSON.parse(fs.readFileSync(config,'utf8'))[platform],owner,platform),[owner],'the removed account is no longer answered');
  }
 });
 test('a scanned wechat account is appended, and the existing one keeps its directories',()=>{

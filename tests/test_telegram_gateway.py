@@ -136,6 +136,7 @@ class FakeProcess:
         # not merely forgotten while it holds 50 MB and its stale session.
         self.killed = True
         self.alive = False
+        self._ui.put({'type':'__end__'})
 
     def write(self, data):
         try:
@@ -937,13 +938,21 @@ class TelegramGatewayTests(unittest.TestCase):
         self.assertTrue(answers, 'a stale button must be acknowledged or the client spins')
         self.assertTrue(answers[0]['text'].strip(), 'the acknowledgement must say something')
 
-    def test_a_turn_that_died_inside_the_model_names_the_reason(self):
+    def test_timeout_ends_the_wait(self):
+        with patch.dict('shared.progress._TIMING', timeout_ms=80):
+            gateway = self.gateway()
+            FakeProcess.hold = True
+            gateway.message(1, 'wait')
+            gateway.wait_text('任务超时', timeout=2)
+            self.assertTrue(gateway.process().killed)
+
+    def test_model_error_is_not_forwarded_verbatim(self):
         gateway = self.gateway()
         gateway.emit_next({'type': 'message_end', 'message': {
             'role': 'assistant', 'content': [], 'errorMessage': 'provider overloaded'}})
         gateway.message(1, 'hello')
-        text = gateway.wait_text('provider overloaded')
-        self.assertIn(REPLIES['model_no_output'].split('{reason}')[0], text)
+        text = gateway.wait_text(REPLIES['model_no_output'])
+        self.assertNotIn('provider overloaded', text)
 
     def test_a_stray_line_on_the_child_output_does_not_end_the_turn(self):
         gateway = self.gateway()

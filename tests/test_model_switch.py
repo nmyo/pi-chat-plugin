@@ -41,6 +41,13 @@ class ModelSwitchTests(unittest.TestCase):
             [NODE, str(ROOT / "pi-launch.js"), "--describe", platform],
             env=merged, capture_output=True, text=True, check=True).stdout)
 
+    def test_qq_group_has_no_tools_or_private_extensions(self):
+        args = self.describe('qq', {'PI_QQ_GROUP':'1', 'PI_CHAT_USER':'g-test'})['args']
+        self.assertIn('--no-tools', args)
+        self.assertIn('--no-extensions', args)
+        self.assertNotIn('-e', args)
+        self.assertIn(str(self.dir / 'qq' / '.groups' / 'g-test'), args)
+
     def test_describe_reports_the_shared_model_without_secrets(self):
         defaults = json.loads(self.defaults.read_text(encoding="utf-8"))
         for platform in ("telegram", "qq"):

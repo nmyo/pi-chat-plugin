@@ -6,7 +6,6 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {whitelistCommand}=require('../lib/whitelist');
-const {allowedUsers}=require('../lib/chat-state');
 function sandbox(platform,{owner='OWNER',userIds,accounts}={}) {
  const root=fs.mkdtempSync(path.join(os.tmpdir(),`pi-wl-${platform}-`));
  const dir=require('../lib/credentials').credentialDirectory(root);
@@ -37,14 +36,12 @@ function sandbox(platform,{owner='OWNER',userIds,accounts}={}) {
   notify:(message,level)=>messages.push({message,level}),restart:async()=>{restarts+=1;},uid});
  return {root,config,messages,restarts:()=>restarts,run,section:()=>JSON.parse(fs.readFileSync(config,'utf8'))[platform]};
 }
-test('removing an account takes it out and restarts, and the bridge stops answering it',async()=>{
+test('cleaning a legacy QQ entry changes no permission and needs no restart',async()=>{
  const box=sandbox('qq',{owner:'OWNER',userIds:['GUEST']});
- assert.deepEqual(allowedUsers(box.section(),'OWNER','qq'),['OWNER','GUEST']);
  assert.equal(await box.run('deluser GUEST'),true);
  assert.deepEqual(box.section().user_ids,[]);
- assert.match(box.messages[0].message,/已从白名单移除：GUEST/);
- assert.equal(box.restarts(),1);
- assert.deepEqual(allowedUsers(box.section(),'OWNER','qq'),['OWNER'],'a restarted bridge no longer answers the removed account');
+ assert.match(box.messages[0].message,/已从旧白名单移除：GUEST/);
+ assert.equal(box.restarts(),0);
 });
 
 test('removing a wechat bot takes the whole account out, and the last one is refused',async()=>{
@@ -137,9 +134,9 @@ test('an account listed with the wrong shape is reported, not silently dropped',
 test('/qq user lists the accounts and never restarts',async()=>{
  const box=sandbox('qq',{owner:'OWNER',userIds:['GUEST']});
  assert.equal(await box.run('user'),true,'the list is a subcommand of the same command');
- assert.match(box.messages[0].message,/当前名单：OWNER、GUEST/);
- assert.match(box.messages[0].message,/OWNER 是凭据里配置的账号/);
- assert.match(box.messages[0].message,/user_ids/,'the list says where an account is added');
+ assert.match(box.messages[0].message,/当前名单：OWNER（唯一管理员/);
+ assert.doesNotMatch(box.messages[0].message,/GUEST|主用户批准/);
+ assert.match(box.messages[0].message,/user_ids/,'legacy user_ids are explicitly ignored');
  assert.match(box.messages[0].message,/deluser/,'the list says how an account is removed');
  assert.equal(box.restarts(),0,'reading is not a change');
  assert.equal(await box.run('user GUEST'),true,'a stray argument is refused, not ignored');
@@ -173,7 +170,7 @@ test('reading the list needs no administrator rights; deleting does',async()=>{
  // Whoever sits at the terminal can read platforms.json anyway; requiring root to
  // print it would only teach people to look at the file by hand.
  assert.equal(await box.run('user',501),true);
- assert.match(box.messages[0].message,/当前名单：OWNER、GUEST/);
+ assert.match(box.messages[0].message,/当前名单：OWNER（唯一管理员/);
  assert.equal(box.restarts(),0,'reading is not a change');
  const before=fs.readFileSync(box.config,'utf8');
  await box.run('deluser GUEST',501);

@@ -16,6 +16,10 @@ _TIMING = json.loads((HERE / 'progress.json').read_text(encoding='utf-8'))
 REPLIES = json.loads((HERE / 'replies.json').read_text(encoding='utf-8'))
 
 
+def turn_timeout():
+    return _TIMING['timeout_ms'] / 1000
+
+
 def _milliseconds(value, fallback):
     """An empty or broken override falls back to the shared file.
 

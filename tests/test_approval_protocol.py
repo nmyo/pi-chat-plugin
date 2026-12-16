@@ -95,7 +95,9 @@ class ApprovalProtocolTests(unittest.TestCase):
         qq = QQ.read_text(encoding='utf-8')
         check = qq.index('if(prompt.length>MAX_APPROVAL_CHARS)')
         # The prompt goes to the chat whose turn is waiting, not to the owner.
-        send = qq.index('reply(this.state.activeMessage,prompt)')
+        capture = qq.index('const approvalMessage=this.state.activeMessage;')
+        send = qq.index('reply(approvalMessage,prompt)')
+        self.assertLess(capture, send)
         self.assertLess(check, send, 'size must be checked before the prompt is sent')
         self.assertNotIn('e.message.length<=2500', qq)
         # reply() splits at 1500; the cap must stay under that or the text is cut.

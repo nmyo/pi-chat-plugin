@@ -129,8 +129,8 @@ sudo install -m 600 /dev/null /etc/pi-chat-bridge/platforms.json
 }
 ```
 
-- `/tg` 和 `/qq` 要求输入**授权身份**：只有该账号的私聊会被处理，其他消息一律忽略，务必填对。
-- **Telegram、QQ 多人使用**：在对应平台段加 `"user_ids": [...]`，列出额外允许的账号；凭据里配置的那个账号总能用，不用重复。Telegram 是数字 ID（`[123456789, 987654321]`），QQ 是 openid（`["8A1B2C..."]`）；未授权用户私聊时，凭据中的主用户可回复 `/allow 申请码` 或 `/deny 申请码`，批准后自动写入 `user_ids`，立即生效；本机终端的 `user` 查看当前名单，`deluser` 移除一项并重启（凭据里那个账号删不掉）。每人一个 Pi 子进程和自己的 `session_dir/<id>`，忙碌、待处理附件、审批按钮按会话隔离；所有获准用户都能执行 `/update` 和 `/restart`。QQ 主动消息受限时，主用户需在 5 分钟内私聊机器人接收补发申请。也可以直接手改 `user_ids` 再重启对应服务。
+- Telegram 以凭据中的数字 ID 为主用户，可通过 /allow、/deny 审批私聊申请；额外账号写入 telegram.user_ids（正整数数组）。所有获准账号均可执行 root 任务、更新和重启，授权前务必独立核实身份。
+- QQ 仅凭据中的 owner 可以私聊及接收提醒。升级后旧 qq.user_ids 不再授权，不删除旧记录和会话；其他人创建的提醒不再发送。群聊见下文。
 - **微信没有名单，只有账号**：一个微信账号对应一个机器人（扫码拿到的就是那个账号的 token 和 owner），所以加一个机器人就是再发一次 `/wx` 扫码，配置随之变成账号列表，每个账号一条、各有自己的两个目录：
 
   ```json
@@ -147,7 +147,17 @@ sudo install -m 600 /dev/null /etc/pi-chat-bridge/platforms.json
   ```
 
   只有一个机器人的旧写法（顶层 `account_file` / `session_dir` / `state_dir`）仍然有效，被当作唯一那个账号，不必手改。`weixin.user_ids` 已经取消：写了它桥接会报错并提示改用 `/wx` 再扫码。两台机器人**不能共用 `state_dir`**（游标和进程锁都会打架），`doctor` 把重复路径判为阻断项。`/wx user` 列已绑定的账号，`/wx deluser <账号ID>` 删掉一台（账号文件保留，路径会打印出来），最后一台不能删。
-- `user_ids` 格式错（写成字符串、项不是字符串、含空白或超长；Telegram 另外不接受 0 和负数）桥接会一行提示后退出 1，不会悄悄丢掉那一项；`doctor` 对 Telegram、QQ 的 `user_ids` 和微信的每个账号都会检查。改动后重启服务生效，新会话目录会自动创建。
+- Telegram 的 user_ids 必须是正整数列表；doctor 同时检查微信账号与 QQ 群绑定格式。
+
+### QQ 群聊
+
+在 QQ 开放平台开通群聊事件及群消息回复权限，邀请机器人入群。在 platforms.json 的 qq 段添加如下字段（示例均为占位符），重启 pi-qq 后由管理员 @ 机器人测试：
+
+```json
+{"groups": [{"appid":"APP_ID","owner":"PRIVATE_OPENID","group_openid":"GROUP_OPENID"}]}
+```
+
+appid 和 owner 须匹配当前凭据。group_openid 为 GROUP_AT_MESSAGE_CREATE 事件中的群标识，不是群号。核实后再绑定，群内所有成员都可 @ 机器人并消耗模型额度。每群一条；未配置、重复或格式错误时群聊关闭，私聊不受影响。不同群、不同成员的历史分别放在 session_dir/.groups 下。仅文字问答，群内公开回复，不加载主机工具和私聊扩展。删除绑定后拒收该群新消息，不撤回已执行的任务。
 - 各平台的 `session_dir` 必须不同，否则会共用一个会话历史。微信的 `account_file` 由 `/wx` 扫码后写入配置；示例文件名不要求手工创建。
 - `common` 可覆盖 `pi-defaults.json` 的同名键，用于按部署调整而不改文件。
 
@@ -446,7 +456,7 @@ pgrep -af "bridges/telegram.py"
 
 **收不到回复但服务是 active**
 
-确认发消息的账号就是 `user_id` / `user_openid_file` 里配置的身份，或者已经列进对应平台的 `user_ids`（Telegram 数字 ID、QQ openid）。名单外的账号会收到“没有权限”，请主用户核实 ID 并按提示批准。使用 `PI_BRIDGE_CONFIG` 时需手动编辑内联配置并重启。微信没有名单：某个账号收不到回复，通常是它压根不在这台机器人的 `accounts` 里，需要在那个账号上再扫码加一台（`/wx user` 看现有账号，`/wx deluser` 删一台）。
+QQ 请检查管理员 openid 和群绑定；Telegram 请核对主用户或已批准的 user_ids。微信没有名单：某个账号收不到回复，通常是它压根不在这台机器人的 `accounts` 里，需要在那个账号上再扫码加一台（`/wx user` 看现有账号，`/wx deluser` 删一台）。
 
 **日志里看不到 token**
 

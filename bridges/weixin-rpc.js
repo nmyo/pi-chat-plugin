@@ -29,20 +29,25 @@ class WeixinPi {
     if (extra.length || code !== this.approval.code) return false;
     if (!approval.approve_words.includes(value) && !approval.deny_words.includes(value)) return false;
     const {id,timer}=this.approval; clearTimeout(timer); this.approval=null;
-    this.respond(id, approval.approve_words.includes(value)); return true;
+    const allowed=approval.approve_words.includes(value);
+    this.notice(allowed ? REPLIES.approval_given : REPLIES.approval_denied);
+    this.respond(id,allowed); return true;
+  }
+  notice(text) {
+    Promise.resolve().then(()=>this.sendApproval(text)).catch(()=>console.error('[weixin] 审批通知发送失败，请检查网络'));
   }
   start() {
     this.clearIdle();
     const proc=this.spawn(); this.proc=proc;
     readline.createInterface({input:proc.stdout,crlfDelay:Infinity}).on('line', line => {
       let event; try { event=JSON.parse(line); } catch { return; }
-      const p=this.pending; if (!p) return;
+      const p=this.pending; if (this.proc!==proc || !p) return;
       if (event.type==='extension_ui_request') {
         if (event.method==='notify') { if (event.message) p.text.push(event.message); return; }
         if (!approval.interactive_methods.includes(event.method)) return;
-        if (event.method!=='confirm' || !String(event.title||'').startsWith(approval.title) || typeof event.message!=='string' || this.approval || event.message.length>approval.max_details.qq) { this.respond(event.id,false); return; }
+        if (event.method!=='confirm' || !String(event.title||'').startsWith(approval.title) || typeof event.message!=='string' || this.approval || event.message.length>approval.max_details.qq) { p.text.push(typeof event.message==='string' && event.message.length>approval.max_details.qq ? REPLIES.approval_too_long : REPLIES.request_not_shown); this.respond(event.id,false); return; }
         const id=event.id;
-        const timer=setTimeout(()=>{ if(this.approval?.id===id) {this.approval=null; this.respond(id,false);} },approval.ttl_seconds*1000);
+        const timer=setTimeout(()=>{ if(this.approval?.id===id) {this.approval=null; this.notice(REPLIES.approval_timeout); this.respond(id,false);} },approval.ttl_seconds*1000);
         const code=require('node:crypto').randomBytes(6).toString('hex');
         const pending=this.approval={id,timer,code,sent:false};
         Promise.resolve().then(()=>this.sendApproval(`${approval.label}\n${event.message}\n\n回复“同意 ${code}”或“拒绝 ${code}”。`)).then(()=>{pending.sent=true;}).catch(()=>{if(this.approval===pending){clearTimeout(timer);this.approval=null;this.respond(id,false);}});
@@ -51,16 +56,16 @@ class WeixinPi {
         // A command is not a turn: its failure says nothing about the child's health,
         // so it is reported to the caller instead of closing the child.
         if (p.raw) { this.finish(event); return; }
-        if (!event.success) { this.finish('Pi 处理失败，请检查模型配置或会话。'); this.close(); return; }
-        if (event.data?.disposition==='handled') this.finish(p.text.join('\n'));
+        if (!event.success) { this.finish(REPLIES.turn_failed.replace('{error}',()=>event.error||REPLIES.unknown_error)); this.close(); return; }
+        if (event.data?.disposition==='handled') this.finish(p.text.join('\n') || REPLIES.empty_answer);
       }
       if (event.type==='message_end' && event.message?.role==='assistant') {
         for (const part of event.message.content||[]) if(part.type==='text') p.text.push(part.text);
         if(event.message.errorMessage) p.errors=true;
       }
-      if (event.type==='agent_settled') this.finish(p.text.join('\n') || (p.errors ? '模型调用失败，请检查 Pi 模型配置。' : 'Pi 没有返回文本。'));
+      if (event.type==='agent_settled') this.finish(p.text.join('\n') || (p.errors ? REPLIES.model_no_output : REPLIES.empty_answer));
     });
-    const died=()=>{ if(this.proc===proc){this.proc=null;this.finish('Pi 后端已退出，请重试。');} };
+    const died=()=>{ if(this.proc===proc){this.proc=null;this.finish(REPLIES.backend_down);} };
     proc.on('error',died); proc.on('exit',died);
   }
   finish(text) { if(this.approval){clearTimeout(this.approval.timer);this.approval=null;} if(this.pending){const p=this.pending;this.pending=null;clearTimeout(p.timer);p.resolve(text);} this.armIdle(); }
@@ -101,10 +106,10 @@ class WeixinPi {
   setModel(provider, id) { return this.command({type:'set_model', provider, modelId:id}); }
   ask(text) {
     this.clearIdle();
-    if(this.pending) return Promise.resolve('任务正在处理中，请稍后再试。');
+    if(this.pending) return Promise.resolve(REPLIES.busy);
     if(!this.proc) this.start();
-    return new Promise(resolve=>{ const timer=setTimeout(()=>{this.finish('任务超时，已停止。');this.close();},1800000); this.pending={resolve,timer,text:[],errors:false}; this.proc.stdin.write(JSON.stringify({id:'weixin',type:'prompt',message:text})+'\n',err=>{if(err){this.finish('无法连接 Pi，请重试。');this.close();}}); });
+    return new Promise(resolve=>{ const timer=setTimeout(()=>{this.finish(REPLIES.turn_timeout);this.close();},require('../shared/progress.json').timeout_ms); this.pending={resolve,timer,text:[],errors:false}; this.proc.stdin.write(JSON.stringify({id:'weixin',type:'prompt',message:text})+'\n',err=>{if(err){this.finish(REPLIES.backend_down);this.close();}}); });
   }
-  close() { this.clearIdle(); if(this.approval){clearTimeout(this.approval.timer);this.respond(this.approval.id,false);this.approval=null;} const p=this.proc;this.proc=null;if(p) p.kill('SIGTERM');this.finish('Pi 后端已停止。'); }
+  close() { this.clearIdle(); if(this.approval){clearTimeout(this.approval.timer);this.respond(this.approval.id,false);this.approval=null;} const p=this.proc;this.proc=null;if(p) p.kill('SIGTERM');this.finish(REPLIES.backend_down); }
 }
 module.exports={WeixinPi};

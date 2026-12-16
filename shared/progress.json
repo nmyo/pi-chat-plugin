@@ -1,5 +1,6 @@
 {
   "_comment": "When a running task first says it is still alive, and when it says so again. Offsets from the start of the turn in milliseconds. One home for three platforms: the wording is in replies.json (progress_notice / progress_remind).",
+  "timeout_ms": 1800000,
   "first_ms": 15000,
   "remind_ms": 180000
 }
