@@ -68,6 +68,11 @@ const uid = process.getuid;
 process.getuid = () => 0;
 
 const api = await import(pathToFileURL(path.join(dir, 'bridges', 'weixin-api.mjs')).href);
+// 模拟 Pi /reload：扩展重新加载，但 CommonJS 里仍有上版扫码模块。
+const loginPath = require.resolve(path.join(dir, 'bridges', 'weixin-login.js'));
+const currentLogin = require(loginPath);
+require.cache[loginPath].exports = {...currentLogin, SCAN_WINDOW_MS: 180000,
+  login: async () => { throw Error('旧扫码模块不应继续执行'); }};
 const {default: install} = await import(pathToFileURL(path.join(dir, 'extensions', 'credentials.mts')).href);
 
 const commands = new Map();

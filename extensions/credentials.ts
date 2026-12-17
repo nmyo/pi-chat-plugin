@@ -46,7 +46,10 @@ const scan: { controller?: AbortController } = {};
 const SCAN_WIDGET = 'wx-scan';
 function scanWidget(ctx: any, lines: string[] | undefined) { ctx.ui.setWidget?.(SCAN_WIDGET, lines); }
 async function runScan(ctx: any, { agentDir, dir }: { agentDir: string; dir: string }) {
-  const { login, SCAN_WINDOW_MS, SCAN_TIMEOUT } = require('../bridges/weixin-login.js');
+  // Pi /reload 不清除 createRequire 的缓存。只刷新扫码模块，让提示和轮询使用同一版代码。
+  const loginPath = require.resolve('../bridges/weixin-login.js');
+  delete require.cache[loginPath];
+  const { login, SCAN_WINDOW_MS, SCAN_TIMEOUT } = require(loginPath);
   // Every scan is a new bot and therefore a new account file. Reusing the old path
   // would overwrite the credentials of a bot that is still running.
   const file = join(dir, `weixin-${require('node:crypto').randomBytes(8).toString('hex')}.json`);
