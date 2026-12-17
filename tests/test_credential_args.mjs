@@ -78,7 +78,7 @@ async function run(name, args) {
 }
 
 test('local setup shows progress and IDs but masks secrets, and cancels before saving', async t => {
-  for (const [name, visible] of [['qq',[true,false,true]],['tg',[false,true]]]) {
+  for (const [name, visible] of [['qq',[true,false]],['tg',[false,true]]]) {
     const screens = [];
     const mock = t.mock.method(ctx.ui, 'custom', build => {
       let result;
@@ -178,6 +178,48 @@ test('an empty command still asks for the credentials, or for the WeChat scan', 
     const shown = await run(name, '');
     assert.doesNotMatch(shown, /用法：/, `/${name} without arguments answered with the usage instead of a prompt`);
   }
+});
+
+test('QQ pairs only a matching private sender and saves only after local confirmation', async t => {
+  const oldSocket=globalThis.WebSocket;
+  t.after(()=>{globalThis.WebSocket=oldSocket;});
+  t.mock.method(globalThis,'fetch',async url=>({ok:true,json:async()=>url.endsWith('/gateway')?{url:'wss://fake'}:{access_token:'fake'}}));
+  let socket,mode,previous,closed=0;
+  globalThis.WebSocket=class extends EventTarget {
+    static OPEN=1; readyState=1;
+    constructor(){super(); socket=this; queueMicrotask(()=>this.packet({op:10,d:{heartbeat_interval:30000}}));}
+    send(data){if(JSON.parse(data).op===2) queueMicrotask(()=>this.packet({op:0,t:'READY'}));}
+    packet(data){this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(data)}));}
+    close(){closed++;}
+  };
+  t.mock.method(ctx.ui,'confirm',async()=>mode==='accept');
+  t.mock.method(ctx.ui,'custom',build=>new Promise(resolve=>{
+    const keys={matches:(d,k)=>d===k};
+    const tui={requestRender(){queueMicrotask(()=>{
+      const text=widget.render(80).find(line=>line.startsWith('绑定QQ '));
+      if(!text) return;
+      assert.notEqual(text,previous);
+      if(mode==='disconnect') {socket.dispatchEvent(new Event('close'));return;}
+      if(mode==='expire') {t.mock.timers.tick(300000);return;}
+      if(mode==='cancel') {previous=text;widget.handleInput('tui.select.cancel');return;}
+      const send=(content,user_openid,type='C2C_MESSAGE_CREATE')=>socket.packet({op:0,t:type,d:{id:'id',content,author:{user_openid}}});
+      send(text,'group','GROUP_AT_MESSAGE_CREATE');send(previous,'expired');send(text+'x','wrong');
+      send(text,'paired');send(text,'late');previous=text;
+    });}};
+    const widget=build(tui,{fg:(_,s)=>s},keys,resolve);
+    if(widget.render(80)[0].includes('QQ ·')) {widget.handleInput('12345');widget.handleInput('tui.select.confirm');}
+  }));
+  const before=fs.readFileSync(platforms,'utf8'),count=controls.length;
+  t.mock.timers.enable({apis:['setTimeout']});
+  for(mode of ['cancel','deny','expire','disconnect']) {
+    assert.match(await run('qq',''),mode==='expire'?/已过期/:mode==='disconnect'?/连接失败/:/取消配对/);
+    assert.equal(fs.readFileSync(platforms,'utf8'),before);
+    assert.equal(controls.length,count);
+  }
+  mode='accept';assert.match(await run('qq',''),/已保存/);
+  const file=JSON.parse(fs.readFileSync(platforms)).qq.credentials_file;
+  assert.equal(JSON.parse(fs.readFileSync(file)).owner,'paired');
+  assert.equal(closed,5);assert.deepEqual(controls.slice(count),[['qq','apply']]);
 });
 
 test.after(() => {

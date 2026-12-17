@@ -14,7 +14,7 @@ Node.js 最低版本为 22.19.0。默认跟随 Pi 的 `pi-node/current/bin/node`
 
 ## 本机凭据设置
 
-本机 `/qq`、`/tg` 逐项显示进度、输入框和光标，支持单行粘贴、退格、回车确认和 Esc 取消。AppID、OpenID 和 Telegram 用户数字 ID 在输入框内可见，AppSecret、Bot token 和微信验证码用 `*` 遮蔽。凭据目录默认在 Pi agent 目录的 `chat-bridge/credentials/`，目录权限 700、文件权限 600；审批门禁拒绝直接读取或修改该目录中的凭据。`/qq`、`/tg`、`/wx` 扩展命令仅供交互式本机终端，不能通过 RPC 平台调用；QQ 和 Telegram 各用一个文件原子替换凭据；从旧格式切换后，仅清理统一目录内未被其他平台引用的旧普通文件。保存后尝试启动或重启对应桥接。测试：`tests/test_credentials.js`、`tests/test_credential_commands.js`、`tests/test_credentials_terminal.js`。用 `pi install` 安装后自动发现扩展；运行中的终端执行 `/reload` 后可使用。隔离安装和 RPC 命令发现测试：`tests/test_pi_package_install.py`。
+本机 `/qq`、`/tg` 逐项显示进度、输入框和光标，支持单行粘贴、退格、回车确认和 Esc 取消。AppID 和 Telegram 用户数字 ID 在输入框内可见，AppSecret、Bot token 和微信验证码用 `*` 遮蔽。凭据目录默认在 Pi agent 目录的 `chat-bridge/credentials/`，目录权限 700、文件权限 600；审批门禁拒绝直接读取或修改该目录中的凭据。`/qq`、`/tg`、`/wx` 扩展命令仅供交互式本机终端，不能通过 RPC 平台调用；QQ 和 Telegram 各用一个文件原子替换凭据；从旧格式切换后，仅清理统一目录内未被其他平台引用的旧普通文件。保存后尝试启动或重启对应桥接。测试：`tests/test_credentials.js`、`tests/test_credential_commands.js`、`tests/test_credentials_terminal.js`。用 `pi install` 安装后自动发现扩展；运行中的终端执行 `/reload` 后可使用。隔离安装和 RPC 命令发现测试：`tests/test_pi_package_install.py`。
 
 本机 Pi 终端可用 `/tg start|stop`、`/qq start|stop`、`/wx start|stop` 控制对应 systemd 服务，用 `/tg user` 看哪些账号被允许（QQ 仅管理员，Telegram 加账号写 `user_ids`，微信是一账号一机器人、再扫码即新增，见第 14 节）；首次设置凭据后尝试创建并启动服务，要求系统管理员权限。测试：`tests/test_service_manager.js`。
 
@@ -339,7 +339,7 @@ Node.js 最低版本为 22.19.0。默认跟随 Pi 的 `pi-node/current/bin/node`
 - `/qq deluser <ID>` 仅清理旧记录，无需重启。`/tg deluser <ID>`：从名单里删掉并重启；不在名单里的 ID 如实说没东西可删、不重启；凭据里配置的账号不在名单里，删它等于换人，直接拒绝并说明要改凭据。
 - `/wx deluser <账号ID>`：删掉的是一整台机器人（账号条目连着它的两个目录），只留文件本身，提示里给出文件路径以便再扫或归档；不在已绑定账号里的 ID 不重启；**最后一台不能删**——删完服务就没有机器人可跑。
 - `/tg user`、`/qq user` 列出当前名单和凭据里的账号，`/wx user` 列出已绑定的微信账号（几台机器人、各自的账号 ID）；都不做改动，也不需要管理员权限。
-- 不带子命令时行为不变：`/tg` 问 token 和账号，`/qq` 问 AppID、AppSecret 和 openid，`/wx` 出扫码链接（后台等待，`/wx cancel` 收摊）。`deluser` 少了 ID 或多了参数时给出用法，不改文件。
+- 不带子命令时：`/tg` 问 token 和账号，`/qq` 只问 AppID 和 AppSecret，临时连接网关后显示 5 分钟有效的一次性配对指令。仅匹配私聊原文，自动获取发送者 OpenID，本机确认后绑定唯一管理员。Esc、超时、连接失败或拒绝确认均不写入凭据。测试：`tests/test_credential_args.mjs`。`/wx` 出扫码链接（后台等待，`/wx cancel` 收摊）。`deluser` 少了 ID 或多了参数时给出用法，不改文件。
 - 旧写法 `userdel` / `list` 仍被接受，效果相同——改名不该让已经形成习惯的人撞墙。
 - 账号格式不对时提示用对应平台的 `user` 命令查看名单，通过独立可信渠道核实身份，不改文件；`user_ids` / `weixin.accounts` 格式不对时直接报错，不改文件。
 - 没有 `/adduser`，主用户只能处理现有申请，不能通过申请码指定其他账号。

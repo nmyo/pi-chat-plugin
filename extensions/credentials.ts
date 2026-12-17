@@ -42,6 +42,48 @@ async function secret(ctx: any, label: string, signal?: AbortSignal, visible = f
   });
 }
 
+async function pairOwner(ctx: any, appId: string, secret: string): Promise<string | undefined> {
+  const {pairQQ,PAIR_MINUTES} = require('../lib/qq-pair.js');
+  const result = await ctx.ui.custom((tui: any, theme: any, keys: any, done: any) => {
+    const controller = new AbortController();
+    const {signal} = controller;
+    let message = '';
+    const finish = (result: any) => {
+      if (signal.aborted) return;
+      controller.abort();
+      done(result);
+    };
+    void pairQQ({appId,secret,signal,onReady(text: string) {
+      message = text;
+      tui.requestRender();
+    }}).then((owner: string) => finish({owner}), (err: Error) => finish({error:err.message==='expired'?'配对码已过期，请重新执行 /qq。':'QQ 连接失败，请检查凭据、网络和机器人网关权限。若已在运行，请先执行 /qq stop。'}));
+    return {
+      render(width: number) {
+        const lines = message ? ['用管理员 QQ 私聊机器人，发送整行：',message,`${PAIR_MINUTES} 分钟内有效，勿发群聊或转发。`] : ['正在连接 QQ 机器人…'];
+        return [...lines,'Esc 取消'].flatMap(line => {
+          const rows = [];
+          let row = '', used = 0;
+          for (const ch of line) {
+            const size = ch.charCodeAt(0)>127 ? 2 : 1;
+            if (used+size>width) {rows.push(row);row='';used=0;}
+            if (size<=width) {row+=ch;used+=size;}
+          }
+          rows.push(row);
+          return rows.map(s=>theme.fg(line===message?'accent':'muted',s));
+        });
+      },
+      handleInput(data: string) { if (keys.matches(data,'tui.select.cancel')) finish({}); },
+      invalidate() {}, dispose() {controller.abort();},
+    };
+  });
+  if (!result?.owner) {
+    ctx.ui.notify(result?.error || '已取消配对，未保存凭据。',result?.error?'error':'info');
+    return;
+  }
+  if (await ctx.ui.confirm('确认绑定 QQ 唯一管理员？','仅当刚才是你本人私聊发送配对码时确认。确认后将保存凭据并替换原管理员。')) return result.owner;
+  ctx.ui.notify('已取消配对，未保存凭据。','info');
+}
+
 // 扫码是一个后台任务：链接一拿到就挂到输入框上方，命令本身立刻返回。等一次扫码不
 // 该锁住终端——不扫就放着，继续干别的；要收摊发 /wx cancel。链接在 widget 里，比
 // 一闪而过的通知更容易找回。
@@ -125,9 +167,8 @@ export default function(pi: ExtensionAPI) {
    if(args.trim()) {ctx.ui.notify(usage(platform),'error');return;}
    if(process.getuid?.() !== 0) {ctx.ui.notify('请以管理员身份运行 Pi 后配置系统服务。','error');return;}
    try {
-    preparePlatform({platform,file:config.platformConfig,stateDir:config.stateDir});
     const fields = platform === 'qq'
-      ? [{label:'AppID',visible:true}, {label:'AppSecret'}, {label:'用户 OpenID',visible:true}]
+      ? [{label:'AppID',visible:true}, {label:'AppSecret'}]
       : [{label:'Bot token'}, {label:'用户数字 ID',visible:true}];
     const values:string[]=[];
     for (const [i, field] of fields.entries()) {
@@ -137,7 +178,10 @@ export default function(pi: ExtensionAPI) {
       values.push(v);
     }
     const agentDir=process.env.PI_AGENT_DIR || process.env.PI_CODING_AGENT_DIR || join(homedir(),'.pi','agent');
-    saveCredentials({agentDir,config:config.platformConfig,platform,values:platform==='qq'?{appid:values[0],secret:values[1],owner:values[2]}:{token:values[0],userId:values[1]}});
+    const owner = platform==='qq' ? await pairOwner(ctx,values[0],values[1]) : undefined;
+    if (platform==='qq' && !owner) return;
+    preparePlatform({platform,file:config.platformConfig,stateDir:config.stateDir});
+    saveCredentials({agentDir,config:config.platformConfig,platform,values:platform==='qq'?{appid:values[0],secret:values[1],owner}:{token:values[0],userId:values[1]}});
     ctx.ui.notify('凭据已保存，正在应用。','info');
     await control(ctx,platform,'apply');
    } catch(e) {console.error('[credentials] 无法保存凭据:',e instanceof Error ? e.name : '未知错误');ctx.ui.notify('保存失败，请检查平台配置和凭据目录权限。','error');}

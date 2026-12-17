@@ -35,7 +35,7 @@ node "$BRIDGE/bridges/cli.js" selftest # 真的启动每个已配置的桥接，
 
 **必须停下来找人的三件事**，`doctor --json` 的 `needs_human` 字段会精确点名：
 
-- **拿凭据**：Telegram 要找 @BotFather 建 bot 拿 token；QQ 要去官方开放平台建应用拿 AppID/Secret，还要拿到自己的 openid；微信由用户在本机 Pi 终端用 `/wx` 扫码绑定。
+- **拿凭据**：Telegram 要找 @BotFather 建 bot 拿 token；QQ 要去官方开放平台建应用拿 AppID/Secret，在本机 `/qq` 填写这两项后，临时连接 QQ 网关。用管理员 QQ 在 5 分钟内私聊机器人发送终端显示的整行配对指令，回到终端确认，自动获取 OpenID。不要转发配对码。若重新绑定正在运行的机器人，先执行 `/qq stop`，取消后用 `/qq start` 恢复旧配置；微信由用户在本机 Pi 终端用 `/wx` 扫码绑定。
 - **填凭据本身**：由人在 Pi 本机终端使用 `/tg`、`/qq` 或 `/wx` 设置；不要将凭据放进对话、命令行参数或日志。
 - **定授权白名单**：`user_id` / owner openid 决定谁能用这个机器人。填错等于开放给陌生人，这是安全决定，要人确认。
 

@@ -824,6 +824,8 @@ async function connect() {
       if(!d || !d.id || (!group && (d.group_openid || d.author?.user_openid!==owner))) return;
       if(group && !validGroupEvent(d)) return;
       const text=typeof d.content==='string'?d.content.trim():'', word=text.toLowerCase();
+      // Never send a setup message to Pi, even if the old bridge is still running.
+      if(text.startsWith('绑定QQ ')) return;
       const applying=group && text==='申请绑定' && !d.attachments?.length;
       let live;
       try {
