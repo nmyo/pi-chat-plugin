@@ -1,5 +1,5 @@
 'use strict';
-// `/wx` 的问题是：链接一出，命令就陪着扫码等三分钟，终端在这期间什么都干不了。
+// `/wx` 的问题是：链接一出，命令就陪着扫码等待，终端在这期间什么都干不了。
 // 这个测试走真实的扩展入口和真实的登录代码，只把微信接口换成一个可以卡住、可以被
 // 取消的假接口，盯住三件事：命令立刻返回、链接出现在输入框上方、取消之后不写账号。
 //
@@ -30,6 +30,7 @@ export async function beginLogin() {
   return {qrcode: 'qr', qrcode_img_content: 'https://weixin.qq.com/scan/abc'};
 }
 export async function loginStatus(_qrcode, _base, _code, signal) {
+  if (state.expired) return {status:'expired'};
   if (state.confirmed) {
     return {status: 'confirmed', bot_token: 'secret-token', ilink_user_id: 'wxid_owner',
             ilink_bot_id: 'bot', baseurl: 'https://ilinkai.weixin.qq.com'};
@@ -104,9 +105,10 @@ const returned = await Promise.race([
 ]).finally(() => clearTimeout(timer));
 assert.equal(returned, 'returned', '/wx 不能在等待扫码时占住终端');
 
-for(let i=0;i<80 && !api.state.begins;i++) await tick();
+for(let i=0;i<80 && !lastWidget()?.join('').includes('扫码链接：https://');i++) await tick();
 const widget = lastWidget();
 assert.ok(widget, '链接出来后要挂在输入框上方');
+assert.match(widget.join(''),/10 分钟/);
 assert.match(widget.join('\n'), /https:\/\/weixin\.qq\.com\/scan\/abc/, 'widget 里有扫码链接');
 assert.match(widget.join('\n'), /\/wx cancel/, 'widget 里说怎么取消');
 assert.match(notices.map((entry) => entry.message).join('\n'), /输入框上方/, '通知里说明链接去哪找');
@@ -124,6 +126,14 @@ assert.deepEqual(registered, [], '取消不写配置');
 assert.deepEqual(controls, [], '取消不重启服务');
 assert.deepEqual(fs.readdirSync(credentialsDir), [], '取消不写账号文件');
 assert.match(await run('wx', 'cancel'), /现在没有在等待扫码/, '没有等待时取消只是告知');
+
+api.state.expired = true;
+assert.match(await run('wx',''), /链接超时未连接/);
+assert.equal(lastWidget(), undefined);
+assert.deepEqual(registered, []);
+assert.deepEqual(controls, []);
+assert.deepEqual(fs.readdirSync(credentialsDir), []);
+api.state.expired = false;
 
 // 4. 扫码成功：账号文件落在凭据目录里，配置登记一次，服务应用一次。
 api.state.confirmed = true;

@@ -3,7 +3,8 @@ const fs=require('node:fs');
 const path=require('node:path');
 // 扫码链接的有效期只在这里写一次：界面上要说的「几分钟内有效」和真正的 deadline
 // 必须对得上，两处各写一个数字迟早会互相打脸。
-const SCAN_WINDOW_MS=180000;
+const SCAN_WINDOW_MS=10*60*1000;
+const SCAN_TIMEOUT='链接超时未连接';
 function trustedBase(value) {
  const u=new URL(value);
  if(u.protocol!=='https:' || u.username || u.password || u.port || !(u.hostname==='weixin.qq.com' || u.hostname.endsWith('.weixin.qq.com'))) throw Error('微信服务地址不可信');
@@ -27,16 +28,19 @@ async function login({file,api,print,input,onLink,replace=false,signal,expiresIn
  print(`请用微信打开并扫描：${qr.qrcode_img_content}`);
  if(onLink) onLink(qr.qrcode_img_content);
  let base='https://ilinkai.weixin.qq.com',code; const deadline=now()+expiresIn;
+ const timeout=new AbortController();
+ const timer=setTimeout(()=>timeout.abort(),expiresIn);
+ const polling=signal ? AbortSignal.any([signal,timeout.signal]) : timeout.signal;
  try {
-  while(now()<deadline) {
+  while(!timeout.signal.aborted && now()<deadline) {
    if(signal?.aborted) throw cancelled();
-   const result=await api.loginStatus(qr.qrcode,base,code,signal);code=undefined;
+   const result=await api.loginStatus(qr.qrcode,base,code,polling);code=undefined;
    // 长轮询可能在截止前发出、截止后才返回。
    if(signal?.aborted) throw cancelled();
-   if(now()>=deadline) break;
+   if(timeout.signal.aborted || now()>=deadline || result.status==='expired') break;
    if(result.status==='scaned_but_redirect'){base=trustedBase(`https://${result.redirect_host}`);continue;}
-   if(result.status==='need_verifycode'||result.status==='confirmed_but_need_verifycode'){code=await input('请输入微信显示的验证码：');if(!code) throw Error('验证码输入已取消');continue;}
-   if(['expired','verify_code_blocked','binded_redirect'].includes(result.status)) throw Error('二维码过期或无法绑定，请重新登录');
+   if(result.status==='need_verifycode'||result.status==='confirmed_but_need_verifycode'){code=await input('请输入微信显示的验证码：',polling);if(!code) throw Error('验证码输入已取消');continue;}
+   if(['verify_code_blocked','binded_redirect'].includes(result.status)) throw Error('二维码过期或无法绑定，请重新登录');
    if(result.status==='confirmed'){
     if(!result.bot_token || !result.ilink_user_id || !result.ilink_bot_id) throw Error('登录响应缺少账号或扫码用户');
     const account={token:result.bot_token,owner:result.ilink_user_id,baseUrl:trustedBase(result.baseurl||base)};
@@ -49,14 +53,16 @@ async function login({file,api,print,input,onLink,replace=false,signal,expiresIn
     }
     print('微信绑定成功；请启动微信桥接。');return;
    }
-   await sleep(500);
+   await sleep(Math.min(500,deadline-now()));
   }
  } catch(error) {
   // 取消时正在飞的那次轮询会以 AbortError 结束；对外只承认一种结果。
   if(signal?.aborted) throw cancelled();
+  if(timeout.signal.aborted || now()>=deadline) throw Error(SCAN_TIMEOUT);
   throw error;
- }
- throw Error('扫码等待超时');
+ } finally {clearTimeout(timer);}
+ if(signal?.aborted) throw cancelled();
+ throw Error(SCAN_TIMEOUT);
 }
 if(require.main===module){console.error('请在 Pi 本机终端使用 /wx 设置微信凭据。');process.exitCode=1;}
-module.exports={login,SCAN_WINDOW_MS};
+module.exports={login,SCAN_WINDOW_MS,SCAN_TIMEOUT};

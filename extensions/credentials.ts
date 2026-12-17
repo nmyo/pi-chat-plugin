@@ -27,9 +27,15 @@ async function whitelist(ctx: any, platform: string, parts: string[]): Promise<b
   });
 }
 
-async function secret(ctx: any, label: string): Promise<string | undefined> {
+async function secret(ctx: any, label: string, signal?: AbortSignal): Promise<string | undefined> {
   return ctx.ui.custom((tui: any, theme: any, keys: any, done: (value?: string) => void) => {
-    return secretInput(tui, theme, keys, done, label);
+    const cancel = () => done();
+    if (signal?.aborted) queueMicrotask(cancel);
+    else signal?.addEventListener('abort', cancel, {once:true});
+    return secretInput(tui, theme, keys, (value?: string) => {
+      signal?.removeEventListener('abort', cancel);
+      done(value);
+    }, label);
   });
 }
 
@@ -40,13 +46,13 @@ const scan: { controller?: AbortController } = {};
 const SCAN_WIDGET = 'wx-scan';
 function scanWidget(ctx: any, lines: string[] | undefined) { ctx.ui.setWidget?.(SCAN_WIDGET, lines); }
 async function runScan(ctx: any, { agentDir, dir }: { agentDir: string; dir: string }) {
-  const { login, SCAN_WINDOW_MS } = require('../bridges/weixin-login.js');
+  const { login, SCAN_WINDOW_MS, SCAN_TIMEOUT } = require('../bridges/weixin-login.js');
   // Every scan is a new bot and therefore a new account file. Reusing the old path
   // would overwrite the credentials of a bot that is still running.
   const file = join(dir, `weixin-${require('node:crypto').randomBytes(8).toString('hex')}.json`);
   const controller = new AbortController();
   scan.controller = controller;
-  const note = `等待微信扫码（${Math.round(SCAN_WINDOW_MS / 60000)} 分钟内有效）。`;
+  const note = `等待微信扫码（最多等待 ${Math.round(SCAN_WINDOW_MS / 60000)} 分钟）。`;
   let link = '';
   const show = () => scanWidget(ctx, [note, link ? `扫码链接：${link}` : '正在获取扫码链接…', '不扫码不影响继续使用；取消用 /wx cancel。']);
   try {
@@ -54,7 +60,7 @@ async function runScan(ctx: any, { agentDir, dir }: { agentDir: string; dir: str
     ctx.ui.notify('扫码链接会显示在输入框上方，可继续使用 Pi。取消请用 /wx cancel。', 'info');
     const api = await import('../bridges/weixin-api.mjs');
     if (controller.signal.aborted) throw Error('扫码已取消');
-    await login({ file, api, signal: controller.signal, onLink: (value: string) => { link = value; show(); }, print: () => {}, input: async (prompt: string) => await secret(ctx, prompt) });
+    await login({ file, api, signal: controller.signal, onLink: (value: string) => { link = value; show(); }, print: () => {}, input: (prompt: string, signal: AbortSignal) => secret(ctx, prompt, signal) });
     const { accounts } = registerWeixin({ agentDir, config: config.platformConfig, file, stateDir: config.stateDir });
     ctx.ui.notify(`微信账号已保存，现在共 ${accounts} 个机器人。`, 'info');
     // 账号已落盘，重启服务期间不再接受取消。
@@ -62,7 +68,7 @@ async function runScan(ctx: any, { agentDir, dir }: { agentDir: string; dir: str
     const reason = e instanceof Error ? e.message : '未知错误';
     // 取消和超时是预期结局，不是故障；只有真的坏了才写 console 给排查的人看。
     if (controller.signal.aborted) ctx.ui.notify('已取消扫码，没有保存账号。', 'info');
-    else if (/超时/.test(reason)) ctx.ui.notify('扫码等待超时，没有保存账号；需要时再发 /wx。', 'info');
+    else if (reason === SCAN_TIMEOUT) ctx.ui.notify(SCAN_TIMEOUT, 'info');
     else {
       console.error('[credentials] 微信绑定失败:', e instanceof Error ? e.name : '未知错误');
       ctx.ui.notify(require('node:fs').existsSync(file) ? `扫码账号已保存但配置更新失败；请把 ${file} 加进 platforms.json 的 weixin.accounts，然后重启服务。` : '微信绑定失败，请检查网络及平台配置。', 'error');
