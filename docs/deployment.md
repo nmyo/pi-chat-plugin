@@ -171,6 +171,16 @@ sudo install -d -m 700 /var/lib/pi-chat-bridge/sessions
 sudo install -d -m 700 /var/lib/pi-chat-bridge/qq-sessions
 ```
 
+### 可选：私聊工具审查
+
+platforms.json 顶层可加以下字段，三个平台共用。省略时默认开启自动审批，不启用独立模型。下例显式设置 observe 为 true，改用观察模式。project 必须指向已有、非主目录、非根目录的真实项目路径。未配置时不匹配项目规则。
+
+    "review": {"observe": true, "project": "/srv/my-project", "reviewer": {"port": 8080, "model": "local-review"}}
+
+不使用 AI 时省略 reviewer。仅配置可信本机服务：向 127.0.0.1 指定端口的 /v1/chat/completions 发送任务文本、相对路径及编辑内容，不附带 Pi 凭据。敏感信息检测不能保证识别所有秘密。超时（15 秒）、异常或未配置转人工。AI 同意不能取代人工确认。
+
+observe 是没有个人设置时的默认值。私聊 /review on 或 /review off 的选择按账号持久化，优先于此默认值。开启自动审查时，标准模式额外放行固定查询及满足学习门槛的只读查询，临时开发模式还允许新建普通项目源码；AI 拒绝会阻止编辑。审查状态在状态目录的 bridge-review 下按平台和账号隔离，目录 700，文件 600，按 UTC 日期保留最近 30 天，访问时清理。配置或记录不可用时阻止工具调用。学习状态保存在同一账号的 mode.json 中，只记录有限的规则标识、环境摘要、计数、时间和最多三个随机任务 ID，不保存原文。没有额外服务或模型调用。仅识别可信系统程序，发现自定义 Shell 或命令前缀时回退人工。此机制不隔离已获批准的进程。
+
 ## 4. 首次运行
 
 先前台跑一次，确认能看到日志再交给 systemd：

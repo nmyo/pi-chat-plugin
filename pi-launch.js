@@ -95,6 +95,11 @@ if (process.argv[2] === '--describe') {
   const childEnv = {
     ...require('./lib/child-env').childEnv(),
     PI_APPROVAL_HOST_READY: '1',
+    ...(!qqGroup && {
+      PI_REVIEW_DIR:path.join(config.stateDir,'bridge-review',platform,require('node:crypto').createHash('sha256')
+        .update(JSON.stringify([session,process.env.PI_REMINDER_BOT||'',chatUser])).digest('hex')),
+      PI_REVIEW_CONFIG:JSON.stringify(settings.review===undefined ? {} : settings.review),
+    }),
     PI_MODEL_ENDPOINTS: JSON.stringify({...modelEndpoints, ...configuredEndpoints}),
     ...(activeProvider && activeModel ? {PI_DEFAULT_PROVIDER: activeProvider, PI_DEFAULT_MODEL: activeModel} : {}),
     PI_PLATFORM: platform,

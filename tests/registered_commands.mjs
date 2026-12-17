@@ -13,7 +13,7 @@ const dir = await mkdtemp(join(tmpdir(), 'registered-'));
 for (const name of await readdir(join(ROOT, 'extensions'))) {
   if (!name.endsWith('.ts')) continue;
   // The entry point is loaded as .mts, matching the other extension tests.
-  const target = name === 'session-manager.ts' ? 'session-manager.mts' : name;
+  const target = ['session-manager.ts','approval-gate.ts'].includes(name) ? name.replace('.ts','.mts') : name;
   await copyFile(join(ROOT, 'extensions', name), join(dir, target));
 }
 
@@ -24,4 +24,10 @@ install({
   registerCommand: (name) => { names.add(name); },
   setModel: async () => {},
 });
+process.env.PI_PLATFORM='telegram';
+process.env.PI_BRIDGE_ROOT=ROOT;
+process.env.PI_REVIEW_DIR=join(dir,'review');
+delete process.env.PI_REVIEW_CONFIG;
+const gate=await import(join(dir,'approval-gate.mts'));
+gate.default({on(){}, registerCommand:name=>names.add(name)});
 process.stdout.write(JSON.stringify([...names].sort()));

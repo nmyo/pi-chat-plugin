@@ -128,7 +128,7 @@ Telegram 和 QQ 支持以下命令，完整清单来自 `commands.json`：
 
 Pi 其余内置命令（`/session`、`/clone`、`/export`、`/compact`、`/tree`、`/fork`、`/resume`、`/copy`、`/quit` 等）只能在主机上的 Pi 终端使用，在聊天里发会直接收到这句话，不会被当成任务送给模型。
 
-微信支持授权用户的私聊文本、审批回复及 `/status`、`/new`、`/model`、`/thinking`、`/name`；其他斜杠命令直接提示不支持，不支持定时任务。平台私聊的 `/reload` 与本机 Pi 终端的扩展重载含义不同。
+微信支持授权用户的私聊文本、审批回复及 `/status`、`/new`、`/model`、`/thinking`、`/name`、`/review`；其他斜杠命令直接提示不支持，不支持定时任务。平台私聊的 `/reload` 与本机 Pi 终端的扩展重载含义不同。
 
 模型选择双向同步：桥接里切换和 Pi 内切换写同一份 `model-state.json`，启动时据此选模型。
 
@@ -154,7 +154,7 @@ Pi 其余内置命令（`/session`、`/clone`、`/export`、`/compact`、`/tree`
 ## 安全边界
 
 - **凭据**：`agent_dir` 下的 `auth.json`、`models.json`、`models-store.json` 及 `chat-bridge/credentials/` 的直接读取和修改请求由审批门禁拒绝；这是应用层保护，不是系统权限隔离（`extensions/approval-gate.ts`）。
-- **审批**：`approval-gate.ts` 是应用层控制，防止误操作，**不是系统级隔离**。批准的命令及其子进程不受进一步限制。Shell 仅自动放行单独的 `pwd`、`id -u`，其他命令及修改已有文件都需确认。微信在收到审批提示后单独回复 `同意` 或 `y` 批准，`否定` 或 `n` 拒绝。
+- **审批**：`approval-gate.ts` 是应用层控制，防止误操作，**不是系统级隔离**。批准的命令及其子进程不受进一步限制。默认开启自动审批，Shell 仅自动放行已学会的只读查询（见 docs/usage.md）及单独的固定查询（如 `pwd`、`date`、`free -h`），其他命令及修改已有文件都需确认。微信在收到审批提示后单独回复 `同意` 或 `y` 批准，`否定` 或 `n` 拒绝。
 - **子进程环境**：桥接只向 Pi 转发白名单环境变量，避免把无关凭据带进子进程。
 - **权限**：状态与凭据文件建议 0600。桥接通常需要 root（Pi agent 目录在 `/root` 下）。
 

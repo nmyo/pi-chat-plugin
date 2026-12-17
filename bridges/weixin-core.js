@@ -13,7 +13,7 @@ function decision(text) {
   if (approve.includes(value)) return true;
   if (deny.includes(value)) return false;
 }
-const NOT_HERE = '微信不支持这个命令；可用命令有 /status、/new、/model、/thinking、/name。';
+const NOT_HERE = '微信不支持这个命令；可用命令有 /status、/new、/model、/thinking、/name、/review。';
 // A command is a slash followed by letters; "/etc/hosts" is a path.
 const isCommand = text => /^\/[A-Za-z][A-Za-z0-9_-]*(\s|$)/.test(text);
 // WeChat only shows "typing" while the client is in the conversation, so a turn that
@@ -64,7 +64,7 @@ function createHandler({users = [], ask, send, status, newSession, model, builti
       : answered !== null && answered !== undefined ? answered
       // Anything left that looks like a command is not one this bridge has: it is
       // answered here so it never reaches the model as a task.
-      : isCommand(text) ? NOT_HERE
+      : isCommand(text) && !/^\/review(?:\s|$)/.test(text) ? NOT_HERE
       : await askWithProgress(() => ask(text, msg), msg);
     if (answer) await send(msg, answer);
   };

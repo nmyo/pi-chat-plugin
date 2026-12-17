@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { existsSync, lstatSync, realpathSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { join, resolve, dirname, basename } from 'node:path';
 
@@ -220,36 +221,29 @@ export default function (pi: ExtensionAPI) {
   // outside the bridges) would block the user's own tools. Stay out of the way
   // instead of registering handlers that can only refuse.
   if (!process.env.PI_PLATFORM) return;
+  const root = process.env.PI_BRIDGE_ROOT || fileURLToPath(new URL('..',import.meta.url));
+  // Register a blocking handler even if deployment of the review module failed.
+  let review: ReturnType<typeof loadReview> | undefined;
+  function loadReview() {
+    const {createReview} = createRequire(join(root,'package.json'))('./lib/review.js');
+    return createReview({dir:process.env.PI_REVIEW_DIR, raw:process.env.PI_REVIEW_CONFIG,
+      resolveTarget:actualPath, decide, title:APPROVAL.title, timeout:APPROVAL.ttl_seconds * 1000});
+  }
   pi.on('tool_call', async (event, ctx) => {
-    const decision = decide(event.toolName, event.input, {cwd:ctx.cwd});
-    if (decision.action === 'allow') return;
-    if (decision.action === 'refuse') return { block: true, reason: decision.reason };
-    let details: string;
-    try {
-      const input = event.input as Record<string, unknown>;
-      const path = typeof input.path === 'string' ? input.path : undefined;
-      const command = typeof input.command === 'string' ? input.command : undefined;
-      // Show what the operation targets plus a bounded excerpt. Large payloads are
-      // summarised rather than dropped, so common edits still reach the user.
-      const excerpt = shorten(input);
-      const summary = JSON.stringify({ tool: event.toolName, ...(path !== undefined ? { path } : {}), ...(command !== undefined ? { command } : {}), input: excerpt }, null, 2);
-      if (summary.length > 1100) {
-        return { block: true, reason: '操作内容过长，未发起审批。请拆分操作后重试。' };
-      }
-      details = summary;
-    } catch {
-      return { block: true, reason: '无法生成审批摘要，已拒绝。' };
-    }
-    if (!ctx.hasUI) {
-      return { block: true, reason: '该操作需要确认，但确认通道不可用，已拒绝。' };
-    }
-    try {
-      const approved = await ctx.ui.confirm(`${APPROVAL.title}\n${decision.reason}`, details, { timeout: APPROVAL.ttl_seconds * 1000 });
-      if (approved !== true) return { block: true, reason: '用户拒绝或审批超时。' };
-    } catch {
-      return { block: true, reason: '审批失败，已拒绝。' };
-    }
+    if (!review) return {block:true,reason:'审查模块不可用，请检查桥接安装。'};
+    return review.call(event,ctx);
   });
+  pi.on('before_agent_start', event => {review?.start(event);});
+  pi.on('tool_result', event => {review?.result(event);});
+  pi.on('agent_end', (event,ctx) => {review?.end(event,ctx);});
+  pi.registerCommand('review', {
+    description:'查看或调整本账号工具审查策略',
+    handler:async(args,ctx)=>{
+      if (!review) return ctx.ui.notify('审查模块不可用，请检查桥接安装。','error');
+      await review.command(args,ctx);
+    },
+  });
+  try {review=loadReview();} catch {console.error('[review] 加载失败，请检查桥接安装');}
   // Direct user bash bypasses the tool_call event; keep it disabled.
   pi.on('user_bash', async () => ({
     result: { output: '直接执行命令已禁用。', exitCode: 1, cancelled: false, truncated: false },

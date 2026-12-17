@@ -274,9 +274,11 @@ await check('registers its handlers inside a bridge', () => {
   const handlers = [];
   const previous = process.env.PI_PLATFORM;
   process.env.PI_PLATFORM = 'qq';
-  try { gate.default({on: (name) => handlers.push(name)}); }
+  process.env.PI_REVIEW_DIR=join(dir,'review');
+  process.env.PI_BRIDGE_ROOT=ROOT;
+  try { gate.default({on: (name) => handlers.push(name),registerCommand:()=>{}}); }
   finally { if (previous === undefined) delete process.env.PI_PLATFORM; else process.env.PI_PLATFORM = previous; }
-  assert.deepEqual(handlers.sort(), ['tool_call', 'user_bash']);
+  assert.deepEqual(handlers.sort(), ['agent_end','before_agent_start','tool_call','tool_result','user_bash']);
 });
 
 if (failures) { console.log(`\n${failures} approval gate check(s) failed`); process.exit(1); }
