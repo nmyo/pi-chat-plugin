@@ -13,7 +13,7 @@ const piOnPath = () => (process.env.PATH || '').split(path.delimiter).filter(Boo
 // Services run with systemd's PATH, which does not include the shell profile that
 // puts Pi's launcher on PATH, so the agent directory is checked as well.
 const findPi = () => [...piOnPath(), path.join(config.agentDir,'bin','pi')].find(file=>{try {fs.accessSync(file,fs.constants.X_OK); return fs.statSync(file).isFile();} catch {return false;}});
-const common = {node:process.execPath, cli:findPi(), work_dir:require('os').homedir(), agent_dir:config.agentDir, ...overrides, ...(settings.common || {})};
+const common = {node:config.node, cli:findPi(), work_dir:require('os').homedir(), agent_dir:config.agentDir, ...overrides, ...(settings.common || {})};
 const directPi = !overrides.cli && !settings.common?.cli;
 // A bridge may know a directory platforms.json does not: WeChat runs one account per
 // scanned bot in one process, so the platform entry has no single session directory

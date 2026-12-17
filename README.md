@@ -22,7 +22,7 @@ pi install .
 
 不想装 git 也可以：每次推送到 `main` 会自动打一个 zip，在 Actions 的该次运行 Artifacts 里下载；打 `v*` 标签时同一个包附到 Release 上，附 `.sha256`。解压后顶层目录是 `pi-chat-plugin/`，`pi install ./pi-chat-plugin` 即可。细节见 [docs/deployment.md](docs/deployment.md) 第 1 节。
 
-需要 Node.js >= 20、Python 3，以及一个可用的 Pi 安装（`@earendil-works/pi-coding-agent`）。
+需要 Node.js >= 22.19.0、Python 3，以及一个可用的 Pi 安装（`@earendil-works/pi-coding-agent`）。
 
 ## 配置
 
@@ -83,7 +83,7 @@ Pi 模型服务的 API key 不属于桥接用户凭据，通常由 Pi 保存在 
 | `PI_BRIDGE_UPLOADS_DIR` | `<state>/uploads` | 下载的附件 |
 | `PI_AGENT_DIR` | `/root/.pi/agent` | Pi agent 目录 |
 | `PI_DEFAULTS_FILE` | `./pi-defaults.json` | Pi 启动参数 |
-| `PI_NODE` / `PI_PYTHON` | 当前解释器 / `/usr/bin/python3` | 子进程解释器 |
+| `PI_NODE` / `PI_PYTHON` | Pi 的 `pi-node/current/bin/node` 或 PATH 中的 node / `/usr/bin/python3` | 子进程解释器 |
 
 ## 命令
 

@@ -5,6 +5,28 @@ const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
 const {createManager}=require('../lib/service-manager');
+const {checkVersion,resolveNode}=require('../lib/node-runtime');
+test('Node minimum and stable service path across upgrades',async()=>{
+ for(const version of ['20.19.0','22.18.9']) assert.throws(()=>checkVersion(version),/22\.19\.0/);
+ for(const version of ['22.19.0','22.20.0','26.0.0']) checkVersion(version);
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'bridge-runtime-'));
+ const current=path.join(dir,'pi-node/current');
+ for(const version of ['v1','v2']) {
+  const bin=path.join(dir,'pi-node',version,'bin');
+  fs.mkdirSync(bin,{recursive:true});
+  fs.writeFileSync(path.join(bin,'node'),`#!/bin/sh\necho ${version}\n`,{mode:0o755});
+ }
+ fs.symlinkSync('v1',current);
+ const node=resolveNode({XDG_DATA_HOME:dir,PATH:'/usr/bin'});
+ assert.equal(node,current+'/bin/node');
+ const manager=createManager({unitDir:dir,root:dir,node,checkExisting:false,exec:async()=> 'active'});
+ await manager.control('weixin','start');
+ const unit=fs.readFileSync(path.join(dir,'pi-weixin.service'),'utf8');
+ assert.ok(unit.includes(`WorkingDirectory=${dir}\n`));
+ assert.ok(unit.includes(`ExecStart="${node}"`));
+ fs.symlinkSync('v2',current+'.new'); fs.renameSync(current+'.new',current);
+ assert.equal(require('node:child_process').execFileSync(node,[],{encoding:'utf8'}).trim(),'v2');
+});
 test('service in a spaced path can be refreshed without copying the terminal PATH',async()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'unit test '));
  const manager=createManager({unitDir:dir,root:dir,inspect:async()=>[['/usr/bin/node',['/usr/bin/node',dir+'/bridges/qq.js']]],node:'/usr/bin/node',config:'/tmp/config',agentDir:'/tmp/agent',stateDir:'/tmp/state',exec:async args=>args[0]==='show'?(args[2].includes('LoadState')?'not-found':'{ path=/usr/bin/node ; argv[]=/usr/bin/node '+dir+'/bridges/qq.js ; }'):'active'});
