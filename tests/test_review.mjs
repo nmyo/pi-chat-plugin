@@ -45,27 +45,39 @@ async function train(h,groups=[3,2,5],command='uname -m') {
     }
   }
 }
-test('同任务只复用成功的精确查询，五分钟不续期，复用不训练长期规则',async t=>{
+test('首次审批覆盖同任务不同工具，超过五分钟仍有效，复用不训练长期规则',async t=>{
   t.mock.timers.enable({apis:['Date'],now:Date.now()});
   const h=host({},'reuse');await train(h,[1]);
-  assert.match(h.asked[0],/复用 5 分钟/);
-  t.mock.timers.tick(299999);
+  assert.match(h.asked[0],/批准整个任务/);
+  t.mock.timers.tick(600000);
   for(let i=0;i<12;i++) assert.equal(await query(h),undefined);
   assert.equal(h.asked.length,1);
   assert.match(await h.review(''),/今日任务内复用 12 次/);
   assert.match(await h.review('log'),/本轮复用/);
   assert.equal(JSON.parse(readFileSync(join(root,'shared','reuse','mode.json'))).learning.arch.approved,1);
-  t.mock.timers.tick(1);await query(h);assert.equal(h.asked.length,2);
-  await query(h,'uname -m',true);await query(h);assert.equal(h.asked.length,3);
-  begin(h);await query(h);assert.equal(h.asked.length,4);
-  await h.review('off');await query(h);await query(h);assert.equal(h.asked.length,6);
+  await query(h,'git status',true);
+  assert.equal(await query(h,'uname -m; pwd'),undefined);
+  assert.equal(await h.call('write',{path:'another.txt',content:'x'}),undefined);
+  assert.equal(await h.call('edit',{path:'main.js',oldText:'old',newText:'new'}),undefined);
+  assert.ok((await h.call('write',{path:'lib/review.js',content:'x'})).block);
+  assert.equal(h.asked.length,1);
+  h.hooks.agent_end({},h.ctx);begin(h);await query(h);assert.equal(h.asked.length,2);
+  await h.review('off');await query(h);await query(h);assert.equal(h.asked.length,4);
+  await h.review('on');await h.review('strict');await query(h);await query(h);assert.equal(h.asked.length,6);
 });
-test('复用不扩展到其他参数、组合命令、写操作或暂停规则',async()=>{
-  const h=host({},'exact');await train(h,[1]);h.ctx.ui.confirm=async()=>false;
-  assert.ok((await query(h,'uname -m; pwd')).block);
-  assert.ok((await h.call('write',{path:'another.txt',content:'x'})).block);
-  assert.ok((await h.call('bash',{command:'uname -m',timeout:10})).block);
-  assert.ok((await query(h)).block);
+test('并发调用共享一次审批，拒绝后本任务不再申请，自动查询不授予权限',async()=>{
+  for(const approve of [false,true]) {
+    const h=host({},'parallel-'+approve);begin(h);
+    assert.equal(await query(h,'pwd'),undefined);
+    let finish;
+    h.ctx.ui.confirm=(_,text)=>{h.asked.push(text);return new Promise(resolve=>{finish=resolve;});};
+    const calls=['git status','git diff'].map((command,i)=>h.hooks.tool_call({toolName:'bash',input:{command},toolCallId:String(i)},h.ctx));
+    assert.equal(h.asked.length,1);finish(approve);
+    for(const result of await Promise.all(calls)) assert.equal(!!result?.block,!approve);
+    assert.equal(!!(await query(h,'git log'))?.block,!approve);
+    assert.equal(h.asked.length,1);
+    await h.review('lock');assert.ok((await query(h,'pwd')).block);
+  }
 });
 test('审批中锁定再解锁、换任务或晚到的成功结果均不继承授权',async()=>{
   const h=host({},'stale');begin(h);
@@ -106,7 +118,7 @@ test('单任务、组合命令、未知参数和文件修改不能获得自动�
   for(const command of ['uname -m; pwd','uname -m > log','uname -m extra','git status','rm file']) {
     const n=h.asked.length;await train(h,[3,3,5],command);assert.equal(h.asked.length-n,11);
   }
-  await train(h,[1,1]);
+  await train(h,[1,1]);begin(h);
   h.ctx.ui.confirm=async()=>false;
   assert.ok((await h.call('bash',{command:'uname -m',cwd:'/tmp'})).block);
   assert.ok((await h.call('edit',{path:'main.js',oldText:'old',newText:'new'})).block);
@@ -129,7 +141,7 @@ test('拒绝一次就暂停，未返回结果不学习，首次失败不当作�
   await train(h,[4,4,4]);assert.equal(h.asked.length,13);
   const b=host({},'unconfirmed');await train(b,[3,3,3]);
   begin(b);await b.call('bash',{command:'uname -m'});begin(b);
-  await query(b,'uname -m',true);await query(b);assert.equal(b.asked.length,12);
+  await query(b,'uname -m',true);begin(b);await query(b);assert.equal(b.asked.length,12);
   await query(b);assert.equal(b.asked.length,12);
 });
 test('Pi 专用 bin 遮蔽系统程序或自定义 Shell 前缀时必须转人工',async()=>{
