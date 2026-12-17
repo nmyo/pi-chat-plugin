@@ -16,9 +16,10 @@ process.env.PI_APPROVAL_HOST_READY='1';
 process.env.PI_BRIDGE_ROOT=new URL('..',import.meta.url).pathname;
 copyFileSync(join(process.env.PI_BRIDGE_ROOT,'extensions/approval-gate.ts'),join(root,'gate.mts'));
 const {default:install}=await import(join(root,'gate.mts'));
-function host(config={},name='guest') {
+function host(config={},name='guest',scope=name) {
   const dir=join(root,name);
   process.env.PI_REVIEW_DIR=dir;
+  process.env.PI_REVIEW_RULES_DIR=join(root,'shared',scope);
   process.env.PI_REVIEW_CONFIG=JSON.stringify({project,...config});
   const hooks={},commands={},messages=[],asked=[];
   install({on:(k,f)=>hooks[k]=f,registerCommand:(k,v)=>commands[k]=v});
@@ -37,10 +38,56 @@ async function train(h,groups=[3,2,5],command='uname -m') {
   h.ctx.ui.confirm=async(_,text)=>{h.asked.push(text);return true;};
   for(const n of groups) {
     begin(h);
-    for(let i=0;i<n;i++) assert.equal(await query(h,command),undefined);
+    // 每次清除任务内复用，单独验证长期学习仍需真实人工批准。
+    for(let i=0;i<n;i++) {
+      if(i) await h.review('normal');
+      assert.equal(await query(h,command),undefined);
+    }
   }
 }
-test('学习只计跨任务的人工成功，重启后按账号隔离，收益不含内置规则',async()=>{
+test('同任务只复用成功的精确查询，五分钟不续期，复用不训练长期规则',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const h=host({},'reuse');await train(h,[1]);
+  assert.match(h.asked[0],/复用 5 分钟/);
+  t.mock.timers.tick(299999);
+  for(let i=0;i<12;i++) assert.equal(await query(h),undefined);
+  assert.equal(h.asked.length,1);
+  assert.match(await h.review(''),/今日任务内复用 12 次/);
+  assert.match(await h.review('log'),/本轮复用/);
+  assert.equal(JSON.parse(readFileSync(join(root,'shared','reuse','mode.json'))).learning.arch.approved,1);
+  t.mock.timers.tick(1);await query(h);assert.equal(h.asked.length,2);
+  await query(h,'uname -m',true);await query(h);assert.equal(h.asked.length,3);
+  begin(h);await query(h);assert.equal(h.asked.length,4);
+  await h.review('off');await query(h);await query(h);assert.equal(h.asked.length,6);
+});
+test('复用不扩展到其他参数、组合命令、写操作或暂停规则',async()=>{
+  const h=host({},'exact');await train(h,[1]);h.ctx.ui.confirm=async()=>false;
+  assert.ok((await query(h,'uname -m; pwd')).block);
+  assert.ok((await h.call('write',{path:'another.txt',content:'x'})).block);
+  assert.ok((await h.call('bash',{command:'uname -m',timeout:10})).block);
+  assert.ok((await query(h)).block);
+});
+test('审批中锁定再解锁、换任务或晚到的成功结果均不继承授权',async()=>{
+  const h=host({},'stale');begin(h);
+  h.ctx.ui.confirm=async()=>{await h.review('lock');await h.review('unlock');return true;};
+  assert.ok((await query(h)).block);
+  h.ctx.ui.confirm=async()=>{begin(h);return true;};assert.ok((await query(h)).block);
+  h.ctx.ui.confirm=async()=>true;await h.call('bash',{command:'uname -m'});
+  await h.review('off');await h.review('on');h.hooks.tool_result({toolCallId:'one',isError:false});
+  h.ctx.ui.confirm=async()=>false;assert.ok((await query(h)).block);
+});
+test('跨账号共享长期学习，临时授权和审计仍独立，拒绝后立即全局暂停',async()=>{
+  const a=host({},'wx-a','all'),b=host({},'qq-b','all'),c=host({},'tg-c','all');
+  await train(a,[3]);begin(b);assert.match(await b.review(''),/候选 1/);
+  await train(b,[2]);await train(a,[5]);begin(c);
+  assert.equal(await query(c),undefined);assert.equal(c.asked.length,0);
+  assert.match(await c.review(''),/今日操作 1 次/);
+  await c.review('off');assert.ok((await query(c)).block);
+  begin(a);a.ctx.ui.confirm=async()=>false;assert.ok((await query(a)).block);
+  assert.match(await b.review(''),/暂停 1/);
+  assert.doesNotMatch(readFileSync(join(root,'shared','all','mode.json'),'utf8'),/uname|wx-a|qq-b|tg-c/);
+});
+test('学习只计跨任务的人工成功，重启后共享，收益不含内置规则',async()=>{
   const h=host({},'learn');
   await train(h,[3]);assert.match(await h.review(''),/候选 1/);
   await train(h,[2]);assert.match(await h.review(''),/观察 1/);
@@ -50,7 +97,7 @@ test('学习只计跨任务的人工成功，重启后按账号隔离，收益�
   assert.equal(await query(fresh,'date'),undefined);
   assert.equal(fresh.asked.length,0);
   assert.match(await fresh.review(''),/生效 1.*近 7 天少审批 1 次/s);
-  const other=host({},'other');begin(other);assert.ok((await query(other)).block);
+  const other=host({},'other','learn');begin(other);assert.equal(await query(other),undefined);
   for(const file of readdirSync(h.dir)) assert.doesNotMatch(readFileSync(join(h.dir,file),'utf8'),/uname|检查状态/);
 });
 test('单任务、组合命令、未知参数和文件修改不能获得自动权限',async()=>{
@@ -81,7 +128,7 @@ test('拒绝一次就暂停，未返回结果不学习，首次失败不当作�
   const h=host({},'veto');begin(h);assert.ok((await query(h)).block);
   await train(h,[4,4,4]);assert.equal(h.asked.length,13);
   const b=host({},'unconfirmed');await train(b,[3,3,3]);
-  await b.call('bash',{command:'uname -m'});begin(b);
+  begin(b);await b.call('bash',{command:'uname -m'});begin(b);
   await query(b,'uname -m',true);await query(b);assert.equal(b.asked.length,12);
   await query(b);assert.equal(b.asked.length,12);
 });

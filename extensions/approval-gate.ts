@@ -226,7 +226,7 @@ export default function (pi: ExtensionAPI) {
   let review: ReturnType<typeof loadReview> | undefined;
   function loadReview() {
     const {createReview} = createRequire(join(root,'package.json'))('./lib/review.js');
-    return createReview({dir:process.env.PI_REVIEW_DIR, raw:process.env.PI_REVIEW_CONFIG,
+    return createReview({dir:process.env.PI_REVIEW_DIR, rulesDir:process.env.PI_REVIEW_RULES_DIR, raw:process.env.PI_REVIEW_CONFIG,
       resolveTarget:actualPath, decide, title:APPROVAL.title, timeout:APPROVAL.ttl_seconds * 1000});
   }
   pi.on('tool_call', async (event, ctx) => {
