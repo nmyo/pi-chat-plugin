@@ -14,7 +14,7 @@ Node.js 最低版本为 22.19.0。默认跟随 Pi 的 `pi-node/current/bin/node`
 
 ## 本机凭据设置
 
-本机 `/qq`、`/tg` 逐项显示进度、输入框和光标，支持单行粘贴、退格、回车确认和 Esc 取消。AppID 和 Telegram 用户数字 ID 在输入框内可见，AppSecret、Bot token 和微信验证码用 `*` 遮蔽。凭据目录默认在 Pi agent 目录的 `chat-bridge/credentials/`，目录权限 700、文件权限 600；审批门禁拒绝直接读取或修改该目录中的凭据。`/qq`、`/tg`、`/wx` 扩展命令仅供交互式本机终端，不能通过 RPC 平台调用；QQ 和 Telegram 各用一个文件原子替换凭据；从旧格式切换后，仅清理统一目录内未被其他平台引用的旧普通文件。保存后尝试启动或重启对应桥接。测试：`tests/test_credentials.js`、`tests/test_credential_commands.js`、`tests/test_credentials_terminal.js`。用 `pi install` 安装后自动发现扩展；运行中的终端执行 `/reload` 后可使用。隔离安装和 RPC 命令发现测试：`tests/test_pi_package_install.py`。
+本机 `/qq`、`/tg` 逐项显示进度、输入框和光标，支持单行粘贴、退格、回车确认和 Esc 取消。AppID 和 Telegram 用户数字 ID 在输入框内可见，AppSecret、Bot token 和微信验证码用 `*` 遮蔽。凭据目录默认在 Pi agent 目录的 `chat-bridge/credentials/`，目录权限 700、文件权限 600；审批门禁拒绝直接读取或修改该目录中的凭据。`/qq`、`/tg`、`/wx` 扩展命令仅供交互式本机终端，不能通过 RPC 平台调用；QQ 和 Telegram 各用一个文件原子替换凭据；从旧格式切换后，仅清理统一目录内未被其他平台引用的旧普通文件。保存后尝试启动或重启对应桥接。测试：`tests/test_credentials.js`、`tests/test_credential_commands.js`、`tests/test_credentials_terminal.js`。用 `pi install` 安装后自动发现扩展；运行中的终端执行 `/reload` 后可使用。凭据扩展重新加载时会刷新服务模板并重新解析 Node 路径，不会自动改写已有服务。Telegram 服务以 Python 运行桥接，通过 `PI_NODE` 和 `PATH` 使用解析到的 Node 启动 Pi。测试：`tests/test_service_manager.js`。隔离安装和 RPC 命令发现测试：`tests/test_pi_package_install.py`。
 
 本机 Pi 终端可用 `/tg start|stop`、`/qq start|stop`、`/wx start|stop` 控制对应 systemd 服务，用 `/tg user` 看哪些账号被允许（QQ 仅管理员，Telegram 加账号写 `user_ids`，微信是一账号一机器人、再扫码即新增，见第 14 节）；首次设置凭据后尝试创建并启动服务，要求系统管理员权限。测试：`tests/test_service_manager.js`。
 

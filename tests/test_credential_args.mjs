@@ -20,7 +20,11 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cred-args-'));
 // The extension is copied out so Node will load it as a module; `lib` stays the real
 // one, reached through a symlink, so the code under test is the shipped code.
 fs.mkdirSync(path.join(dir, 'extensions'));
-fs.symlinkSync(path.join(ROOT, 'lib'), path.join(dir, 'lib'));
+// Keep the systemd stub isolated even when /reload evicts the module cache.
+fs.mkdirSync(path.join(dir, 'lib'));
+for (const file of fs.readdirSync(path.join(ROOT, 'lib'))) {
+  if (file !== 'service-manager.js') fs.symlinkSync(path.join(ROOT,'lib',file),path.join(dir,'lib',file));
+}
 fs.copyFileSync(path.join(ROOT, 'extensions', 'credentials.ts'),
                 path.join(dir, 'extensions', 'credentials.mts'));
 
@@ -46,14 +50,19 @@ process.env.PI_PLATFORM_CONFIG = platforms;
 const credentials = require(path.join(ROOT, 'lib', 'credentials.js'));
 const original = {terminalAllowed: credentials.terminalAllowed};
 credentials.terminalAllowed = () => true;
-const serviceManager = require(path.join(ROOT, 'lib', 'service-manager.js'));
-const controls = [];
-serviceManager.createManager = () => ({control: async (platform, action) => { controls.push([platform, action]); }});
-serviceManager.preparePlatform = () => {};
+const managerPath = path.join(dir,'lib','service-manager.js');
+fs.writeFileSync(managerPath, 'exports.createManager = () => { throw Error("stale manager"); };');
+require(managerPath);
+fs.writeFileSync(managerPath, `
+  exports.controls = [];
+  exports.createManager = () => ({control: async (platform,action) => exports.controls.push([platform,action])});
+  exports.preparePlatform = () => {};
+`);
 const uid = process.getuid;
 process.getuid = () => 0;
 
 const {default: install} = await import(pathToFileURL(path.join(dir, 'extensions', 'credentials.mts')).href);
+const {controls} = require(managerPath);
 
 const commands = new Map();
 const notices = [];

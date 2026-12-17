@@ -27,6 +27,27 @@ test('Node minimum and stable service path across upgrades',async()=>{
  fs.symlinkSync('v2',current+'.new'); fs.renameSync(current+'.new',current);
  assert.equal(require('node:child_process').execFileSync(node,[],{encoding:'utf8'}).trim(),'v2');
 });
+test('Telegram uses Python for the bridge and the stable Node path for Pi, then restarts on apply',async()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'bridge-tg-'));
+ const root=path.resolve(__dirname,'..'), python='/usr/bin/python3';
+ const node=path.join(dir,'pi-node/current/bin/node'), script=path.join(root,'bridges/telegram.py');
+ const calls=[];
+ const manager=createManager({unitDir:dir,root,node,python,config:path.join(dir,'platforms.json'),agentDir:dir,stateDir:dir,
+  inspect:async()=>[[python,[python,script]]],
+  exec:async args=>{calls.push(args);return args[0]==='show'?'not-found':'active';}});
+ await manager.control('telegram','apply');
+ const unit=fs.readFileSync(path.join(dir,'pi-telegram.service'),'utf8');
+ assert.ok(unit.includes(`WorkingDirectory=${root}\n`));
+ assert.ok(unit.includes(`ExecStart="${python}" "${script}"\n`));
+ assert.ok(unit.includes(`"PI_NODE=${node}"`));
+ assert.ok(unit.includes(`"PATH=${path.dirname(node)}:`));
+ assert.deepEqual(calls.slice(1),[['daemon-reload'],['enable','--now','pi-telegram.service'],['is-active','pi-telegram.service']]);
+ calls.length=0;
+ await manager.control('telegram','apply');
+ assert.deepEqual(calls.slice(-2),[['restart','pi-telegram.service'],['is-active','pi-telegram.service']]);
+ await manager.control('telegram','stop');
+ assert.deepEqual(calls.at(-1),['disable','--now','pi-telegram.service']);
+});
 test('service in a spaced path can be refreshed without copying the terminal PATH',async()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'unit test '));
  const manager=createManager({unitDir:dir,root:dir,inspect:async()=>[['/usr/bin/node',['/usr/bin/node',dir+'/bridges/qq.js']]],node:'/usr/bin/node',config:'/tmp/config',agentDir:'/tmp/agent',stateDir:'/tmp/state',exec:async args=>args[0]==='show'?(args[2].includes('LoadState')?'not-found':'{ path=/usr/bin/node ; argv[]=/usr/bin/node '+dir+'/bridges/qq.js ; }'):'active'});

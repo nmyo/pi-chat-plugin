@@ -7,11 +7,13 @@ import { homedir } from 'node:os';
 const require = createRequire(import.meta.url);
 const { saveCredentials, terminalAllowed, preflightWeixin, registerWeixin } = require('../lib/credentials.js');
 const { whitelistCommand, usage } = require('../lib/whitelist.js');
+// /reload keeps CommonJS modules cached. Refresh both the unit template and
+// its runtime paths before constructing the service manager.
+for (const file of ['node-runtime','config','service-manager','secret-input']) {
+  delete require.cache[require.resolve('../lib/'+file+'.js')];
+}
 const { config } = require('../lib/config.js');
-// /reload keeps CommonJS modules cached, including the previous input widget.
-const inputPath = require.resolve('../lib/secret-input.js');
-delete require.cache[inputPath];
-const { secretInput } = require(inputPath);
+const { secretInput } = require('../lib/secret-input.js');
 const { createManager, preparePlatform } = require('../lib/service-manager.js');
 const manager = createManager({root:join(dirname(fileURLToPath(import.meta.url)),'..'),node:config.node,python:config.python,config:config.platformConfig,agentDir:config.agentDir,stateDir:config.stateDir});
 async function control(ctx: any, platform: string, action: string) {
