@@ -5,8 +5,13 @@ const {terminalAllowed}=require('../lib/credentials');
 test('secret input masks typed characters and handles backspace and confirmation',()=>{
  const {secretInput}=require('../lib/secret-input'); let result;
  const component=secretInput({requestRender(){}},{fg:(_style,text)=>text},{matches:(data,key)=>data===(key==='tui.select.confirm'?'ENTER':'ESC')},v=>{result=v;},'Token');
- component.handleInput('abc'); assert.equal(component.render()[1],'***');
- component.handleInput('\x7f'); assert.equal(component.render()[1],'**');
+ assert.match(component.render()[2],/^│▏输入或粘贴/);
+ component.handleInput('ENTER'); assert.match(component.render()[4],/请先输入/);
+ component.handleInput('\x1b[200~abc\n\x1b[201~'); assert.match(component.render()[2],/^│\*{3}▏/);
+ assert.ok(!component.render().join('').includes('abc'));
+ component.handleInput('\x7f'); assert.match(component.render()[2],/^│\*{2}▏/);
+ component.handleInput('\x1b[200~x\ny\x1b[201~'); assert.match(component.render()[4],/单行/);
+ assert.equal(component.render(4)[2],'│*▏│');
  component.handleInput('ENTER'); assert.equal(result,'ab');
 });
 test('credential commands require a local interactive TUI, not RPC or piped input',()=>{

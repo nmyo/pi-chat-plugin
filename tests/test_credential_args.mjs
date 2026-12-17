@@ -77,6 +77,29 @@ async function run(name, args) {
   return notices.map((entry) => entry.message).join('\n');
 }
 
+test('local setup shows progress and IDs but masks secrets, and cancels before saving', async t => {
+  for (const [name, visible] of [['qq',[true,false,true]],['tg',[false,true]]]) {
+    const screens = [];
+    const mock = t.mock.method(ctx.ui, 'custom', build => {
+      let result;
+      const input = build({requestRender(){}}, {fg:(_,s)=>s}, {matches:(d,k)=>d===k}, v=>{result=v;});
+      input.handleInput('12345');
+      screens.push(input.render(40));
+      input.handleInput(screens.length===visible.length?'tui.select.cancel':'tui.select.confirm');
+      return result;
+    });
+    assert.match(await run(name,''), /已取消设置/);
+    mock.mock.restore();
+    assert.equal(screens.length, visible.length);
+    screens.forEach((lines,i)=>{
+      assert.ok(lines[0].startsWith((i+1)+'/'+visible.length));
+      assert.equal(lines.join('').includes('12345'),visible[i]);
+      assert.equal(lines[2].includes('*****'),!visible[i]);
+    });
+  }
+  assert.deepEqual(controls, []);
+});
+
 test('a mistyped subcommand lists what the command does, for all three platforms', async () => {
   const before = fs.readFileSync(platforms, 'utf8');
   for (const name of ['tg', 'qq', 'wx']) {

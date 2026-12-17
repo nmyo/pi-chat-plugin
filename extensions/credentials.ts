@@ -8,7 +8,10 @@ const require = createRequire(import.meta.url);
 const { saveCredentials, terminalAllowed, preflightWeixin, registerWeixin } = require('../lib/credentials.js');
 const { whitelistCommand, usage } = require('../lib/whitelist.js');
 const { config } = require('../lib/config.js');
-const { secretInput } = require('../lib/secret-input.js');
+// /reload keeps CommonJS modules cached, including the previous input widget.
+const inputPath = require.resolve('../lib/secret-input.js');
+delete require.cache[inputPath];
+const { secretInput } = require(inputPath);
 const { createManager, preparePlatform } = require('../lib/service-manager.js');
 const manager = createManager({root:join(dirname(fileURLToPath(import.meta.url)),'..'),node:config.node,python:config.python,config:config.platformConfig,agentDir:config.agentDir,stateDir:config.stateDir});
 async function control(ctx: any, platform: string, action: string) {
@@ -27,7 +30,7 @@ async function whitelist(ctx: any, platform: string, parts: string[]): Promise<b
   });
 }
 
-async function secret(ctx: any, label: string, signal?: AbortSignal): Promise<string | undefined> {
+async function secret(ctx: any, label: string, signal?: AbortSignal, visible = false): Promise<string | undefined> {
   return ctx.ui.custom((tui: any, theme: any, keys: any, done: (value?: string) => void) => {
     const cancel = () => done();
     if (signal?.aborted) queueMicrotask(cancel);
@@ -35,7 +38,7 @@ async function secret(ctx: any, label: string, signal?: AbortSignal): Promise<st
     return secretInput(tui, theme, keys, (value?: string) => {
       signal?.removeEventListener('abort', cancel);
       done(value);
-    }, label);
+    }, label, visible);
   });
 }
 
@@ -123,9 +126,16 @@ export default function(pi: ExtensionAPI) {
    if(process.getuid?.() !== 0) {ctx.ui.notify('请以管理员身份运行 Pi 后配置系统服务。','error');return;}
    try {
     preparePlatform({platform,file:config.platformConfig,stateDir:config.stateDir});
-    const labels=platform==='qq'?['AppID','AppSecret','用户 openid']:['Bot token','用户数字 ID'];
+    const fields = platform === 'qq'
+      ? [{label:'AppID',visible:true}, {label:'AppSecret'}, {label:'用户 OpenID',visible:true}]
+      : [{label:'Bot token'}, {label:'用户数字 ID',visible:true}];
     const values:string[]=[];
-    for(const label of labels){const v=await secret(ctx,label);if(!v) {ctx.ui.notify('已取消设置。','info');return;}values.push(v);}
+    for (const [i, field] of fields.entries()) {
+      const title = `${i+1}/${fields.length} ${platform==='qq'?'QQ':'Telegram'} · ${field.label}`;
+      const v = await secret(ctx,title,undefined,field.visible);
+      if (!v) {ctx.ui.notify('已取消设置。','info');return;}
+      values.push(v);
+    }
     const agentDir=process.env.PI_AGENT_DIR || process.env.PI_CODING_AGENT_DIR || join(homedir(),'.pi','agent');
     saveCredentials({agentDir,config:config.platformConfig,platform,values:platform==='qq'?{appid:values[0],secret:values[1],owner:values[2]}:{token:values[0],userId:values[1]}});
     ctx.ui.notify('凭据已保存，正在应用。','info');
