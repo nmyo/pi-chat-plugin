@@ -19,12 +19,6 @@
       "menu": "查看或切换模型"
     },
     {
-      "name": "/review",
-      "owner": "pi",
-      "help": "查看或调整本账号的工具审查策略",
-      "menu": "工具审查与审计记录"
-    },
-    {
       "name": "/schedule",
       "owner": "pi",
       "help": "创建定时消息",

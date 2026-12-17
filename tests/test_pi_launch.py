@@ -16,7 +16,7 @@ class LaunchContractTests(unittest.TestCase):
         package = json.loads((ROOT / 'package.json').read_text(encoding='utf-8'))
         self.assertEqual(package['peerDependencies']['@earendil-works/pi-coding-agent'], '*')
         entries = package['pi']['extensions']
-        self.assertEqual(set(entries), {'./extensions/session-manager.ts', './extensions/approval-gate.ts', './extensions/credentials.ts'})
+        self.assertEqual(set(entries), {'./extensions/session-manager.ts', './extensions/tool-guard.ts', './extensions/credentials.ts'})
         for entry in entries:
             self.assertTrue((ROOT / entry).is_file(), entry)
 
@@ -26,7 +26,7 @@ class LaunchContractTests(unittest.TestCase):
             cli = root / 'pi'
             cli.write_text('#!/usr/bin/env node\n', encoding='utf-8')
             cli.chmod(0o755)
-            env = dict(os.environ, PATH=tmp, HOME=tmp, PI_AGENT_DIR=tmp,
+            env = dict(os.environ, PI_NODE=NODE, PATH=tmp, HOME=tmp, PI_AGENT_DIR=tmp,
                        PI_DEFAULTS_FILE=str(root / 'missing.json'),
                        PI_MODEL_STATE_FILE=str(root / 'missing-state'),
                        PI_BRIDGE_CONFIG=json.dumps({'telegram': {'session_dir': str(root / 'session')}}))
@@ -89,7 +89,7 @@ class LaunchContractTests(unittest.TestCase):
             cli.write_text('#!/usr/bin/env node\n', encoding='utf-8')
             cli.chmod(0o755)
             base = root / 'sessions'
-            env = dict(os.environ, PATH=tmp, HOME=tmp, PI_AGENT_DIR=tmp,
+            env = dict(os.environ, PI_NODE=NODE, PATH=tmp, HOME=tmp, PI_AGENT_DIR=tmp,
                        PI_DEFAULTS_FILE=str(root / 'missing.json'),
                        PI_MODEL_STATE_FILE=str(root / 'missing-state'),
                        PI_BRIDGE_CONFIG=json.dumps({'telegram': {'session_dir': str(base)}}))
@@ -132,7 +132,7 @@ class LaunchContractTests(unittest.TestCase):
             cli.chmod(0o755)
             empty = root / 'empty-path'
             empty.mkdir()
-            env = dict(os.environ, PATH=str(empty), HOME=tmp, PI_AGENT_DIR=str(agent),
+            env = dict(os.environ, PI_NODE=NODE, PATH=str(empty), HOME=tmp, PI_AGENT_DIR=str(agent),
                        PI_DEFAULTS_FILE=str(root / 'missing.json'),
                        PI_MODEL_STATE_FILE=str(root / 'missing-state'),
                        PI_BRIDGE_CONFIG=json.dumps({'weixin': {'session_dir': str(root / 'session')}}))
@@ -145,7 +145,7 @@ class LaunchContractTests(unittest.TestCase):
             root = Path(tmp)
             empty = root / 'empty-path'
             empty.mkdir()
-            env = dict(os.environ, PATH=str(empty), HOME=tmp, PI_AGENT_DIR=str(root / 'agent'),
+            env = dict(os.environ, PI_NODE=NODE, PATH=str(empty), HOME=tmp, PI_AGENT_DIR=str(root / 'agent'),
                        PI_DEFAULTS_FILE=str(root / 'missing.json'),
                        PI_MODEL_STATE_FILE=str(root / 'missing-state'),
                        PI_BRIDGE_CONFIG=json.dumps({'qq': {'session_dir': str(root / 'session')}}))

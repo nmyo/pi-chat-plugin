@@ -1,11 +1,10 @@
 """Several people on one bot: their conversations must not meet.
 
 The bridge was written for exactly one account. Every piece of state was a module
-global -- the busy flag, the pending downloads, the approval prompts, the Pi child --
+global -- the busy flag, the pending downloads, the Pi child --
 which was the same thing as "the user". A whitelist makes that wrong in ways that are
 invisible from the source: one guest's long turn refused the owner's next message, a
-file offered in one chat could be confirmed from the other, and an approval prompt
-sent to a guest could be accepted by anyone who got the button.
+file offered in one chat could be confirmed from the other.
 
 These tests run the real bridge against the stubbed Telegram API (the harness lives in
 test_telegram_gateway.py) with `telegram.user_ids` set, so the assertions are about
@@ -21,7 +20,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tests.test_telegram_gateway import (
-    APPROVAL, APPROVAL_TITLE, BUSY_TEXT, MEDIA_PROMPTS, REPLIES,
+    BUSY_TEXT, MEDIA_PROMPTS, REPLIES,
     STARTUP_TEXT, FakeProcess, Gateway, UpdatePatch,
 )
 
@@ -59,14 +58,6 @@ class MultiGateway(Gateway):
             message['text'] = text
         message.update(fields)
         self.updates.put({'update_id': update_id, 'message': message})
-
-    def callback(self, update_id, data, chat_id=OWNER):
-        self.updates.put({'update_id': update_id, 'callback_query': {
-            'id': 'cb%d' % update_id, 'data': data,
-            'from': {'id': chat_id},
-            'message': {'message_id': 501, 'chat': {'id': chat_id},
-                        'text': APPROVAL['label']},
-        }})
 
     def sent_to(self, chat_id):
         return [body['text'] for body in self.body_of('sendMessage')
@@ -161,7 +152,7 @@ class AccountsAreIsolated(unittest.TestCase):
             gateway.wait_text('不在授权名单')
             self.assertFalse(FakeProcess.instances)
 
-    def test_newly_granted_user_can_approve_until_revoked(self):
+    def test_newly_granted_user_can_chat_until_revoked(self):
         gateway = MultiGateway(self, guests=())
         path = Path(gateway.dir) / 'platforms.json'
         path.write_text(json.dumps(gateway.config))
@@ -171,22 +162,15 @@ class AccountsAreIsolated(unittest.TestCase):
             request = gateway.wait_body(lambda b: '/allow ' in b['text'], 2)
             gateway.message(2, re.search(r'/allow [a-f0-9]+', request['text'])[0])
             gateway.wait_text('已添加账号 7')
-            for n in (1, 2):
-                gateway.emit_next({'type': 'extension_ui_request', 'method': 'confirm',
-                                   'title': APPROVAL_TITLE, 'id': str(n), 'message': f'operation {n}'})
             gateway.message(3, 'run', chat_id=7)
             child = gateway.process()
-            first = gateway.wait_body(lambda b: b['chat_id'] == 7 and 'reply_markup' in b, 2)
-            gateway.callback(4, first['reply_markup']['inline_keyboard'][0][0]['callback_data'], chat_id=7)
-            second = gateway.wait_body(lambda b: b['chat_id'] == 7 and 'reply_markup' in b and b != first, 2)
-            self.assertTrue(child.responses[0]['confirmed'])
-            gateway.message(5, '/deluser 7')
+            gateway.wait_prompt()
+            self.assertEqual(child.prompts, ['run'])
+            gateway.message(4, '/deluser 7')
             gateway.wait_body(lambda b: '已撤销账号 7' in b['text'], 2)
-            gateway.callback(6, second['reply_markup']['inline_keyboard'][0][0]['callback_data'], chat_id=7)
-            deadline = time.monotonic() + 2
-            while len(child.responses) < 2 and time.monotonic() < deadline:
-                time.sleep(0.02)
-            self.assertEqual([r['confirmed'] for r in child.responses], [True, False])
+            gateway.message(5, 'again', chat_id=7)
+            gateway.wait_body(lambda b: b['chat_id']==7 and '没有权限' in b['text'], 2)
+            self.assertEqual(child.prompts, ['run'])
 
     def test_only_owner_can_grant_access(self):
         gateway = MultiGateway(self, guests=())
@@ -299,37 +283,6 @@ class ServiceCommandsAreNotReserved(unittest.TestCase):
             gateway.wait_text('跳过重启')
             patched.update.assert_called_once()
         self.assertEqual(gateway.runs, [], 'keep means keep: nothing restarted')
-
-
-class ApprovalsStayInTheirChat(unittest.TestCase):
-    def test_a_prompt_goes_to_the_chat_that_caused_it_and_only_works_there(self):
-        gateway = MultiGateway(self)
-        with gateway:
-            gateway.emit_next({'type': 'extension_ui_request', 'method': 'confirm',
-                               'title': APPROVAL_TITLE, 'id': 'ui1',
-                               'message': 'test operation'})
-            gateway.message(1, 'do it', chat_id=GUEST)
-            child = gateway.process()
-            prompt = gateway.wait_body(
-                lambda body: 'reply_markup' in body and body['chat_id'] == GUEST)
-            self.assertEqual(prompt['chat_id'], GUEST)
-            self.assertEqual(gateway.sent_to(OWNER), [STARTUP_TEXT],
-                             'the approval prompt reached the owner instead')
-            code = prompt['reply_markup']['inline_keyboard'][0][0]['callback_data'].split(':', 1)[1]
-
-            # The owner clicking a forwarded button must not decide the guest's turn.
-            gateway.callback(2, 'approve:' + code, chat_id=OWNER)
-            time.sleep(0.4)
-            self.assertEqual(child.responses, [], 'a button from another chat approved the turn')
-
-            gateway.callback(3, 'approve:' + code, chat_id=GUEST)
-            deadline = time.time() + 5
-            while time.time() < deadline and not child.responses:
-                time.sleep(0.02)
-            self.assertTrue(child.responses, 'the guest could not approve their own turn')
-            # The confirmation is the callback toast, not a new message.
-            toasts = [body['text'] for body in gateway.body_of('answerCallbackQuery')]
-            self.assertIn(REPLIES['approval_given'], toasts)
 
 
 class PendingDownloadsBelongToOneChat(unittest.TestCase):

@@ -7,7 +7,6 @@ const {EventEmitter} = require('node:events');
 const {PassThrough} = require('node:stream');
 const vm = require('node:vm');
 const fs = require('node:fs');
-const APPROVAL_TITLE = JSON.parse(fs.readFileSync(__dirname+'/../shared/approval-protocol.json','utf8')).title;
 const REPLIES = JSON.parse(fs.readFileSync(__dirname+'/../shared/replies.json','utf8'));
 const realRequire = require;
 const {makeHttps} = require('./fake_https.js');
@@ -202,8 +201,6 @@ const tick = () => new Promise(r=>setTimeout(r,20));
 
 
   send('first','first task'); await tick(); assert.ok(child, 'first task starts Pi');
-  child.stdout.write(JSON.stringify({type:'extension_ui_request',method:'confirm',title:APPROVAL_TITLE+'\n破坏性、提权、服务或外发操作需要确认。',id:'ui1',message:'test operation'})+'\n');
-  await tick(); assert.ok(replies.some(r=>r.msg_id==='first' && r.content.includes('回复“同意/是/y”')), 'approval displayed');
   send('second','second task'); await tick();
   assert.ok(replies.some(r=>r.msg_id==='second' && r.content.includes('上一个任务还没结束')), 'second task gets busy response');
   const beforeSchedule = newInputFor(child);
@@ -214,20 +211,6 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   assert.ok(replies.some(r=>r.msg_id==='busy-command-schedule' && r.content === REPLIES.busy), 'a schedule command during a task is refused as busy');
   assert.equal(newInputFor(child), beforeSchedule, 'busy command does not interrupt the active task');
   let input=''; child.stdin.on('data', b=>{ input += b; });
-  // A word decision consumes the single pending approval, so each word needs its own request.
-  for (const [id, word] of [['deny','n'], ['deny2','否']]) {
-    await tick();
-    child.stdout.write(JSON.stringify({type:'extension_ui_request',method:'confirm',title:APPROVAL_TITLE,id:'ui-'+id,message:'second operation'}) + String.fromCharCode(10));
-    await tick();
-    send(id, word); await tick();
-    assert.ok(replies.some(r => r.msg_id === id && r.content === '已拒绝。'), 'word "' + word + '" is acknowledged');
-    // The decision reply must not be treated as a new task prompt.
-    assert.ok(!new RegExp('"message":"' + word + '"').test(input), 'word "' + word + '" is not sent as a task');
-  }
-  assert.ok(replies.some(r => r.msg_id === 'first' && /回复“同意\/是\/y”/.test(r.content)), 'approval prompt lists accepted words');
-  // An approval too large to show in one message is refused, and the reason reaches the user.
-  child.stdout.write(JSON.stringify({type:'extension_ui_request',method:'confirm',title:APPROVAL_TITLE,id:'ui-big',message:'x'.repeat(2600)})+String.fromCharCode(10));
-  await tick();
   // A prompt QQ cannot render (free text, a select) is cancelled and the user is told,
   // instead of a task that silently loses a step. Sent while the turn is still open:
   // a request that arrives after the turn settled belongs to no one.
@@ -252,8 +235,6 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   assert.ok(!child.written.includes('ui-setWidget'), 'a one-way notification gets no reply');
   child.stdout.write(JSON.stringify({type:'agent_settled'})+String.fromCharCode(10)); await tick();
   // Same sentences as the Telegram bridge: the shared file is the one home for them.
-  assert.ok(replies.some(r=>r.content.includes(REPLIES.approval_too_long)),
-    'undisplayable approval is reported: ' + JSON.stringify(replies.filter(r=>r.msg_id==='first')));
   assert.ok(replies.some(r=>r.content.includes(REPLIES.request_not_shown)),
     'a request QQ cannot show is reported');
   send('third','third task'); await tick(); assert.match(input,/third task/, 'new task accepted after completion');
@@ -490,9 +471,7 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   // --- "处理" and "否" alone are the whole vocabulary ---------------------
   // Asking someone to copy eight hex digits to accept a download they just started
   // is friction with no safety value: the code identifies a file, it is not a
-  // confirmation gesture. "否" must work too, and it collides with the approval
-  // denial word -- an approval branch placed first answered a declined photo with
-  // "现在没有待处理的审批", which is the wrong question's answer.
+  // confirmation gesture.
   //
   // Earlier blocks left several attachments pending, so they are declined first:
   // with more than one waiting, a bare 处理 is ambiguous by design and the check
@@ -516,7 +495,6 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   assert.ok(Array.isArray(bareSent.images) && bareSent.images.length === 1,
     'a bare 处理 must still send the image');
 
-  // "否" declines the download, not an approval that does not exist.
   child.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'好的。'}]}})+'\n');
   child.stdout.write(JSON.stringify({type:'agent_settled'})+'\n');
   await new Promise(r=>setTimeout(r,100));
@@ -527,9 +505,7 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   await new Promise(r=>setTimeout(r,150));
   const noReply = replies.find(r=>r.msg_id==='bare-no-go');
   assert.ok(noReply && /已忽略/.test(noReply.content),
-    '否 must decline the download, not answer about approvals: ' + (noReply && noReply.content));
-  assert.ok(!/待处理的审批/.test(noReply && noReply.content),
-    'a declined photo is not an approval decision');
+    '否 must decline the download: ' + (noReply && noReply.content));
   assert.strictEqual(newInputFor(child).slice(beforeNo), '', 'declining downloads nothing');
 
   // --- an image above the solver cap is refused, not encoded ------------
@@ -643,18 +619,7 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   assert.equal(slow.length, 3, 'no notice after the answer: ' + JSON.stringify(slow));
   for (let i=0;i<20;i++) await tick();
 
-  // An approval prompt is already a sign of life, and it is a question: a notice
-  // next to it would talk over the thing the user has to answer.
   process.env.PI_PROGRESS_REMIND_MS = '5000';
-  send('slow-approval','删点东西'); await tick();
-  child.stdout.write(JSON.stringify({type:'extension_ui_request',method:'confirm',title:APPROVAL_TITLE,id:'ui-slow',message:'删除临时目录'})+'\n');
-  await new Promise(r=>setTimeout(r,250));
-  const prompted = replies.filter(r=>r.msg_id==='slow-approval');
-  assert.equal(prompted.length, 1, 'the prompt is the only message while it waits: ' + JSON.stringify(prompted));
-  assert.match(prompted[0].content, /回复“同意/, 'the approval prompt is shown');
-  send('slow-approval-yes','同意'); await new Promise(r=>setTimeout(r,120));
-  child.stdout.write(JSON.stringify({type:'agent_settled'})+'\n');
-  for (let i=0;i<20;i++) await tick();
 
   // A notice must not take a slot the answer needs: the platform accepts four
   // passive replies per user message, and a long answer already uses all four.
@@ -693,7 +658,7 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   delete process.env.PI_PROGRESS_MS;
   delete process.env.PI_PROGRESS_REMIND_MS;
 
-  child.kill(); console.log('QQ gateway busy/approval regression passed');
+  child.kill(); console.log('QQ gateway busy regression passed');
 
   // A legacy list is not permission. Group identities are scoped to their group.
   {
@@ -758,7 +723,7 @@ const tick = () => new Promise(r=>setTimeout(r,20));
     assert.equal(priv.env.PI_CHAT_USER,'owner'); assert.notEqual(team.env.PI_CHAT_USER,'owner');
     assert.equal(team.env.PI_QQ_GROUP,'1'); assert.equal(team.env.PI_REMINDER_BOT,undefined);
     assert.match(team.written,/群问题/); assert.doesNotMatch(priv.written,/群问题/);
-    team.stdout.write(JSON.stringify({type:'extension_ui_request',id:'x',method:'confirm',title:APPROVAL_TITLE,message:'PRIVATE'})+'\n');
+    team.stdout.write(JSON.stringify({type:'extension_ui_request',id:'x',method:'confirm',title:'confirm',message:'PRIVATE'})+'\n');
     await tick(); assert.match(team.written,/"confirmed":false/);
     assert.ok(!replies.some(r=>r.content.includes('PRIVATE')));
     settle(team); await tick();

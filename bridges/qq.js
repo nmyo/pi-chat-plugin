@@ -61,9 +61,6 @@ const inbox=require('../lib/qq-groups').groupInbox({appId,owner,config:paths.pla
   inline:Boolean(process.env.PI_BRIDGE_CONFIG),readSettings,verify:settings=>sameBot(loadStartupConfig(settings)),notify:notifyActive});
 let token, expires = 0, session, seq = null, ws, heartbeat, ack = true;
 const seen = new Map();
-// Keyed by a random code, but each entry remembers which conversation asked: a
-// forwarded approval prompt must not let a stranger answer for someone else.
-const pendingApprovals = new Map();
 // Everything one conversation owns. A second account made the module-level copies
 // shared: one busy flag refused another person's message, and one set of pending
 // files let anybody claim somebody else's photo.
@@ -78,17 +75,6 @@ const states = new ChatStates({
 });
 // A command is a slash followed by letters only; "/etc/hosts" is a path.
 const isCommand = text => /^\/[A-Za-z][A-Za-z0-9_-]*$/.test(text.split(/\s+/)[0] || '');
-// The approval protocol is shared with the gate and the Telegram bridge so the
-// title they match and the lifetime they honour cannot drift apart.
-const APPROVAL = JSON.parse(fs.readFileSync(path.join(ROOT, 'shared', 'approval-protocol.json'), 'utf8'));
-const APPROVAL_TITLE = APPROVAL.title;
-const APPROVE_WORDS = APPROVAL.approve_words;
-const DENY_WORDS = APPROVAL.deny_words;
-const APPROVAL_TTL_MS = APPROVAL.ttl_seconds * 1000;
-// The whole message must fit one QQ reply: reply() splits at 1500, so a longer
-// approval would reach the user truncated and they would approve what they
-// cannot fully read.
-const MAX_APPROVAL_CHARS = APPROVAL.max_details.qq;
 // One QQ message is capped at 1500 characters and a passive reply may send four.
 // The truncation notice has to fit inside that budget: a chunk past the limit is
 // rejected by the platform, and the rejected one would be the sentence telling the
@@ -182,8 +168,6 @@ const liveMediaCode = (state, selector) => selectPending(selector, liveMediaCode
 // The waiting files in arrival order, named so the list can be counted.
 const liveMediaLabels = state => liveMediaCodes(state)
   .map(code => MEDIA_PROMPTS.kinds[mediaKindOf(state.pendingMedia.get(code).att.content_type)].label);
-// The decline words overlap the approval denial words ("否", "n", "no"), so a caller
-// must offer this only while an attachment is actually waiting.
 const isDecline = text => MEDIA_PROMPTS.decline_words
   .includes(String(text || '').trim().toLowerCase());
 // The real image type, from the magic bytes: QQ reports 'image' with no subtype,
@@ -219,12 +203,11 @@ const HELP_TEXT = [...COMMANDS.filter(c => c.help).map(c => `${c.name} ${c.help}
 const BUSY_TEXT = REPLIES.busy;
 // Environment overrides the launcher understands; anything else is not forwarded.
 const BRIDGE_ENV = ['PI_MODEL_ENDPOINTS', 'PI_DEFAULT_PROVIDER', 'PI_DEFAULT_MODEL', 'PI_MODEL_STATE_FILE', 'PI_BRIDGE_CONFIG', 'PI_PLATFORM_CONFIG', 'PI_AGENT_DIR', 'PI_BRIDGE_STATE_DIR'];
-const APPROVAL_HINT = APPROVAL.label + '\n';
 // The only requests that wait for a human. Everything else Pi sends is either a
 // notify (shown as text) or a one-way decoration for a TUI this channel does not
 // have. Listing them means a new RPC method falls through to the visible refusal
 // instead of being silently answered with a fabricated response.
-const INTERACTIVE_METHODS = new Set(APPROVAL.interactive_methods);
+const INTERACTIVE_METHODS = new Set(['confirm','select','input','editor']);
 // Replies are sent after the model finishes, which routinely takes longer than the
 // global fetch pool keeps an idle connection (measured: reuse stops at ~4s, and a
 // stuck reply then costs a new DNS lookup and TLS handshake, 0.7-1.6s). A dedicated
@@ -277,7 +260,7 @@ async function getToken() {
   token = r.access_token; expires = Date.now() + Math.max(0, Number(r.expires_in)-300)*1000; return token;
 }
 // QQ passive replies are bound to the user message that triggered them and are
-// limited in number. Every message keeps its own sequence counter so an approval
+// limited in number. Every message keeps its own sequence counter so a progress
 // notice never consumes the task result's last allowed reply.
 const replySeq = new Map();
 function nextSeq(msgId) {
@@ -298,7 +281,7 @@ async function reply(msg, text) {
   const chars = Array.from(text);
   const chunks = [];
   for (let i = 0; i < chars.length; i += REPLY_LIMIT) chunks.push(chars.slice(i, i + REPLY_LIMIT).join(''));
-  // A notice or an approval prompt spends one of the four replies this user message
+  // A progress notice spends one of the four replies this user message
   // allows, so the answer gets what is left instead of a rejected last chunk.
   const budget = Math.max(1, REPLY_MAX_CHUNKS - (replySeq.get(msg.id) || 0));
   // The last surviving chunk is trimmed to make room for the notice rather than
@@ -358,7 +341,7 @@ class Pi {
     // PI_MODEL must not steer the child's session or model.
     // The child inherits only what it needs; the bridge's own overrides are added
     // from BRIDGE_ENV below. HOME stays as given so Pi finds its own agent dir.
-    const env={HOME:process.env.HOME||'/root',PATH:process.env.PATH||'/usr/local/bin:/usr/bin:/bin',LANG:process.env.LANG||'C.UTF-8',PI_APPROVAL_HOST_READY:'1'};
+    const env={HOME:process.env.HOME||'/root',PATH:process.env.PATH||'/usr/local/bin:/usr/bin:/bin',LANG:process.env.LANG||'C.UTF-8'};
     for (const key of BRIDGE_ENV) if (process.env[key] !== undefined) env[key]=process.env[key];
     env.PI_CHAT_USER = chatToken(this.chat);
     if (this.chat!==owner) {
@@ -390,33 +373,7 @@ class Pi {
         // Anything that is neither a notify nor waiting for a human is ignored the
         // same way.
         else if(!INTERACTIVE_METHODS.has(e.method)) {}
-        // The title may carry a reason line; match the prefix, never the whole string.
-        else if(e.method==='confirm' && typeof e.title==='string' && e.title.startsWith(APPROVAL_TITLE) && this.state.activeMessage && typeof e.message==='string') {
-          // One QQ message, so the whole operation is visible before any decision.
-          // Checked before sending: a request that cannot be shown is refused
-          // explicitly instead of being delivered in a truncated form.
-          const prompt=APPROVAL_HINT+e.message+'\n\n回复“同意/是/y”继续，或“拒绝/否/n”结束任务。';
-          if(prompt.length>MAX_APPROVAL_CHARS) {
-            proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:e.id,confirmed:false,cancelled:true})+'\n');
-            p.text.push(REPLIES.approval_too_long);
-            return;
-          }
-          const code=crypto.randomBytes(16).toString('hex');
-          // The prompt is already a sign of life and it asks a question: a progress
-          // notice next to it would talk over what the user has to answer.
-          if(p.progress) p.progress.markPrompted();
-          const timer=setTimeout(()=>{
-            if (!pendingApprovals.delete(code)) return;
-            reply(approvalMessage,REPLIES.approval_timeout).catch(()=>console.error('[qq] 审批超时提示发送失败，请检查网络'));
-            if(proc.stdin.writable) proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:e.id,confirmed:false})+'\n');
-          }, APPROVAL_TTL_MS);
-          const approvalMessage=this.state.activeMessage;
-          pendingApprovals.set(code,{id:e.id,proc,timer,chat:this.chat});
-          reply(approvalMessage,prompt).catch(()=>{
-            const entry=pendingApprovals.get(code);
-            if(entry){clearTimeout(entry.timer);pendingApprovals.delete(code);if(proc.stdin.writable)proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:e.id,confirmed:false})+'\n');}
-          });
-        } else {
+        else {
           // A request that cannot be presented is refused explicitly so the task
           // does not wait forever; the reason is surfaced in the task result.
           // The method and title go to stderr so an operator can find which
@@ -448,9 +405,6 @@ class Pi {
     });
     proc.on('error',()=>{if(this.proc===proc){this.proc=null;this.finish(REPLIES.backend_down);}});
     proc.on('exit',()=>{
-      for (const [code, entry] of pendingApprovals) {
-        if (entry.proc === proc) { clearTimeout(entry.timer); pendingApprovals.delete(code); }
-      }
       if(this.proc===proc){this.proc=null;this.finish(REPLIES.backend_down);}
     });
   }
@@ -464,9 +418,6 @@ class Pi {
     if (proc && proc.exitCode === null) { try { if(proc.pid) process.kill(-proc.pid,'SIGKILL'); else proc.kill('SIGKILL'); } catch { console.error('[qq] 无法停止任务，请检查子进程'); } }
   }
   finish(text) {
-    for (const [code, entry] of pendingApprovals) {
-      if (entry.chat===this.chat) { clearTimeout(entry.timer); pendingApprovals.delete(code); }
-    }
     if(this.pending){const p=this.pending;this.pending=null;clearTimeout(p.timer);if(p.progress) p.progress.stop();p.resolve(text);} this.armIdle(); }
   command(payload) {
     // One non-turn RPC command (/new, /model): the child answers it itself and emits
@@ -840,7 +791,7 @@ async function connect() {
       if(management) return reply(d,management).catch(()=>console.error('[qq] 群管理回复失败，请用 /groups 核实结果'));
       if(applying) return;
       const scheduleCommand=text.length<=4096?scheduleFromText(text):null;
-      if(group && (!text || d.attachments?.length || text.startsWith('/') || scheduleCommand || APPROVE_WORDS.includes(word) || DENY_WORDS.includes(word))) {
+      if(group && (!text || d.attachments?.length || text.startsWith('/') || scheduleCommand)) {
         return reply(d,'群内仅支持提问和申请绑定，管理命令请由管理员私聊发送。').catch(()=>console.error('[qq] 群提示发送失败，请检查群消息权限'));
       }
       // Reserve one slot for the owner even when many group members ask at once.
@@ -872,10 +823,6 @@ async function connect() {
         return;
       }
       const confirmation=parseConfirmation(text);
-      // A waiting attachment claims "处理" and the decline words before anything else
-      // looks at the message: "否" is also an approval denial word, so an approval
-      // branch placed first answered a declined photo with "现在没有待处理的审批".
-      // Declining first means the words mean what the user is currently being asked.
       const declineMedia = liveMediaCodes(state).length > 0 && isDecline(word);
       const confirmMedia = liveMediaCodes(state).length > 0 && !!confirmation;
       if (declineMedia) {
@@ -942,23 +889,8 @@ async function connect() {
             await reply(d, REPLIES.backend_down);
           }
         })().catch(()=>console.error('Media processing failed')).finally(()=>{ state.busy = false; });
-      } else if(APPROVE_WORDS.includes(word) || DENY_WORDS.includes(word)) {
-        const allow=APPROVE_WORDS.includes(word);
-        // Only the conversation the prompt was sent to can answer it: a forwarded
-        // "同意" must not approve somebody else's command.
-        const entry=[...pendingApprovals].find(([,v])=>v.proc===state.child.proc && v.chat===state.id);
-        if(!entry) { reply(d, REPLIES.approval_none).catch(()=>console.error('Approval reply failed')); return; }
-        pendingApprovals.delete(entry[0]); clearTimeout(entry[1].timer);
-        if(entry[1].proc.stdin.writable) entry[1].proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:entry[1].id,confirmed:allow})+'\n');
-        if (!allow) {
-          // A denial ends the task, so the decision is the final message.
-          reply(d, REPLIES.approval_denied).catch(()=>console.error('Approval reply failed'));
-          return;
-        }
-        // An approval lets the task continue; its result is delivered below, so
-        // only a short decision notice is sent now and never a fake "no reply".
-        reply(d, REPLIES.approval_given).catch(()=>console.error('Approval reply failed'));
-        return;
+      } else if (confirmation || isDecline(word) || text === '忽略') {
+        reply(d, REPLIES.no_pending_media).catch(()=>console.error('Media reply failed'));
       } else if (scheduleCommand) {
         // A short natural-language reminder is answered by the bridge itself, so it
         // does not depend on the model choosing to call /schedule.

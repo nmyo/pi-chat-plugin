@@ -87,9 +87,7 @@ DECLINE_WORDS = tuple(PROMPTS['decline_words'])
 def parse_decline(text):
     """Whether the message declines the pending download.
 
-    The words overlap the approval denial words ("否", "n", "no"), so a caller must
-    offer this only while an attachment is actually waiting; otherwise "否" means a
-    rejected operation, not a discarded photo.
+    Only interpret these words while an attachment is waiting.
     """
     return (text or '').strip().lower() in DECLINE_WORDS
 

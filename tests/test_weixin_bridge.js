@@ -43,36 +43,6 @@ test('an account that is not the scanned one is dropped and its id is reported o
   assert.deepEqual(seen, ['stranger', 'stranger'], 'the core reports each message; the bridge dedupes the log line');
 });
 
-test('an approval answer is only a decision for the chat that was asked', async () => {
-  // Date: the decision callback sees the message, so another id answering "同意"
-  // cannot approve the owner's command -- the decision is keyed by the chat.
-  const decisions = [];
-  const handle = createHandler({users:['owner', 'guest'], ask:async () => new Promise(() => {}), send:async()=>{},
-    decide:(text, msg) => { decisions.push([msg.from_user_id, text]); return text === '同意'; }});
-  const msg = (from, text) => ({from_user_id:from, message_type:1, context_token:'ctx', item_list:[{type:1, text_item:{text}}]});
-  // The owner's turn is left running: that is when a guest could try to answer it.
-  const running = handle(msg('owner', 'do work'));
-  await handle(msg('guest', '同意'));
-  void running;
-  // decide() is asked about every message (it is what lets "同意" skip the model),
-  // so the point is that each call carries the chat it came from.
-  assert.deepEqual(decisions, [['owner', 'do work'], ['guest', '同意']], 'the decision is taken with the chat it came from');
-});
-
-test('没有待审批时，快捷回复不启动模型',async()=>{
-  const sent=[];
-  const handle=createHandler({users:['owner'],ask:async()=>assert.fail('unexpected model task'),send:async(_,text)=>sent.push(text)});
-  for(const text of ['同意','否定','Y','n']) await handle({from_user_id:'owner',message_type:1,context_token:'ctx',item_list:[{type:1,text_item:{text}}]});
-  assert.deepEqual(sent,Array(4).fill(require('../shared/replies.json').approval_none));
-});
-
-test('approval replies can be delivered while a task is running', async () => {
- let resolve; const decisions=[];
- const handle=createHandler({users:['owner'], ask:()=>new Promise(r=>{resolve=r;}), send:async()=>{}, decide:text=>{decisions.push(text);return text==='同意';}});
- const msg={from_user_id:'owner',message_type:1,context_token:'ctx',item_list:[{type:1,text_item:{text:'do work'}}]};
- const first=handle(msg); await handle({...msg,item_list:[{type:1,text_item:{text:'同意'}}]});
- assert.ok(decisions.includes('同意')); resolve('done'); await first;
-});
 
 test('/new switches the session instead of asking the model', async () => {
   let asked=false, switched=0; const replies=[];
@@ -161,11 +131,11 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const turn = ms => async () => { await sleep(ms); return 'answer'; };
 const askMsg = text => ({from_user_id:'owner',message_type:1,context_token:'ctx',item_list:[{type:1,text_item:{text}}]});
 
-async function progressRun({turnMs, delays = ['50', '150'], prompted = () => false}) {
+async function progressRun({turnMs, delays = ['50', '150']}) {
   process.env.PI_PROGRESS_MS = delays[0];
   process.env.PI_PROGRESS_REMIND_MS = delays[1];
   const sent = [];
-  const handle = createHandler({users:['owner'], ask:turn(turnMs), send:async (_msg, text) => sent.push(text), prompted});
+  const handle = createHandler({users:['owner'], ask:turn(turnMs), send:async (_msg, text) => sent.push(text)});
   try { await handle(askMsg('slow work')); } finally {
     delete process.env.PI_PROGRESS_MS; delete process.env.PI_PROGRESS_REMIND_MS;
   }
@@ -180,9 +150,6 @@ test('a turn that finishes first stays quiet', async () => {
   assert.deepEqual(await progressRun({turnMs:30, delays:['400', '800']}), ['answer']);
 });
 
-test('an approval prompt replaces the progress lines', async () => {
-  assert.deepEqual(await progressRun({turnMs:500, prompted:() => true}), ['answer']);
-});
 
 // 一个表情是四个 UTF-8 字节，但两个 UTF-16 单元：按单元切会把一半留在上一段、
 // 一半留在下一段，微信那边收到的就是两个乱码。

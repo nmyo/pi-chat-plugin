@@ -34,12 +34,9 @@ TELEGRAM = ROOT / 'bridges' / 'telegram.py'
 CATALOG_FILE = ROOT / 'commands.json'
 
 STARTUP_TEXT = '机器人服务已启动。'
-BUSY_TEXT = '上一个任务还没结束，等它跑完或者先处理审批。'
+BUSY_TEXT = '上一个任务还没结束，请等它跑完。'
 # Read from the shared file, not retyped: the point of that file is that the wording
 # has exactly one home, and a test constant is a second home that silently goes stale.
-with open(ROOT / 'shared' / 'approval-protocol.json', encoding='utf-8') as _f:
-    APPROVAL = json.load(_f)
-APPROVAL_TITLE = APPROVAL['title']
 # Taken from the bridge so a wording change is a one-line edit, not a test hunt.
 UNKNOWN_COMMAND_TEXT = '没有这个命令，发 /help 看看有哪些。'
 with open(ROOT / 'shared' / 'media-prompts.json', encoding='utf-8') as _f:
@@ -398,13 +395,6 @@ class Gateway:
         message.update(fields)
         self.updates.put({'update_id': update_id, 'message': message})
 
-    def callback(self, update_id, data):
-        self.updates.put({'update_id': update_id, 'callback_query': {
-            'id': 'cb%d' % update_id, 'data': data, 'from': {'id': 42},
-            'message': {'message_id': 501, 'chat': {'id': 42}, 'text': APPROVAL_TITLE},
-        }})
-
-    # -- reading -----------------------------------------------------------
     def wait_text(self, needle, timeout=10):
         deadline = time.time() + timeout
         while time.time() < deadline:
@@ -604,14 +594,10 @@ class TelegramGatewayTests(unittest.TestCase):
 
     def test_new_while_a_task_is_running_is_refused(self):
         gateway = self.gateway()
-        gateway.emit_next({'type': 'extension_ui_request', 'method': 'confirm',
-                           'title': APPROVAL_TITLE, 'id': 'ui1', 'message': 'test operation'})
+        FakeProcess.hold = True
         gateway.message(1, 'long task')
         first = gateway.process()
-        deadline = time.time() + 5
-        while time.time() < deadline and not any(
-                body.get('reply_markup', {}).get('inline_keyboard') for body in gateway.body_of('sendMessage')):
-            time.sleep(0.02)
+        gateway.wait_prompt()
         gateway.message(2, '/new')
         gateway.wait_text(BUSY_TEXT)
         self.assertEqual(first.sessions, [], '/new must not switch the session mid-turn')
@@ -639,14 +625,10 @@ class TelegramGatewayTests(unittest.TestCase):
 
     def test_model_switch_while_a_task_is_running_is_refused(self):
         gateway = self.gateway()
-        gateway.emit_next({'type': 'extension_ui_request', 'method': 'confirm',
-                           'title': APPROVAL_TITLE, 'id': 'ui1', 'message': 'test operation'})
+        FakeProcess.hold = True
         gateway.message(1, 'long task')
         child = gateway.process()
-        deadline = time.time() + 5
-        while time.time() < deadline and not any(
-                body.get('reply_markup', {}).get('inline_keyboard') for body in gateway.body_of('sendMessage')):
-            time.sleep(0.02)
+        gateway.wait_prompt()
         gateway.message(2, '/model 2')
         gateway.wait_text(BUSY_TEXT)
         self.assertEqual(child.commands, [], 'a switch mid-turn would re-answer under another model')
@@ -682,14 +664,10 @@ class TelegramGatewayTests(unittest.TestCase):
 
     def test_a_builtin_command_that_needs_the_child_is_refused_mid_turn(self):
         gateway = self.gateway()
-        gateway.emit_next({'type': 'extension_ui_request', 'method': 'confirm',
-                           'title': APPROVAL_TITLE, 'id': 'ui1', 'message': 'test operation'})
+        FakeProcess.hold = True
         gateway.message(1, 'long task')
         child = gateway.process()
-        deadline = time.time() + 5
-        while time.time() < deadline and not any(
-                body.get('reply_markup', {}).get('inline_keyboard') for body in gateway.body_of('sendMessage')):
-            time.sleep(0.02)
+        gateway.wait_prompt()
         gateway.message(2, '/thinking high')
         gateway.wait_text(BUSY_TEXT)
         self.assertEqual(child.commands, [],
@@ -810,16 +788,10 @@ class TelegramGatewayTests(unittest.TestCase):
 
     def test_reload_while_a_task_is_running_is_refused(self):
         gateway = self.gateway()
-        # A task blocked on an approval holds the busy lock, which is exactly when a
-        # replacement child would throw away the answer the user is waiting for.
-        gateway.emit_next({'type': 'extension_ui_request', 'method': 'confirm',
-                           'title': APPROVAL_TITLE, 'id': 'ui1', 'message': 'test operation'})
+        FakeProcess.hold = True
         gateway.message(1, 'long task')
         first = gateway.process()
-        deadline = time.time() + 5
-        while time.time() < deadline and not any(
-                body.get('reply_markup', {}).get('inline_keyboard') for body in gateway.body_of('sendMessage')):
-            time.sleep(0.02)
+        gateway.wait_prompt()
         gateway.message(2, '/reload')
         gateway.wait_text(BUSY_TEXT)
         self.assertEqual(len(FakeProcess.instances), 1, '/reload must not replace a busy child')
@@ -910,33 +882,6 @@ class TelegramGatewayTests(unittest.TestCase):
         process = gateway.process()
         self.assertFalse([r for r in process.responses if str(r.get('id', '')).startswith('ui-set')],
                          'a one-way notification gets no reply')
-
-    def test_an_approval_too_large_to_show_is_refused_with_the_reason(self):
-        gateway = self.gateway()
-        # Telegram's cap comes from the shared protocol, not from the bridge.
-        too_long = 'x' * (APPROVAL['max_details']['telegram'] + 10)
-        gateway.emit_next({'type': 'extension_ui_request', 'method': 'confirm',
-                           'title': APPROVAL_TITLE, 'id': 'ui-big', 'message': too_long})
-        gateway.message(1, 'do it')
-        gateway.wait_text(REPLIES['approval_too_long'])
-        process = gateway.process()
-        deadline = time.time() + 5
-        while time.time() < deadline and not process.responses:
-            time.sleep(0.02)
-        self.assertFalse(process.responses[0]['confirmed'],
-                         'an operation the user cannot read must never be approved')
-        self.assertFalse([b for b in gateway.body_of('sendMessage')
-                          if b.get('reply_markup')], 'no approval buttons for a request we refused')
-
-    def test_a_callback_for_an_approval_that_is_gone_is_answered(self):
-        gateway = self.gateway()
-        gateway.callback(1, 'allow:0123456789abcdef0123456789abcdef')
-        deadline = time.time() + 5
-        while time.time() < deadline and not gateway.body_of('answerCallbackQuery'):
-            time.sleep(0.02)
-        answers = gateway.body_of('answerCallbackQuery')
-        self.assertTrue(answers, 'a stale button must be acknowledged or the client spins')
-        self.assertTrue(answers[0]['text'].strip(), 'the acknowledgement must say something')
 
     def test_timeout_ends_the_wait(self):
         with patch.dict('shared.progress._TIMING', timeout_ms=80):
@@ -1061,34 +1006,6 @@ class TelegramGatewayTests(unittest.TestCase):
         self.assertIn('刚才那段报错', confirm)
         self.assertNotIn('[我的消息]', confirm)
 
-    def test_two_clicks_on_one_approval_approve_once(self):
-        gateway = self.gateway()
-        gateway.emit_next({'type': 'extension_ui_request', 'method': 'confirm',
-                           'title': APPROVAL_TITLE, 'id': 'ui1', 'message': 'rm -rf /tmp/x'})
-        gateway.message(1, 'do it')
-        deadline = time.time() + 5
-        code = None
-        while time.time() < deadline and code is None:
-            for body in gateway.body_of('sendMessage'):
-                buttons = body.get('reply_markup', {}).get('inline_keyboard')
-                if buttons:
-                    code = buttons[0][0]['callback_data'].split(':', 1)[1]
-            time.sleep(0.02)
-        self.assertTrue(code, 'the approval was never offered')
-        gateway.callback(2, 'approve:' + code)
-        gateway.callback(3, 'approve:' + code)
-        process = gateway.process()
-        deadline = time.time() + 5
-        while time.time() < deadline and len(process.responses) < 2:
-            time.sleep(0.02)
-        # The second click must be answered, and must not reach Pi: two "approved"
-        # answers for one question let a single decision fire twice.
-        answers = [body['text'] for body in gateway.body_of('answerCallbackQuery')]
-        self.assertIn(REPLIES['approval_given'], answers)
-        self.assertIn('已经处理过', answers[-1])
-        self.assertEqual(len([r for r in process.responses if r.get('confirmed')]), 1,
-                         'one approval must reach Pi exactly once')
-
     def test_managed_credentials_drive_real_gateway_authorization(self):
         gateway = Gateway(self)
         file = os.path.join(gateway.credentials, 'credentials.json')
@@ -1137,18 +1054,6 @@ class TelegramGatewayTests(unittest.TestCase):
             gateway.wait_text(REPLIES['empty_answer'])
             gateway.absent_text(REPLIES['progress_notice'], settle=0.9)
 
-    def test_an_approval_prompt_replaces_the_progress_notice(self):
-        with patch.dict(os.environ, {'PI_PROGRESS_MS': '150', 'PI_PROGRESS_REMIND_MS': '400'}):
-            gateway = self.gateway()
-            gateway.emit_next({'type': 'extension_ui_request', 'method': 'confirm',
-                               'title': APPROVAL_TITLE, 'id': 'ui1', 'message': 'test operation'})
-            gateway.message(1, 'long task')
-            gateway.wait_text(APPROVAL['label'])
-            # A prompt already asks the user something; "still running" would be a
-            # second voice in the same conversation.
-            gateway.absent_text(REPLIES['progress_notice'], settle=0.9)
-
-    # -- local answers -----------------------------------------------------
     def test_an_unknown_command_is_answered_without_starting_pi(self):
         gateway = self.gateway()
         gateway.message(1, '/nope')
@@ -1396,24 +1301,18 @@ class TelegramGatewayTests(unittest.TestCase):
         self.assertEqual(len(gateway.process().images[-1]), 1, 'the image must be sent')
 
     def test_the_decline_word_discards_the_download_offer(self):
-        """ "否" is also an approval denial word.
-
-        The media branch has to claim it first, or a declined photo is answered with
-        a sentence about approvals the user never made.
-        """
         gateway = self.gateway()
         gateway.message(1, photo=[{'file_id': 'p', 'file_size': 100, 'width': 1, 'height': 1}])
         gateway.wait_text('回复“处理”')
         gateway.message(2, '否')
         gateway.wait_text('已忽略。')
-        self.assertNotIn('审批', ''.join(gateway.sent))
         self.assertNotIn('getFile', gateway.methods(), 'declining downloads nothing')
         # Declining must take effect: a later bare "处理" may not download it.
         gateway.message(3, '处理')
         gateway.wait_text('没有等着处理的文件')
         self.assertNotIn('getFile', gateway.methods())
 
-    def test_an_approval_word_still_reaches_the_approval_path(self):
+    def test_decline_without_pending_file(self):
         """Declining first must not swallow the word when no file is waiting."""
         gateway = self.gateway()
         gateway.message(1, '否')
@@ -1502,14 +1401,11 @@ class TelegramGatewayTests(unittest.TestCase):
         gateway.message(1, '这张图好看吗')
         self.assertEqual(gateway.wait_prompt(), '这张图好看吗')
 
-    # -- approvals ---------------------------------------------------------
-    def test_only_the_approval_title_becomes_buttons(self):
+    def test_interactive_requests_are_cancelled(self):
         gateway = self.gateway()
         gateway.message(1, 'hello')
         process = gateway.process()
         gateway.wait_prompt()
-        # A confirmation with an unrelated title is not an approval: the bridge must
-        # decline it instead of showing the destructive-operation buttons.
         process.emit({'type': 'extension_ui_request', 'method': 'confirm',
                       'title': '保存到记忆？', 'id': 'ui-other', 'message': '要保存吗'})
         gateway.message(2, 'world')
@@ -1521,50 +1417,7 @@ class TelegramGatewayTests(unittest.TestCase):
         self.assertTrue(other[0].get('cancelled'))
         self.assertFalse(
             [body for body in gateway.body_of('sendMessage') if body.get('reply_markup', {}).get('inline_keyboard')],
-            'an unrelated confirmation must not produce approval buttons')
-        # The approval title itself, with extra text appended, is an approval.
-        process.emit({'type': 'extension_ui_request', 'method': 'confirm',
-                      'title': APPROVAL_TITLE + '\n破坏性操作需要确认。',
-                      'id': 'ui-approval', 'message': 'rm -rf /tmp/x'})
-        gateway.message(3, 'again')
-        deadline = time.time() + 5
-        while time.time() < deadline and not any(
-                body.get('reply_markup', {}).get('inline_keyboard') for body in gateway.body_of('sendMessage')):
-            time.sleep(0.02)
-        buttons = [body['reply_markup']['inline_keyboard'][0]
-                   for body in gateway.body_of('sendMessage')
-                   if body.get('reply_markup', {}).get('inline_keyboard')]
-        self.assertTrue(buttons, 'the approval message with buttons was never sent')
-        self.assertEqual([b['text'] for b in buttons[0]], ['同意', '拒绝'])
-
-    # -- busy lock ---------------------------------------------------------
-    def test_busy_task_and_denial(self):
-        """A task that is waiting for approval makes the next message report busy."""
-        gateway = self.gateway()
-        gateway.emit_next({'type': 'extension_ui_request', 'method': 'confirm',
-                           'title': APPROVAL_TITLE, 'id': 'ui1', 'message': 'test operation'})
-        gateway.message(1, 'first task')
-        process = gateway.process()
-        deadline = time.time() + 5
-        while time.time() < deadline and not any(
-                body.get('reply_markup', {}).get('inline_keyboard') for body in gateway.body_of('sendMessage')):
-            time.sleep(0.02)
-        buttons = [body['reply_markup']['inline_keyboard'][0]
-                   for body in gateway.body_of('sendMessage')
-                   if body.get('reply_markup', {}).get('inline_keyboard')]
-        self.assertTrue(buttons, 'the approval message with buttons was never sent')
-        code = buttons[0][1]['callback_data'].split(':', 1)[1]
-        # While the first task waits for approval, a second message is told busy
-        # instead of starting a second task against the same session.
-        gateway.message(2, 'second task')
-        gateway.wait_text(BUSY_TEXT)
-        gateway.callback(3, 'deny:' + code)
-        deadline = time.time() + 5
-        while time.time() < deadline and not process.responses:
-            time.sleep(0.02)
-        self.assertTrue(process.responses, 'the deny button never reached Pi')
-        self.assertFalse(process.responses[0].get('confirmed'))
-        self.assertIn(BUSY_TEXT, gateway.sent)
+            'the bridge must not produce buttons')
 
 
 if __name__ == '__main__':

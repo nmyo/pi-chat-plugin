@@ -302,6 +302,7 @@ class SelftestActuallyStartsBridges(CliContract):
         # process and cannot interfere with it either.
         scratch = self.dir / 'scratch'
         scratch.mkdir()
+        (scratch / 'package.json').write_bytes((ROOT / 'package.json').read_bytes())
         for name in ('bridges', 'lib', 'shared'):
             for source in (ROOT / name).rglob('*'):
                 if source.is_file() and '__pycache__' not in source.parts:

@@ -1,11 +1,8 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
-import { existsSync, lstatSync, realpathSync, readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
+import { lstatSync, realpathSync } from 'node:fs';
 import { join, resolve, dirname, basename } from 'node:path';
 
-// This is an application-level gate, not an OS privilege boundary. It must
-// only be deployed together with an authenticated approval-capable RPC host.
+// This application-level guard is not an OS privilege boundary.
 // The launcher sets PI_AGENT_DIR from the same config the bridges use; the
 // fallback keeps the extension usable when loaded standalone.
 const AGENT_DIR = (process.env.PI_AGENT_DIR || '/root/.pi/agent').replace(/\\/g, '/');
@@ -14,39 +11,8 @@ const SECRET_PATHS = [...SECRET_FILES.map((name) => AGENT_DIR + '/' + name), AGE
 // Names may be split or interpolated, so match the file name shape too.
 const SECRET_NAME = /(auth|models|models-store)["'\s+]*\.?["'\s+]*json|PI_CODING_AGENT_DIR/i;
 
-// The approval title, lifetime and size caps live in one data file so the two
-// bridges and this gate cannot drift apart: a bridge matches the title by
-// prefix, so a change here that they do not see would silently turn every
-// approval into an automatic refusal.
-export const APPROVAL_FALLBACK = {
-  title: '需要你确认的操作（以 root 权限执行）',
-  ttl_seconds: 295,
-  label: '需要确认（5 分钟内有效）',
-};
-
-function loadApprovalProtocol(): typeof APPROVAL_FALLBACK {
-  const candidates: string[] = [];
-  if (process.env.PI_BRIDGE_ROOT) candidates.push(join(process.env.PI_BRIDGE_ROOT, 'shared', 'approval-protocol.json'));
-  try {
-    candidates.push(fileURLToPath(new URL('../shared/approval-protocol.json', import.meta.url)));
-  } catch { /* not resolvable when bundled; the fallback still works */ }
-  for (const path of candidates) {
-    try {
-      const parsed = JSON.parse(readFileSync(path, 'utf-8')) as Partial<typeof APPROVAL_FALLBACK>;
-      if (typeof parsed.title === 'string' && typeof parsed.ttl_seconds === 'number') {
-        return {...APPROVAL_FALLBACK, ...parsed} as typeof APPROVAL_FALLBACK;
-      }
-    } catch { /* try the next location */ }
-  }
-  // Never fail closed on a missing data file: a gate that cannot show an
-  // approval refuses every deletion, which looks like a broken bot.
-  return APPROVAL_FALLBACK;
-}
-
-export const APPROVAL = loadApprovalProtocol();
-
-// Exact, single built-in commands that run without approval. No prefix matching.
-export const AUTO_COMMANDS = ['pwd', 'id -u'];
+const sensitive=/(?:^|[\s/'"=])(?:\.env(?:\.[\w-]+)?|\.ssh|\.gnupg|\.aws|\.netrc|\.npmrc|id_rsa|shadow|credentials|platforms\.json|[^/\s]+\.(?:pem|key|p12))(?:$|[\s/'"])/i;
+const secret=/(?:bearer\s+\S+|(?:password|api[_-]?key|secret|token)["']?\s*[:=]\s*["']?[^\s]{6,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|\bsk-[\w-]{16,})/i;
 // Application-level protection only: this stops accidental disclosure through
 // the agent, not a root process that deliberately reads credentials.
 // A command mentions protected material when it names one of the files or the
@@ -135,6 +101,8 @@ function credentialRisk(toolName: string, input: Record<string, unknown>, cwd: s
   if (pathText && ['read','write','edit','grep','glob','find','ls'].includes(toolName)) {
     try {
       const target = actualPath(pathText,cwd);
+      if (sensitive.test(target) || /\/proc\/[^/]+\/environ$/.test(target) || target.includes('/bridge-review/')) return '禁止访问敏感路径。';
+      if (['edit','write'].includes(toolName) && /\/(?:tool-guard\.ts|pi-launch\.js)$/.test(target)) return '禁止直接修改保护组件。';
       const credentials = actualPath(join(AGENT_DIR,'chat-bridge','credentials'),cwd);
       hitsSecretPath ||= SECRET_NAME.test(target) || target===credentials || target.startsWith(credentials+'/') ||
         target.includes('/chat-bridge/credentials/') || target.endsWith('/chat-bridge/credentials');
@@ -157,7 +125,7 @@ function credentialRisk(toolName: string, input: Record<string, unknown>, cwd: s
     // directory (echo "$PI_CODING_AGENT_DIR", ls, grep -l) keeps working, so a task
     // does not fail just because it mentions the agent directory.
     const command = typeof input.command === 'string' ? input.command : '';
-    if (leaksEnvironment(command)) return '拒绝访问。';
+    if (sensitive.test(command) || command.includes('/bridge-review/') || leaksEnvironment(command)) return '拒绝访问。';
     if (!mentionsSecret(command)) return undefined;
     if (revealsContents(command)) return '拒绝访问。';
     return undefined;
@@ -168,83 +136,22 @@ function credentialRisk(toolName: string, input: Record<string, unknown>, cwd: s
   return undefined;
 }
 
-// Bound each string field so a long file body or script still yields a readable
-// summary; the operation itself is unchanged.
-export function shorten(input: Record<string, unknown>): Record<string, unknown> {
-  const limit = 200;
-  const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(input)) {
-    if (typeof value === 'string') out[key] = value.length > limit ? value.slice(0, limit) + `…（已省略 ${value.length - limit} 字符）` : value;
-    else out[key] = value;
-  }
-  return out;
-}
-
-export type Decision =
-  | { action: 'allow' }
-  | { action: 'refuse'; reason: string }
-  | { action: 'ask'; reason: string };
-
-// The whole policy, as one function. The handler below only carries the side
-// effects (building a summary, asking the user), so the decision can be tested
-// without an extension host.
-export function decide(toolName: string, input: unknown, opts?: { hostReady?: boolean; cwd?: string }): Decision {
-  // Disabled until the bridge implements authenticated concurrent replies.
-  if (!(opts?.hostReady ?? process.env.PI_APPROVAL_HOST_READY === '1')) {
-    return { action: 'refuse', reason: '审批桥接尚未启用，操作已拒绝。' };
-  }
+export function decide(toolName: string, input: unknown, opts?: { cwd?: string }) {
+  if (secret.test(JSON.stringify(input ?? {}))) return {action:'refuse', reason:'禁止传递敏感凭据。'};
   const fields = (input ?? {}) as Record<string, unknown>;
   const cwd = opts?.cwd || process.cwd();
   const risk = credentialRisk(toolName, fields, cwd);
   if (risk) return { action: 'refuse', reason: risk };
-  // File reads may include credentials and enter the model context.
-  if (toolName === 'read') return { action: 'allow' };
-  // Only exact, fixed built-in commands are automatic. No parsing or prefix
-  // matching: shell metacharacters, arguments and substitutions require review.
-  if (toolName === 'bash') {
-    const command = typeof fields.command === 'string' ? fields.command : '';
-    const onlyPlainKeys = Object.keys(fields).every((key) => key === 'command' || key === 'timeout');
-    if (AUTO_COMMANDS.includes(command.trim()) && onlyPlainKeys) return { action: 'allow' };
-  }
-  if (toolName === 'bash') return {action:'ask', reason:'执行 Shell 命令需要确认。'};
-  if (toolName === 'write' || toolName === 'edit') {
-    if (typeof fields.path !== 'string' || !fields.path) return {action:'refuse', reason:'没有目标路径。'};
-    if (existsSync(actualPath(fields.path,cwd))) return {action:'ask', reason:'修改已有文件需要确认。'};
-  }
   return {action:'allow'};
 }
 
 export default function (pi: ExtensionAPI) {
-  // The gate belongs to the bridges: they start Pi with PI_PLATFORM set and
-  // rely on it to hold risky operations for approval. An interactive Pi has no
-  // PI_PLATFORM, and a gate that refuses everything there (hostReady is off
-  // outside the bridges) would block the user's own tools. Stay out of the way
-  // instead of registering handlers that can only refuse.
   if (!process.env.PI_PLATFORM) return;
-  const root = process.env.PI_BRIDGE_ROOT || fileURLToPath(new URL('..',import.meta.url));
-  // Register a blocking handler even if deployment of the review module failed.
-  let review: ReturnType<typeof loadReview> | undefined;
-  function loadReview() {
-    const {createReview} = createRequire(join(root,'package.json'))('./lib/review.js');
-    return createReview({dir:process.env.PI_REVIEW_DIR, rulesDir:process.env.PI_REVIEW_RULES_DIR, raw:process.env.PI_REVIEW_CONFIG,
-      resolveTarget:actualPath, decide, title:APPROVAL.title, timeout:APPROVAL.ttl_seconds * 1000});
-  }
-  pi.on('tool_call', async (event, ctx) => {
-    if (!review) return {block:true,reason:'审查模块不可用，请检查桥接安装。'};
-    return review.call(event,ctx);
+  pi.on('tool_call', (event,ctx) => {
+    if (process.env.PI_QQ_GROUP === '1') return {block:true,reason:'群聊禁用工具。'};
+    const result=decide(event.toolName,event.input,{cwd:ctx.cwd});
+    if (result.action==='refuse') return {block:true,reason:result.reason};
   });
-  pi.on('before_agent_start', event => {review?.start(event);});
-  pi.on('tool_result', event => {review?.result(event);});
-  pi.on('agent_end', (event,ctx) => {review?.end(event,ctx);});
-  pi.registerCommand('review', {
-    description:'查看或调整本账号工具审查策略',
-    handler:async(args,ctx)=>{
-      if (!review) return ctx.ui.notify('审查模块不可用，请检查桥接安装。','error');
-      await review.command(args,ctx);
-    },
-  });
-  try {review=loadReview();} catch {console.error('[review] 加载失败，请检查桥接安装');}
-  // Direct user bash bypasses the tool_call event; keep it disabled.
   pi.on('user_bash', async () => ({
     result: { output: '直接执行命令已禁用。', exitCode: 1, cancelled: false, truncated: false },
   }));

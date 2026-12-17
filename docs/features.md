@@ -14,15 +14,15 @@ Node.js 最低版本为 22.19.0。默认跟随 Pi 的 `pi-node/current/bin/node`
 
 ## 本机凭据设置
 
-本机 `/qq`、`/tg` 逐项显示进度、输入框和光标，支持单行粘贴、退格、回车确认和 Esc 取消。AppID 和 Telegram 用户数字 ID 在输入框内可见，AppSecret、Bot token 和微信验证码用 `*` 遮蔽。凭据目录默认在 Pi agent 目录的 `chat-bridge/credentials/`，目录权限 700、文件权限 600；审批门禁拒绝直接读取或修改该目录中的凭据。`/qq`、`/tg`、`/wx` 扩展命令仅供交互式本机终端，不能通过 RPC 平台调用；QQ 和 Telegram 各用一个文件原子替换凭据；从旧格式切换后，仅清理统一目录内未被其他平台引用的旧普通文件。保存后尝试启动或重启对应桥接。测试：`tests/test_credentials.js`、`tests/test_credential_commands.js`、`tests/test_credentials_terminal.js`。用 `pi install` 安装后自动发现扩展；运行中的终端执行 `/reload` 后可使用。凭据扩展重新加载时会刷新服务模板并重新解析 Node 路径，不会自动改写已有服务。Telegram 服务以 Python 运行桥接，通过 `PI_NODE` 和 `PATH` 使用解析到的 Node 启动 Pi。测试：`tests/test_service_manager.js`。隔离安装和 RPC 命令发现测试：`tests/test_pi_package_install.py`。
+本机 `/qq`、`/tg` 逐项显示进度、输入框和光标，支持单行粘贴、退格、回车确认和 Esc 取消。AppID 和 Telegram 用户数字 ID 在输入框内可见，AppSecret、Bot token 和微信验证码用 `*` 遮蔽。凭据目录默认在 Pi agent 目录的 `chat-bridge/credentials/`，目录权限 700、文件权限 600；工具保护拒绝直接读取或修改该目录中的凭据。`/qq`、`/tg`、`/wx` 扩展命令仅供交互式本机终端，不能通过 RPC 平台调用；QQ 和 Telegram 各用一个文件原子替换凭据；从旧格式切换后，仅清理统一目录内未被其他平台引用的旧普通文件。保存后尝试启动或重启对应桥接。测试：`tests/test_credentials.js`、`tests/test_credential_commands.js`、`tests/test_credentials_terminal.js`。用 `pi install` 安装后自动发现扩展；运行中的终端执行 `/reload` 后可使用。凭据扩展重新加载时会刷新服务模板并重新解析 Node 路径，不会自动改写已有服务。Telegram 服务以 Python 运行桥接，通过 `PI_NODE` 和 `PATH` 使用解析到的 Node 启动 Pi。测试：`tests/test_service_manager.js`。隔离安装和 RPC 命令发现测试：`tests/test_pi_package_install.py`。
 
 本机 Pi 终端可用 `/tg start|stop`、`/qq start|stop`、`/wx start|stop` 控制对应 systemd 服务，用 `/tg user` 看哪些账号被允许（QQ 仅管理员，Telegram 加账号写 `user_ids`，微信是一账号一机器人、再扫码即新增，见第 14 节）；首次设置凭据后尝试创建并启动服务，要求系统管理员权限。测试：`tests/test_service_manager.js`。
 
-**审批门禁只在桥接里生效**：桥接启动 Pi 时会设置 `PI_PLATFORM`，门禁据此注册处理器；交互式终端没有该变量，门禁不注册任何处理器，否则在拿不到审批通道的情况下会拦下用户自己的每个工具调用。测试：`tests/test_approval_gate.mjs` 的「registers nothing outside a bridge」。
+**工具保护仅在桥接生效**：通过 `PI_PLATFORM` 识别桥接，不干预交互式终端。测试：`tests/test_tool_guard.mjs`。
 
 ## 微信桥接
 
-微信桥接通过独立进程、独立会话和 Pi RPC 接收绑定者的私聊文本；支持 `/status`、`/new`、`/model`、`/thinking`、`/name` 和 `/review`，未支持的斜杠命令直接提示，不交给模型。微信暂不支持定时任务，不能回退到其他平台发送；`/status` 使用共享系统状态实现，不调用模型。审批请求通过微信送达，授权回复只处理当前待审批请求。消息游标先于执行保存，崩溃可能丢失未处理消息；暂不支持附件及其他平台完整命令。通过 Pi 本机终端的 `/wx` 扫码绑定：一个微信账号对应一个机器人，每次扫码新增一个账号（新的账号文件、自己的会话目录和状态目录），已有的不动，同一个 `pi-weixin` 进程里一起跑；绑定成功后自动重启已有的微信服务，所有账号短暂断连；扫码失败不写配置、不重启。扫码是后台任务：链接一拿到就显示在输入框上方，命令立刻返回，等待期间终端照常可用，`/wx cancel` 取消。从显示链接起最多等待 10 分钟，超时或微信提前返回链接过期时提示「链接超时未连接」。取消或超时都不写账号。旧的独立扫码入口已停用。多账号的配置形状和删除方式见第 14 节。测试：`tests/test_weixin_bridge.js`、`tests/test_weixin_accounts.js`、`tests/test_weixin_rpc.js`、`tests/test_weixin_login.js`、`tests/test_wx_scan.mjs`。
+微信桥接通过独立进程、独立会话和 Pi RPC 接收绑定者的私聊文本；支持 `/status`、`/new`、`/model`、`/thinking`、`/name`，未支持的斜杠命令直接提示，不交给模型。微信暂不支持定时任务，不能回退到其他平台发送；`/status` 使用共享系统状态实现，不调用模型。消息游标先于执行保存，崩溃可能丢失未处理消息；暂不支持附件及其他平台完整命令。通过 Pi 本机终端的 `/wx` 扫码绑定：一个微信账号对应一个机器人，每次扫码新增一个账号（新的账号文件、自己的会话目录和状态目录），已有的不动，同一个 `pi-weixin` 进程里一起跑；绑定成功后自动重启已有的微信服务，所有账号短暂断连；扫码失败不写配置、不重启。扫码是后台任务：链接一拿到就显示在输入框上方，命令立刻返回，等待期间终端照常可用，`/wx cancel` 取消。从显示链接起最多等待 10 分钟，超时或微信提前返回链接过期时提示「链接超时未连接」。取消或超时都不写账号。旧的独立扫码入口已停用。多账号的配置形状和删除方式见第 14 节。测试：`tests/test_weixin_bridge.js`、`tests/test_weixin_accounts.js`、`tests/test_weixin_rpc.js`、`tests/test_weixin_login.js`、`tests/test_wx_scan.mjs`。
 
 ## 1. 文字对话
 
@@ -36,14 +36,13 @@ Node.js 最低版本为 22.19.0。默认跟随 Pi 的 `pi-node/current/bin/node`
 - 请求失败时丢弃子进程并 `SIGKILL`，下一轮启动新进程。失败不是瞬态：子进程启动时只读一次会话，磁盘修好后它仍会继续失败。Telegram 子进程启动或请求异常时会告知连接断开，并释放忙碌状态。
 - 回复失败不静默：`reply()` 重试一次，仍失败记固定分类日志（不记内容）。
 - QQ 单条回复上限 1500 字，超过拆条，最多 4 条；截断提示计入第 4 条的上限。主动发送的定时消息限一条，截断时也标注。
-- 三端共用 30 分钟任务时限及忙碌、空结果、模型失败、断线、审批回执和过期提示。审批过期拒绝，任务超时停止等待，不保证撤销外部操作。
+- 三端共用 30 分钟任务时限及忙碌、空结果、模型失败和断线提示。超时停止等待，不保证撤销外部操作。
 - **长任务会先说一声，三个平台说同一句**：QQ 没有输入中状态；Telegram 的 typing 和微信的「正在输入」都只在聊天窗口开着时才看得见，锁屏或过几分钟再看一眼，一轮跑几分钟和「服务挂了」仍然分不清。所以一轮 15 秒还没结束就先发一句「收到了，正在跑」，3 分钟再补一句「还在跑」，之后不再发。typing 状态照旧发，两种提示并存。
   - 文案在 `shared/replies.json`（`progress_notice`、`progress_remind`），时间点在 `shared/progress.json`，逻辑在 `shared/progress.js` 和 `shared/progress.py`（两个语言的同一份实现，共用同一张 JSON 用例表）。改一处三平台同时生效。
-  - QQ 的提示也要占被动回复名额，所以总条数仍按 4 条算：已经发过提示，长回复就只拆 3 条，保证最后一条不会被平台拒绝。审批提示同理，见第 5 节。
-  - 已经发过审批提示就不再发进度提示：那是用户要回答的问题，旁边再插一句会互相打扰。
+  - QQ 的提示也要占被动回复名额，所以总条数仍按 4 条算：已经发过提示，长回复就只拆 3 条，保证最后一条不会被平台拒绝。
   - 两个时间点可用 `PI_PROGRESS_MS`、`PI_PROGRESS_REMIND_MS` 覆盖（毫秒），三个平台共用；值写错时回落到共享文件里的默认值，不会因此把提示关掉。
 
-**测试**：`tests/test_telegram_gateway.py`（失败丢弃子进程、忙时拒绝、子进程中途退出有说明、空回复说同一句话、日志行混进 stdout 不打断这一轮、typing 状态、长任务提示与审批时静默）、`tests/test_qq_gateway.js`（busy、分块、日志脱敏、长任务提示与 4 条预算、审批时不发提示）、`tests/test_weixin_bridge.js`（授权、审批中断、本地命令、长任务提示）、`tests/test_progress.py`、`tests/test_progress.js`（同一张用例表，两种语言各跑一遍）。
+**测试**：`tests/test_telegram_gateway.py`（失败丢弃子进程、忙时拒绝、子进程中途退出有说明、空回复说同一句话、日志行混进 stdout 不打断这一轮、typing 状态、长任务提示）、`tests/test_qq_gateway.js`（busy、分块、日志脱敏、长任务提示与 4 条预算）、`tests/test_weixin_bridge.js`（授权、本地命令、长任务提示）、`tests/test_progress.py`、`tests/test_progress.js`（同一张用例表，两种语言各跑一遍）。
 
 ---
 
@@ -84,7 +83,7 @@ Node.js 最低版本为 22.19.0。默认跟随 Pi 的 `pi-node/current/bin/node`
 - **确认只需要一个词**：`处理` 就够，`否` 拒绝。确认码不显示、也不需要输入——它是桥接内部待处理表的键，让人为了接受自己刚发起的下载去抄八位十六进制，是零安全收益的摩擦。
 - **多个文件同时待处理时按发送顺序编号**：回 `处理` 会得到一行清单（`1. 图片、2. 视频`）和「回复“处理 1”到“处理 2”指定哪一个」。数字能数，十六进制只能复制，所以编号是比码更好的答案。绝不猜哪个。
 - **确认后面可以直接写要求**：`处理 提取兑换码`，或 `处理 2 提取兑换码`。要求会被单独标注成「我的要求：」交给模型，与随文件发的附言（「你的附言：」）分开——它们是两条不同消息里的话。
-- **`否` 与审批的拒绝词重叠**（`否`/`n`/`no`），所以媒体分支必须在审批分支之前认领它；顺序反了会把「拒绝这张图」答成「现在没有待处理的审批」。而拒绝必须真的把待处理条目取走，否则拒绝之后回 `处理` 仍会下载——不生效的决定比没有决定更糟。没有文件在等时回 `处理`/`否` 会明说，不会当成普通任务丢给模型。
+- 有待处理附件时，回复 `否` 会移除待处理条目，之后不能再下载该附件。
 - 「处理」后面必须跟空白、分隔符、8 位确认码或行尾，所以「处理一下这个表格」仍然是一个普通任务，不会被当成确认。
 - 单文件上限：Telegram **20MB**（Bot API `getFile` 的硬限制），QQ 5GB（走自己的 HTTP 直链）。
 - **图片另有 20MB 上限**（`shared/media-prompts.json` 的 `solver_image_mb`），两个平台相同。文件可以大，因为模型只拿到路径；图片不行，桥接会把整张图 base64 塞进一次 RPC 请求。QQ 的 5GB 附件闸若也用在图片上，一张满额图片会分配出约 6.7GB 的字符串并把服务打死。超限时只报一行原因，不编码、不送模型。测试：`tests/test_media.py` 断言 `solver_image_mb` 是 20 且不大于 Telegram 的下载上限；`tests/test_telegram_gateway.py::test_an_image_larger_than_the_solver_cap_is_not_encoded` 与 `tests/test_qq_gateway.js` 的 `img-huge` 段驱动真实处理器，断言超限图片**不进** RPC 请求且回复点名 20MB。
@@ -117,31 +116,13 @@ Node.js 最低版本为 22.19.0。默认跟随 Pi 的 `pi-node/current/bin/node`
 
 ---
 
-## 5. 操作审批
+## 5. 工具执行与凭据保护
 
-三端私聊通过 /review 查看本人今日统计和最近三条决策。/review on 启用自动规则，/review off 恢复人工审批，二者均解除 /review lock 并清除临时授权。高级命令见 /review help。QQ 群禁用工具。默认开启自动审批，风险分级：L0 固定查询、L1 项目读取与新建、L2 已有项目源码编辑、L3 其他操作、L4 敏感目标。L4 阻止；L2 可咨询本机独立模型，拒绝时阻止，否则遵循任务审批。审批期间重新核对文件版本及参数。账号隔离的审计记录保留 30 天，不保存命令正文。模式及配置见 docs/usage.md 和 docs/deployment.md。测试：`tests/test_review.mjs`。
+授权私聊任务直接执行命令、编辑和删除文件，权限与桥接服务相同，可能为 root。QQ 群聊禁用工具和扩展。账号授权、群绑定和附件处理独立于工具执行。
 
-**任务内审批复用**：自动审查下，标准和开发模式首次需人工确认时，批准即授权本任务后续不同命令和文件操作（包括删除、覆盖），不再重复询问。并发调用共用一次决定。拒绝或超时后，本任务后续需审批的调用直接阻止。任务结束、切换任务、工作目录或审批策略后重新审批。锁定、敏感操作拦截及独立审查拒绝仍有效。复用不计作长期学习的人工批准。`/review` 单列今日复用次数，`/review log` 标记本轮复用。测试：`tests/test_review.mjs`。
+`extensions/tool-guard.ts` 拦截直接访问 Pi 和平台凭据、敏感路径及环境转储的请求，禁止绕过工具处理器的直接 Shell 入口。这是应用层保护，不是系统隔离。无法显示的交互式 RPC 请求会被取消，单向通知不需要答复。
 
-**自适应学习**：同一部署的微信、QQ、Telegram 全部用户共用预定义只读查询的学习规则和暂停状态，共同积累人工批准且成功的记录，按任务数和成功次数分为候选、观察、生效；拒绝、连续失败或环境变化暂停，闲置或到期重新积累。/review 展示状态、实际自动批准率与近 7 天动态放行次数。范围与阈值见 docs/usage.md。测试：`tests/test_review.mjs`。
-
-**默认触发**：首次人工批准前，Shell 仅自动放行已学会的查询和固定查询（如 `pwd`、`id -u`、`date`、`df -h`）。
-
-**行为**：Telegram 用按钮，QQ 用文字，微信单独回复 `同意` 或 `y` 批准，`否定` 或 `n` 拒绝，英文不区分大小写。无待审批时快捷回复不交给模型。
-
-**边界**：
-- **凭据默认拒绝**：`agent_dir` 下的 `auth.json`/`models.json`/`models-store.json` 一律拒绝，不进审批流程。通配符（`AGENT_DIR + *`）视为提及受保护文件。链式命令一律不安全。
-- **审批回复只能消费一次**：连点两次按钮，第二次得到「已经处理过」而不是把同一次决定送两遍。
-- 超长操作内容**自动拒绝**而不是截断显示——不能让用户批准看不全的东西。两端都会说明「没法完整显示，已自动拒绝，请拆成几步再来一次」；只拒绝不说话，用户看到的是一个凭空消失的任务。
-- 桥接显示不了的交互请求（自由输入框、选择框）**自动跳过并说明**，不让那一轮无限等下去。
-- 但**只有真的要人回答的四种请求**（`confirm`、`select`、`input`、`editor`）才算这一类。Pi 还会发 `setWidget`、`setStatus`、`setTitle`、`set_editor_text`，那是不需要回答的双向装饰——按「跳过」处理会在每次网页搜索更新状态栏时提醒用户「有个请求没法显示」，而事实上什么都没被跳过。这份清单在 `shared/approval-protocol.json` 的 `interactive_methods`，两个桥接都读它。
-- 5 分钟有效。
-- **审批只认发起人**：多个账号时，哪条私聊里发的按钮就只接受那个账号在哪条私聊里点；把按钮转发到别处点，什么都不会发生。
-- 这是应用层控制，**不是系统级隔离**。
-
-**数据源**：`shared/approval-protocol.json`（标题、有效期、同意/拒绝词、各平台字数上限、`interactive_methods`：需要人回答的请求方法）。兜底文案在 `extensions/approval-gate.ts`，必须与文件一致。
-
-**测试**：`tests/test_approval_gate.mjs`（调函数，不匹配源码）、`tests/test_approval_protocol.py`（三方读同一文件）、`tests/test_approval.py`；桥接侧的行为在 `tests/test_telegram_gateway.py`（连点两次只批准一次、超长自动拒绝并说明、失效按钮有回应）与 `tests/test_qq_gateway.js`（同样三条）。
+测试：`tests/test_tool_guard.mjs`、`tests/test_qq_gateway.js`、`tests/test_telegram_gateway.py`、`tests/test_weixin_rpc.js`。
 
 ---
 
@@ -276,13 +257,13 @@ Node.js 最低版本为 22.19.0。默认跟随 Pi 的 `pi-node/current/bin/node`
 
 **约束**：用户看到的文字说清「发生了什么」+「下一步做什么」，不出现内部概念（`Pi 进程`、`getFile` 等）。
 
-**数据源**：`shared/replies.json`（两平台在**同一情景**下的每一句话：忙、空回复、后端断开、拒绝、媒体过期、未知命令、审批结论……）、`shared/media-prompts.json`（媒体）、`shared/approval-protocol.json`（审批）、`commands.json`（帮助）。
+**数据源**：`shared/replies.json`（两平台在**同一情景**下的每一句话：忙、空回复、后端断开、拒绝、媒体过期、未知命令……）、`shared/media-prompts.json`（媒体）、`commands.json`（帮助）。
 
 **一条规矩**：一句话只能有一个家。同一情景两平台都说话，就写进 `shared/replies.json` 由两种语言各自读；各写一份的结果是「Telegram 说 A、QQ 说 B」，而这种分歧只有用户同时用两个平台才会发现。2026-12 清出过 13 条重复字面量，其中一条是**空回复**：Telegram 走发送层的兜底文案，QQ 自己有一句，同一个「模型没吐字」在两端口径不同。
 
 **测试**：`tests/test_reply_wording.py`——用户可见文字里不得出现内部术语（`Pi 进程`、`getFile`、`RPC`），每个失败消息必须带下一步动作（「再发一次试试」「压缩后重发」「先清理一下」）。断言从数据文件读取，不重抄字面量——重抄的字面量是第二处定义，改了会静默过期。
 
-这一项抓到过的真实问题：QQ 的「这次没答上来」不带下一步，而 Telegram 带；两个下载失败消息只说失败、不说重发；审批内容过长时 Telegram 一个字都不说（QQ 会说明）。
+这一项抓到过的真实问题：QQ 的「这次没答上来」不带下一步，而 Telegram 带；两个下载失败消息只说失败、不说重发。
 
 **测试**：`tests/test_reply_wording.py::test_the_shared_replies_are_not_retyped_in_either_bridge` 逐条断言 `shared/replies.json` 里的句子没有在任一桥接里被重抄一遍——单源不是靠人记得，是靠一条会红的测试。
 
@@ -318,10 +299,10 @@ Node.js 最低版本为 22.19.0。默认跟随 Pi 的 `pi-node/current/bin/node`
 - **微信：一个账号对应一个机器人。** 重复扫码不新增绑定；历史重复项须先人工核对，不能按同一个 ID 模糊删除。扫码拿到的 token 和 owner 就是那个微信账号本身，机器人没有「还可以回答别人」这一层；而且一个 `state_dir` 上的锁只允许一个桥接进程（锁文件就在那台机器人的状态目录里），所以两台机器人也不能挤进同一个状态目录。于是微信的配置是一份账号列表 `weixin.accounts: [{account_file, session_dir, state_dir}, …]`，一个桥接进程里跑几台机器人，每台自己的会话目录、状态目录、游标和锁。**`weixin.user_ids` 不再存在**：写了它桥接直接报错，提示改用 `/wx` 再扫码——两块重叠的「谁可以说话」只会让人以为不扫码也能放人进来。
 
 **行为**（Telegram、QQ 私聊）：
-- Telegram 私聊仅主用户可用 /users 查看有效名单、/deluser 用户ID 撤权。不能删除主用户；写入成功立即生效，待审批操作自动拒绝，保留历史。通过 /allow 新增的用户也可审批本人会话中的操作，不能跨会话审批。
+- Telegram 私聊仅主用户可用 /users 查看有效名单、/deluser 用户ID 撤权。不能删除主用户；写入成功立即生效，保留历史，不回滚已执行的操作。
 - 仅 Telegram：未授权私聊回复“没有权限”，不启动 Pi、不下载附件、不转发原文。凭据中的主用户收到申请人 ID，用 `/allow 申请码` 或 `/deny 申请码` 决定是否添加。每码仅用一次，5 分钟内每个 ID 提醒一次，每个平台最多 20 条待处理，审批后释放名额。每 10 秒最多受理 4 条，超限时静默忽略。重启后旧码失效。
 - 包括单人部署，每个账号一条 Pi 子进程，会话目录是 `session_dir/<id>`：共用同一个目录时 `--continue` 会续到别人刚写的会话。会话目录名不合法时用 ID 的摘要，不把两个 ID 归一成同一个目录。
-- 忙碌状态、待处理附件、审批按钮、进度提示、输入中指示全部按会话隔离。一个人跑长任务时，另一个人照常提问，不会再收到「上一个任务还没结束」。
+- 忙碌状态、待处理附件、进度提示、输入中指示全部按会话隔离。一个人跑长任务时，另一个人照常提问，不会再收到「上一个任务还没结束」。
 - 附件待处理也是每会话一份：「处理」只下载自己这个会话里收到的文件，别人的码不认。
 - 定时提醒回到创建它的会话（使用创建时的账号）；送到的是平台账号本身（`PI_CHAT_ID`），不是会话目录名——目录名在不合法的 id 上是个摘要，发给摘要等于发丢。`/update`、`/restart` 影响整台机器的服务，所有获准用户都能重启或更新。
 - 子进程上限 3 个：到上限时结束最久没用的**空闲**子进程，正在跑的不动；正好在处理这条消息的那个进程永远不动。空闲的子进程本来也会自己退出（见第 9 节）。上限是内存保护，不是排队，所以第 4 个人照样有回答。
@@ -329,7 +310,7 @@ Node.js 最低版本为 22.19.0。默认跟随 Pi 的 `pi-node/current/bin/node`
 
 **行为**（微信，逐条仍有，但主语是「这台机器人」）：
 - 每台机器人只回答扫码那个账号，别人的消息不处理、只在 journal 留一行 `忽略未授权账号 <id>`。想让第二个人用，只能再扫一次码——那是另一台机器人，有自己的一份会话目录和游标，两边的对话不会混。
-- 每台机器人一个 Pi 子进程上限、一份忙碌状态、一份待处理附件、一套审批按钮，和第 9 节的空闲退出一致；一台在跑长任务不影响另一台。
+- 每台机器人一个 Pi 子进程上限、一份忙碌状态、一份待处理附件，和第 9 节的空闲退出一致；一台在跑长任务不影响另一台。
 - 桥接启动时先把所有账号都打开成功（读到 owner、建好两个目录、拿到锁）才开始收消息；任何一个账号的文件坏了就整体退出 1，不会带着半套配置跑。
 
 **添加与移除**：都在 Pi 本机终端里做，不在聊天里——放谁进来决定谁能以 root 身份驾驶这台机器，不该是聊天窗口里能按的按钮。三个平台的命令形状一样，只是平台前缀不同。
@@ -346,7 +327,7 @@ Node.js 最低版本为 22.19.0。默认跟随 Pi 的 `pi-node/current/bin/node`
 
 **边界**：只有 Telegram 主用户能批准或拒绝新账号。所有获准用户都能以 root 执行任务，务必先核实身份。Telegram 名单格式错误（不是正整数列表）时桥接一行提示后退出 1，不会悄悄丢掉那条 ID；`weixin.accounts` 里写坏的条目会点名是第几个账号的哪个字段。两处格式错误都另有 `doctor` 检查（阻断项，两台机器人共用 `state_dir` 也算错）。配置字段见 `docs/deployment.md` 第 3 节。
 
-**测试**：`tests/test_telegram_multi.py`（别人忙时不受影响、各自一个子进程和一份会话目录、陌生人被拒、主用户批准或拒绝、过期或重放无效、任何被允许的账号都能重启或更新、按钮跨会话无效、附件待处理不跨会话、到上限只淘汰最久没用的空闲子进程）、`tests/test_qq_gateway.js`（旧名单不授权、群绑定撤销、管理员私聊与群聊隔离、群内拒绝审批）、`tests/test_weixin_bridge.js`（扫码那个账号被回复、别人不处理且报告 ID、审批只对提问的会话生效）、`tests/test_weixin_accounts.js`（旧单账号布局仍是一台机器人、`weixin.user_ids` 被拒、坏条目点名第几个账号的哪个字段、两台机器人的目录与游标不会共用、一个桥接进程里开两台各自的锁、同一个状态目录的第二台被拒、一台读失败不影响另一台且不丢游标）、`tests/test_credential_args.mjs`（终端上打错子命令给出用法而不是去问凭据、空参数仍去问凭据/扫码）、`tests/test_wx_scan.mjs`（扫码等待期间命令已经返回、链接进 widget、等待中不重复申请二维码、`/wx cancel` 打断轮询且不写账号、扫码成功才登记并重启）、`tests/test_chat_state.js`（ID 到目录名的映射、群标识匹配、只淘汰空闲会话）、`tests/test_whitelist_commands.js`（三个平台的 deluser/user 走同一套解析：写盘后重启、凭据里的账号与不在名单里的不重启、拒绝非法 ID 且不改文件、非 root 不能删但能看、`adduser` 只给用法、旧写法仍认；微信删的是一整台机器人、最后一台被拒、`/wx user` 列账号而不是名单）、`tests/test_credential_commands.js`（名单从文件读、删除时落盘后权限与其他字段不变、凭据里的账号来自凭据文件、删掉后桥接不再回复）、`tests/test_pi_launch.py`（会话目录按 chat 拆开，非数字的 chat 值也认，路径形状仍被忽略）、`tests/test_schedule_cleanup.mjs`（提醒送到账号本身而不是会话目录名，非数字 id 不交给 notify.py）、`tests/test_notify.py`（`--chat` 路由与格式错误退出 2）、`tests/test_startup_config.py`（名单格式错给一行提示）。
+**测试**：`tests/test_telegram_multi.py`（别人忙时不受影响、各自一个子进程和一份会话目录、陌生人被拒、主用户批准或拒绝、过期或重放无效、任何被允许的账号都能重启或更新、附件待处理不跨会话、到上限只淘汰最久没用的空闲子进程）、`tests/test_qq_gateway.js`（旧名单不授权、群绑定撤销、管理员私聊与群聊隔离、群内拒绝交互请求）、`tests/test_weixin_bridge.js`（扫码那个账号被回复、别人不处理且报告 ID）、`tests/test_weixin_accounts.js`（旧单账号布局仍是一台机器人、`weixin.user_ids` 被拒、坏条目点名第几个账号的哪个字段、两台机器人的目录与游标不会共用、一个桥接进程里开两台各自的锁、同一个状态目录的第二台被拒、一台读失败不影响另一台且不丢游标）、`tests/test_credential_args.mjs`（终端上打错子命令给出用法而不是去问凭据、空参数仍去问凭据/扫码）、`tests/test_wx_scan.mjs`（扫码等待期间命令已经返回、链接进 widget、等待中不重复申请二维码、`/wx cancel` 打断轮询且不写账号、扫码成功才登记并重启）、`tests/test_chat_state.js`（ID 到目录名的映射、群标识匹配、只淘汰空闲会话）、`tests/test_whitelist_commands.js`（三个平台的 deluser/user 走同一套解析：写盘后重启、凭据里的账号与不在名单里的不重启、拒绝非法 ID 且不改文件、非 root 不能删但能看、`adduser` 只给用法、旧写法仍认；微信删的是一整台机器人、最后一台被拒、`/wx user` 列账号而不是名单）、`tests/test_credential_commands.js`（名单从文件读、删除时落盘后权限与其他字段不变、凭据里的账号来自凭据文件、删掉后桥接不再回复）、`tests/test_pi_launch.py`（会话目录按 chat 拆开，非数字的 chat 值也认，路径形状仍被忽略）、`tests/test_schedule_cleanup.mjs`（提醒送到账号本身而不是会话目录名，非数字 id 不交给 notify.py）、`tests/test_notify.py`（`--chat` 路由与格式错误退出 2）、`tests/test_startup_config.py`（名单格式错给一行提示）。
 
 ## 数据保留与清理
 
@@ -358,7 +339,7 @@ Node.js 最低版本为 22.19.0。默认跟随 Pi 的 `pi-node/current/bin/node`
 
 - 视频抽帧、音频转写：没有该能力，提示词明确禁止描述其内容。
 - QQ 的引用消息：平台无此概念。
-- 系统级隔离：审批是应用层控制，批准的命令不受进一步限制。
+- 系统级隔离：工具保护不会限制子进程的系统权限。
 - 远程推送：本机部署，未配置远端。
 
 ---
@@ -371,16 +352,14 @@ Node.js 最低版本为 22.19.0。默认跟随 Pi 的 `pi-node/current/bin/node`
 | --- | --- | --- |
 | 纯逻辑（解析、文案、状态文件） | 单元测试，无网络 | 是 |
 | 桥接与扩展的行为 | 用桩替代平台和子进程，调用真实代码 | 是 |
-| 真实 Pi RPC + 真实模型 + 真实审批 | `python3 -m unittest tests.test_rpc_gate`（4 项，实际起 `cli.js --mode rpc`） | **否**，需要模型与网络，手动跑 |
 | 真实 Telegram / QQ / 微信收发 | 只能在真机上人工验证 | 否 |
 
 已知缺口，登记在此以免被当成「已覆盖」：
 
 - **QQ 的 `/restart` 与 `/update` 的 systemctl 调用没有真机自动化**：它们会 `systemctl restart` 自己所在的线上服务，在测试里跑等于重启生产。行为用桩验证（`tests/test_qq_gateway.js`、`tests/test_telegram_gateway.py`），真实的 systemd 路径只能人工验一次。
 - **`/update` 真的跑 npm 没有自动化测试**：`shared/update.py` 的判定与注入用桩覆盖（`tests/test_update.py`），实际安装一次版本要人工验。
-- **线上收发没有自动化**：图片链路、引用、审批按钮的真实往返靠人工。已知的两个确定性 bug（引用图片未被提升、20MB 上限）就是人工发现的。第二个人真的用起来（私聊、忙碌互不影响、提醒落在自己的会话）也只能人工验一次。
+- **线上收发没有自动化**：图片链路、引用的真实往返靠人工。已知的两个确定性 bug（引用图片未被提升、20MB 上限）就是人工发现的。第二个人真的用起来（私聊、忙碌互不影响、提醒落在自己的会话）也只能人工验一次。
 - **`/update`、`/restart` 的平等放行只有桩验证**：真实 systemd 路径和上面一样，靠人工。
-- **`test_rpc_gate` 不在 CI**：它是唯一端到端抓住「扩展在真 Pi 里不工作」的测试，值得在改动 `approval-gate.ts` 或 `pi-launch.js` 后手动跑一次。
 
 ---
 

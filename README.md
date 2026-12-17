@@ -1,6 +1,6 @@
 # pi-chat-bridge
 
-把 Pi 接到 Telegram、QQ 和微信。各平台运行独立桥接进程、独立会话和独立凭据；三端均支持审批和模型切换。微信支持的命令较少，不支持附件或定时任务，具体见下方[平台私聊](#平台私聊)。
+把 Pi 接到 Telegram、QQ 和微信。各平台运行独立桥接进程、独立会话和独立凭据；三端均支持模型切换。微信支持的命令较少，不支持附件或定时任务，具体见下方[平台私聊](#平台私聊)。
 
 ```
 Telegram ──> bridges/telegram.py ─┐
@@ -69,7 +69,7 @@ Pi 模型服务的 API key 不属于桥接用户凭据，通常由 Pi 保存在 
 
 使用 Pi 的 `pi install` 安装本包后扩展会自动加载；运行中的 Pi 执行 `/reload`。终端使用 `/tg`、`/qq` 输入凭据（密钥以 `*` 遮蔽显示），或用 `/wx` 扫码绑定。`/qq` 只填 AppID 和 AppSecret，再用自己的 QQ 私聊机器人发送终端显示的整行配对指令，回到终端确认即可自动绑定管理员。命令拒绝 RPC 与非交互终端；凭据存放在 Pi agent 目录下 `chat-bridge/credentials/`，并在设置时自动创建私有目录。保存后会尝试启动或重启相应桥接服务。QQ 和 Telegram 更新会原子替换各自的凭据文件，不会留下旧身份。微信一个账号对应一个机器人，再扫一次码就是再加一台，已有账号照旧。
 
-微信支持绑定用户的私聊文本、审批及部分命令，不支持附件或定时任务。不要同时运行旧微信扩展和新桥接，两者会竞争消息。微信状态目录的 `bridge.lock` 防止重复运行，`bridge.lock.guard` 不要删除；PID 不存在时锁自动恢复，PID 仍存在或锁内容无效时须人工检查。微信先保存游标再执行消息，崩溃时未处理消息可能丢失。实际部署仍需分别验收 `/status`、普通消息和所需审批流程。
+微信支持绑定用户的私聊文本及部分命令，不支持附件或定时任务。不要同时运行旧微信扩展和新桥接，两者会竞争消息。微信状态目录的 `bridge.lock` 防止重复运行，`bridge.lock.guard` 不要删除；PID 不存在时锁自动恢复，PID 仍存在或锁内容无效时须人工检查。微信先保存游标再执行消息，崩溃时未处理消息可能丢失。实际部署仍需分别验收 `/status`、普通消息和账号隔离。
 
 ## 路径与覆盖
 
@@ -89,7 +89,7 @@ Pi 模型服务的 API key 不属于桥接用户凭据，通常由 Pi 保存在 
 
 QQ 私聊仅凭据里的管理员可用，不再接受私聊申请。[群内 @机器人 申请绑定](docs/deployment.md#qq-群聊)，管理员私聊 `/groups` 核实、`/bind 审批码` 批准，`/unbind 群标识` 解除。绑定后群内所有成员都可 @ 机器人进行文字问答，回复群内可见。管理命令仅在管理员私聊使用，发送 `/groupmodel 群标识` 可查看该群的模型设置。
 
-Telegram 主用户可私聊发送 `/users` 查看名单、`/deluser 用户ID` 立即撤权。获准用户可以审批自己会话中的操作，不能代其他用户审批。
+Telegram 主用户可私聊发送 `/users` 查看名单、`/deluser 用户ID` 立即撤权。仅授权可信用户，私聊任务可直接执行主机命令。
 
 Telegram 的未授权用户私聊时会收到“没有权限”。主用户核实申请人 ID 后，回复 `/allow 申请码` 或 `/deny 申请码`。获准用户能以 root 执行任务，详见 [账号管理](docs/usage.md)。
 
@@ -128,7 +128,7 @@ Telegram 和 QQ 支持以下命令，完整清单来自 `commands.json`：
 
 Pi 其余内置命令（`/session`、`/clone`、`/export`、`/compact`、`/tree`、`/fork`、`/resume`、`/copy`、`/quit` 等）只能在主机上的 Pi 终端使用，在聊天里发会直接收到这句话，不会被当成任务送给模型。
 
-微信支持授权用户的私聊文本、审批回复及 `/status`、`/new`、`/model`、`/thinking`、`/name`、`/review`；其他斜杠命令直接提示不支持，不支持定时任务。平台私聊的 `/reload` 与本机 Pi 终端的扩展重载含义不同。
+微信支持授权用户的私聊文本及 `/status`、`/new`、`/model`、`/thinking`、`/name`；其他斜杠命令直接提示不支持，不支持定时任务。平台私聊的 `/reload` 与本机 Pi 终端的扩展重载含义不同。
 
 模型选择双向同步：桥接里切换和 Pi 内切换写同一份 `model-state.json`，启动时据此选模型。
 
@@ -153,8 +153,7 @@ Pi 其余内置命令（`/session`、`/clone`、`/export`、`/compact`、`/tree`
 
 ## 安全边界
 
-- **凭据**：`agent_dir` 下的 `auth.json`、`models.json`、`models-store.json` 及 `chat-bridge/credentials/` 的直接读取和修改请求由审批门禁拒绝；这是应用层保护，不是系统权限隔离（`extensions/approval-gate.ts`）。
-- **审批**：`approval-gate.ts` 是应用层控制，防止误操作，**不是系统级隔离**。批准的命令及其子进程不受进一步限制。默认开启自动审批，所有平台和用户共用长期学习规则，单次批准和临时授权不跨用户。首次人工批准覆盖本任务后续命令和文件修改（包括删除、覆盖）。新任务重新审批，`/review off` 恢复逐次审批。微信在收到审批提示后单独回复 `同意` 或 `y` 批准，`否定` 或 `n` 拒绝。
+- **执行权限**：授权私聊任务可直接执行命令、修改和删除文件，使用桥接进程的系统权限（可能是 root）。`extensions/tool-guard.ts` 拦截直接访问 Pi 和平台凭据的请求，但不提供系统级隔离。
 - **子进程环境**：桥接只向 Pi 转发白名单环境变量，避免把无关凭据带进子进程。
 - **权限**：状态与凭据文件建议 0600。桥接通常需要 root（Pi agent 目录在 `/root` 下）。
 
@@ -175,7 +174,6 @@ Pi 其余内置命令（`/session`、`/clone`、`/export`、`/compact`、`/tree`
 
 ```bash
 ./check.sh                                   # 源码检出的离线检查和测试
-python3 -m unittest tests.test_rpc_gate      # 真实 RPC 审批冒烟测试，需要模型与网络
 ./status-check.sh                            # 只读查看三平台服务状态
 ```
 
@@ -189,7 +187,7 @@ python3 -m unittest tests.test_rpc_gate      # 真实 RPC 审批冒烟测试，�
 bridges/      平台入口（telegram.py、qq.js、weixin.js、notify.py、cli.js）
 shared/       共享状态、协议和文案数据
 lib/          配置、凭据、命令路由与诊断模块
-extensions/   Pi 扩展：凭据管理、定时与模型状态、审批
+extensions/   Pi 扩展：凭据管理、定时与模型状态、凭据保护
 prototypes/   独立原型和会话声明清理脚本；不包含在发布包中
 tests/        测试及测试辅助代码
 docs/         使用、部署、功能和 agent 接入文档

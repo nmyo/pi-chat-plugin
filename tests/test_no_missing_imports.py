@@ -30,12 +30,12 @@ ROOT = Path(__file__).resolve().parent.parent
 
 PYTHON_MODULES = [
     'bridges/telegram.py', 'bridges/notify.py',
-    'shared/media.py', 'shared/retention.py', 'shared/approval.py',
+    'shared/media.py', 'shared/retention.py',
     'shared/status.py', 'shared/telegram_api.py', 'shared/update.py',
     'lib/config.py',
 ]
 
-TS_MODULES = ['extensions/session-manager.ts', 'extensions/approval-gate.ts']
+TS_MODULES = ['extensions/session-manager.ts', 'extensions/tool-guard.ts']
 
 # The `node:fs` entry points the extensions use. An identifier from this list that
 # appears in the source without being imported is the bug described above.

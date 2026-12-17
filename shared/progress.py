@@ -49,7 +49,6 @@ class ProgressTurn:
         self.delays = delays if delays is not None else [
             _offset('PI_PROGRESS_MS', 'first_ms'), _offset('PI_PROGRESS_REMIND_MS', 'remind_ms')]
         self._stop = threading.Event()
-        self._asked = False
         self._threads = []
 
     def start(self):
@@ -60,16 +59,12 @@ class ProgressTurn:
         return self
 
     def _wait_then_send(self, text, delay):
-        if self._stop.wait(delay / 1000.0) or self._asked or not text:
+        if self._stop.wait(delay / 1000.0) or not text:
             return
         try:
             self.notify(text)
         except Exception:  # noqa: BLE001 - a lost notice must not fail the turn
             pass
-
-    def mark_prompted(self):
-        self._asked = True
-        self.stop()
 
     def stop(self):
         self._stop.set()

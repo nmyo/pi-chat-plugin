@@ -13,13 +13,6 @@
     "expect": []
   },
   {
-    "why": "an approval prompt is already a sign of life, and it asks a question",
-    "delays": [100, 200],
-    "prompted_after": 20,
-    "waited": 400,
-    "expect": []
-  },
-  {
     "why": "the reminder is a separate offset, not first + this",
     "delays": [60, 1000],
     "waited": 500,

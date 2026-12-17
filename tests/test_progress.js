@@ -20,10 +20,6 @@ async function runCase(testCase) {
     await wait(testCase.stopped_after);
     progress.stop();
   }
-  if ('prompted_after' in testCase) {
-    await wait(testCase.prompted_after);
-    progress.markPrompted();
-  }
   await wait(testCase.waited);
   progress.stop();
   return sent;

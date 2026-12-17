@@ -38,7 +38,7 @@ function openAccount(entry, {api, abort}) {
   const states=new ChatStates({
     max:1,
     create:id=>{
-      const chat={id,busy:false,context:undefined,prompted:false};
+      const chat={id,busy:false};
       chat.pi=new WeixinPi({
         spawn:()=>{
           const env=require('../lib/child-env').childEnv(true);
@@ -46,22 +46,21 @@ function openAccount(entry, {api, abort}) {
           env.PI_SESSION_DIR=entry.session_dir;
           return spawn(config.node,[path.join(ROOT,'pi-launch.js'),'weixin'],{cwd:ROOT,stdio:['pipe','pipe','ignore'],env});
         },
-        sendApproval:async text=>{chat.prompted=true;if(!chat.context) throw Error('no context');await send(chat.context,text);},
       });
       return chat;
     },
     dispose:chat=>chat.pi.close(),
-    active:chat=>chat.busy||Boolean(chat.pi.pending||chat.pi.approval),
+    active:chat=>chat.busy||Boolean(chat.pi.pending),
   });
   const stateOf=msg=>states.get(msg.from_user_id);
   const send=async (msg,text)=>{ for(const chunk of splitText(text)) await api.sendText(account,msg.from_user_id,msg.context_token,chunk,abort.signal); };
   const unknownAccounts=unknownTracker({log:id=>console.error(`[weixin] 忽略未授权账号 ${id}`)});
-  const handler=createHandler({users,unknown:unknownAccounts,decide:(text,msg)=>stateOf(msg).pi.decide(text,msg),send,prompted:msg=>stateOf(msg).prompted,status:async()=>{const {stdout}=await execFileAsync(config.python,[path.join(ROOT,'shared','status.py')],{timeout:10000});return stdout.trim();},ask:async (text,msg)=>{
+  const handler=createHandler({users,unknown:unknownAccounts,send,status:async()=>{const {stdout}=await execFileAsync(config.python,[path.join(ROOT,'shared','status.py')],{timeout:10000});return stdout.trim();},ask:async (text,msg)=>{
     const chat=stateOf(msg);
     if(chat.busy) return REPLIES.busy;
-    chat.busy=true; chat.context=msg; chat.prompted=false;
+    chat.busy=true;
     try { return await api.withTyping(account,msg.from_user_id,msg.context_token,abort.signal,()=>chat.pi.ask(text)); }
-    finally {chat.context=undefined;chat.busy=false;}
+    finally {chat.busy=false;}
   },newSession:async msg=>{
     const chat=stateOf(msg);
     // A switch mid-turn would drop the answer being waited for.

@@ -15,7 +15,7 @@
 
 开工前拿到这两组值。一次问清，避免中途反复打断：
 
-1. **平台**：确认需要 Telegram、QQ、微信中的哪些平台；微信仅支持绑定用户私聊文本、审批和 `/status`。
+1. **平台**：确认需要 Telegram、QQ、微信中的哪些平台；微信仅支持绑定用户私聊文本和 `/status`。
 2. **凭据**（按所选平台）：
    - Telegram：bot token（`123456789:AA...`）、允许使用的 Telegram user_id（数字）
    - QQ：AppID、AppSecret、允许使用的用户 openid
@@ -180,7 +180,7 @@ G2 过、G3 不过 = 桥接正常但模型或凭据有问题，去查 Pi 自己�
 - `commands.json` 里每个命令都在文档里有位置（加命令而不同步 → 红）
 - 没有文档再把 20MB 写成 5G
 
-所以「更新文档」不是收尾工作，是让测试变绿的一部分。只改措辞时更新对应数据文件（`shared/replies.json`、`shared/media-prompts.json`、`shared/approval-protocol.json`、`commands.json`），并确认文档里的措辞没有抄第二份。
+所以「更新文档」不是收尾工作，是让测试变绿的一部分。只改措辞时更新对应数据文件（`shared/replies.json`、`shared/media-prompts.json`、`commands.json`），并确认文档里的措辞没有抄第二份。
 
 **一句话一个家**：两个平台都会说的句子进 `shared/replies.json`；只有一端会说的留在那一端。`tests/test_reply_wording.py` 会逐条检查共享句子没有在桥接里被重抄，重抄即红。
 

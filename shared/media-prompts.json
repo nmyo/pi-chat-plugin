@@ -36,7 +36,7 @@
     "no",
     "n"
   ],
-  "_decline_words_comment": "拒绝下载的词。与审批的拒绝词有重叠（否/n/no），所以两个桥接的处理顺序必须让正在等确认的那一方先认领：媒体阶段回“否”是拒绝下载，审批阶段回“否”是拒绝操作。",
+  "_decline_words_comment": "仅有附件待处理时匹配拒绝下载的词。",
   "ambiguous": "现在有 {count} 个文件等着处理：{listed}。\n回复“处理 1”到“处理 {count}”指定哪一个，或者“否”全部丢弃。",
   "_ambiguous_comment": "Two or more files waiting and no number given. Listing them in arrival order is the only answer that is not a guess: a number can be counted, a code can only be copied."
 }

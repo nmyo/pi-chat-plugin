@@ -28,9 +28,6 @@ class ProgressTurnCases(unittest.TestCase):
         if 'stopped_after' in case:
             time.sleep(case['stopped_after'] / 1000.0)
             progress.stop()
-        if 'prompted_after' in case:
-            time.sleep(case['prompted_after'] / 1000.0)
-            progress.mark_prompted()
         time.sleep(case['waited'] / 1000.0)
         progress.stop()
         return sent

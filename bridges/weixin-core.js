@@ -5,21 +5,12 @@
 // and `/help` into a made-up list -- the other two bridges never do that. The
 // wording is here, not in shared/replies.json, because no other platform can
 // produce this situation (that file is for cross-platform sentences only).
-const REPLIES = require('../shared/replies.json');
-const approve = ['同意','y'], deny = ['否定','n'];
-const decisionHint = '回复“'+approve.join('”或“')+'”批准，回复“'+deny.join('”或“')+'”拒绝。';
-function decision(text) {
-  const value=text.trim().toLowerCase();
-  if (approve.includes(value)) return true;
-  if (deny.includes(value)) return false;
-}
-const NOT_HERE = '微信不支持这个命令；可用命令有 /status、/new、/model、/thinking、/name、/review。';
+const NOT_HERE = '微信不支持这个命令；可用命令有 /status、/new、/model、/thinking、/name。';
 // A command is a slash followed by letters; "/etc/hosts" is a path.
 const isCommand = text => /^\/[A-Za-z][A-Za-z0-9_-]*(\s|$)/.test(text);
 // WeChat only shows "typing" while the client is in the conversation, so a turn that
 // runs for minutes still looks dead. The same two sentences every other platform
-// sends are started here, where the waiting message is known; `prompted` says an
-// approval prompt already asked the user something. Both live in shared/.
+// sends are started here, where the waiting message is known.
 const {ProgressTurn} = require('../shared/progress.js');
 // WeChat takes 3000 characters per message. Counting in code points keeps an emoji
 // whole: split by UTF-16 units and each half becomes a replacement character on the
@@ -34,9 +25,9 @@ function splitText(text) {
 // `users` is the whitelist the bridge read at start: the owner plus whoever the
 // platform config names. Everything a conversation owns is reached through the
 // message, because several accounts share one poll loop but not one child.
-function createHandler({users = [], ask, send, status, newSession, model, builtin, decide = () => false, prompted = () => false, unknown = () => {}}) {
+function createHandler({users = [], ask, send, status, newSession, model, builtin, unknown = () => {}}) {
   const askWithProgress = async (run, msg) => {
-    const progress = new ProgressTurn(text => (prompted(msg) ? undefined : send(msg, text))).start();
+    const progress = new ProgressTurn(text => send(msg, text)).start();
     try { return await run(); } finally { progress.stop(); }
   };
   return async msg => {
@@ -50,8 +41,7 @@ function createHandler({users = [], ask, send, status, newSession, model, builti
     const items = msg.item_list || [];
     if (!items.length || items.some(item => item.type !== 1)) return;
     const text = items.map(item => item.text_item?.text || '').join('\n').trim();
-    if (!text || decide(text, msg)) return;
-    if (decision(text)!==undefined) return send(msg, REPLIES.approval_none);
+    if (!text) return;
     // Pi's builtin commands (/session, /thinking, /name ...) are dispatched by the
     // terminal and by nothing over RPC: `builtin` answers those, and returns null for
     // text that is not one of them.
@@ -64,9 +54,9 @@ function createHandler({users = [], ask, send, status, newSession, model, builti
       : answered !== null && answered !== undefined ? answered
       // Anything left that looks like a command is not one this bridge has: it is
       // answered here so it never reaches the model as a task.
-      : isCommand(text) && !/^\/review(?:\s|$)/.test(text) ? NOT_HERE
+      : isCommand(text) ? NOT_HERE
       : await askWithProgress(() => ask(text, msg), msg);
     if (answer) await send(msg, answer);
   };
 }
-module.exports = {createHandler, splitText, decision, decisionHint};
+module.exports = {createHandler, splitText};

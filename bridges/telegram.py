@@ -23,7 +23,6 @@ from lib.access import grant, revoke
 from lib.credential_path import validate_credential_path
 from lib import builtin_command, model_command
 from shared import media, telegram_api, update as pi_update
-from shared.approval import Approvals
 from shared.child_lifecycle import idle_ms as child_idle_ms
 from shared.progress import ProgressTurn, turn_timeout
 from shared.status import status_text as system_status
@@ -117,20 +116,11 @@ def authorized(account):
 TOKEN = _credential(telegram_api.token, 'bot token',
                     '把真实 token 写进 token_file，权限设成 600。')
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s')
-# The approval protocol is shared with the gate and the QQ bridge so the title
-# they match and the lifetime they honour cannot drift apart.
-with open(ROOT / 'shared' / 'approval-protocol.json', encoding='utf-8') as f:
-    APPROVAL = json.load(f)
-APPROVAL_TITLE = APPROVAL['title']
-APPROVAL_LABEL = APPROVAL['label']
-APPROVAL_TTL = APPROVAL['ttl_seconds']
-MAX_APPROVAL_CHARS = APPROVAL['max_details']['telegram']
 # The only requests that wait for a human. Pi sends setWidget, setStatus, setTitle
 # and set_editor_text too, but those are fire-and-forget decorations for a TUI this
 # channel does not have; cancelling them produced a "a request was skipped" message
 # on every web-search status update.
-INTERACTIVE_METHODS = set(APPROVAL['interactive_methods'])
-approvals = Approvals(ttl=APPROVAL_TTL)
+INTERACTIVE_METHODS = {'confirm', 'select', 'input', 'editor'}
 
 api = telegram_api.api
 
@@ -179,11 +169,7 @@ class ChatState:
         self.pi = Pi(self)
         self.busy = threading.Lock()
         self.busy_lock = threading.Lock()
-        self.pending_ui = {}
-        self.pending_lock = threading.Lock()
         self.pending_media = {}
-        # The turn in flight: an approval prompt during it silences its progress notice.
-        self.progress = None
         self.last_used = time.monotonic()
 
 
@@ -320,7 +306,7 @@ class Pi:
         # Inherit the caller's HOME/PATH so Pi finds its own agent directory; only
         # the bridge's own overrides are added on top.
         env.update(HOME=os.environ.get('HOME', '/root'), PATH=os.environ.get('PATH', '/usr/local/bin:/usr/bin:/bin'),
-                   LANG=os.environ.get('LANG', 'C.UTF-8'), PI_APPROVAL_HOST_READY='1')
+                   LANG=os.environ.get('LANG', 'C.UTF-8'))
         env['PI_REMINDER_BOT'] = TOKEN.partition(':')[0] if ':' in TOKEN else ''
         env['PI_CHAT_USER'] = env['PI_CHAT_ID'] = str(self.chat.chat_id)
         args = [config.node, str(ROOT / 'pi-launch.js'), 'telegram']
@@ -460,52 +446,6 @@ class Pi:
             if event.get('type') == 'extension_ui_request':
                 if event.get('method') == 'notify':
                     texts.append(event.get('message', ''))
-                elif event.get('method') == 'confirm' and str(event.get('title', '')).startswith(APPROVAL_TITLE):
-                    details = event.get('message', '')
-                    if len(details) > MAX_APPROVAL_CHARS:
-                        # Refused without a word, the user saw a task that quietly did
-                        # not happen and a model that never said why. The reason is
-                        # the whole message here: the operation was never shown, so
-                        # approving it would be approving something unseen.
-                        self.process.stdin.write(json.dumps({'type': 'extension_ui_response', 'id': event['id'], 'confirmed': False}) + '\n')
-                        self.process.stdin.flush()
-                        texts.append(reply('approval_too_long'))
-                        continue
-                    chat = self.chat
-                    req = approvals.create('telegram', str(chat.chat_id), {'ui_id': event['id'], 'details': details})
-                    result = {'approved': False}
-                    ready = threading.Event()
-                    with chat.pending_lock:
-                        if not authorized(chat.chat_id):
-                            approvals.decide('telegram', str(chat.chat_id), req.code, False)
-                            self.process.stdin.write(json.dumps({'type': 'extension_ui_response', 'id': event['id'], 'confirmed': False}) + '\n')
-                            self.process.stdin.flush()
-                            continue
-                        chat.pending_ui[req.code] = (ready, result)
-                    # The prompt is already a sign of life and it asks a question: a
-                    # "still running" line next to it would talk over the answer it
-                    # needs. Same rule as the other two bridges.
-                    if chat.progress is not None:
-                        chat.progress.mark_prompted()
-                    try:
-                        send_approval(details, req.code, chat.chat_id)
-                        # Wait in short slices so a dead Pi process ends the wait
-                        # immediately instead of holding the platform busy.
-                        deadline = time.monotonic() + APPROVAL_TTL
-                        while not ready.wait(1):
-                            if self.process is None or self.process.poll() is not None:
-                                break
-                            if time.monotonic() >= deadline:
-                                send(reply('approval_timeout'), chat.chat_id)
-                                break
-                    except Exception as exc:
-                        logging.error('Approval delivery failed (%s)', type(exc).__name__)
-                    finally:
-                        with chat.pending_lock:
-                            chat.pending_ui.pop(req.code, None)
-                        approvals.decide('telegram', str(chat.chat_id), req.code, False)
-                    self.process.stdin.write(json.dumps({'type': 'extension_ui_response', 'id': event['id'], 'confirmed': result['approved']}) + '\n')
-                    self.process.stdin.flush()
                 elif event.get('method') in INTERACTIVE_METHODS:
                     # A prompt this channel cannot show (no buttons, no free-text box)
                     # is cancelled so the turn does not wait forever, and saying so is
@@ -733,63 +673,6 @@ def receive_locked(kind, value):
     return str(target), None
 
 
-def send_approval(details, code, chat_id):
-    # Buttons are bound to the confirmation code for this exact operation.
-    keyboard = {'inline_keyboard': [[
-        {'text': '同意', 'callback_data': 'approve:' + code},
-        {'text': '拒绝', 'callback_data': 'deny:' + code},
-    ]]}
-    label = APPROVAL_LABEL
-    for i in range(0, len(details), 3500):
-        chunk = details[i:i+3500]
-        payload = {'chat_id': chat_id, 'text': (label + '\n' if i == 0 else '') + chunk}
-        if i + 3500 >= len(details):
-            payload['reply_markup'] = keyboard
-        result = api('sendMessage', payload)
-        if i + 3500 >= len(details):
-            return result.get('message_id')
-
-
-def handle_callback(callback):
-    message = callback.get('message') or {}
-    chat_id = (message.get('chat') or {}).get('id')
-    # A decision is only accepted from the account whose prompt it was, in the chat
-    # that prompt was sent to: forwarding the button to another chat does nothing.
-    if not authorized(chat_id) or str((callback.get('from') or {}).get('id')) != str(chat_id):
-        return
-    state = state_for(chat_id)
-    callback_id = callback.get('id')
-    data = callback.get('data') or ''
-    action, _, code = data.partition(':')
-    if action not in ('approve', 'deny') or not code:
-        api('answerCallbackQuery', {'callback_query_id': callback_id, 'text': '这个审批已经失效了。'})
-        return
-    allow = action == 'approve'
-    with state.pending_lock:
-        pending = state.pending_ui.get(code)
-        operation = approvals.decide('telegram', str(chat_id), code, allow)
-        accepted = pending is not None and (operation is not None or not allow)
-        if accepted:
-            pending[1]['approved'] = operation is not None
-            pending[1]['message_id'] = message.get('message_id')
-            pending[0].set()
-    if not accepted:
-        api('answerCallbackQuery', {'callback_query_id': callback_id, 'text': '这个审批已经处理过或已失效。'})
-        return
-    api('answerCallbackQuery', {'callback_query_id': callback_id,
-                                'text': reply('approval_given') if operation is not None
-                                else reply('approval_denied')})
-    try:
-        edit = {'chat_id': chat_id, 'message_id': message.get('message_id'), 'reply_markup': {'inline_keyboard': []}}
-        if isinstance(message.get('text'), str):
-            edit['text'] = message['text'] + ('\n\n' + reply('approval_given')
-                                              if operation is not None
-                                              else '\n\n' + reply('approval_denied'))
-        api('editMessageText' if 'text' in edit else 'editMessageReplyMarkup', edit)
-    except Exception as exc:
-        logging.warning('Approval message update failed (%s)', type(exc).__name__)
-
-
 def ask_with_typing(state, message, images=None):
     """Run one turn while saying it is alive.
 
@@ -810,17 +693,13 @@ def ask_with_typing(state, message, images=None):
                 break
     worker = threading.Thread(target=show_typing, daemon=True)
     worker.start()
-    # The progress notice goes to this chat: an approval prompt in it silences the
-    # notice, and that pairing only exists within one conversation.
     progress = ProgressTurn(lambda text: send(text, state.chat_id)).start()
-    state.progress = progress
     try:
         return state.pi.ask(message, images)
     finally:
         # The note threads must not outlive the turn: a stale "still running" after
         # the answer is worse than silence, and it would keep this bridge's HTTP
         # stub alive in a test long after the test ended.
-        state.progress = None
         progress.stop()
         stop.set()
 
@@ -937,14 +816,6 @@ def manage_users(parts):
         return f'账号 {account} 不在授权名单中。发 /users 核对 ID。'
     USERS.discard(account)
     access_requests.pop(account, None)
-    with STATES_LOCK:
-        state = STATES.get(account)
-    if state:
-        with state.pending_lock:
-            for code, (ready, result) in state.pending_ui.items():
-                approvals.decide('telegram', str(account), code, False)
-                result['approved'] = False
-                ready.set()
     return f'已撤销账号 {account} 的授权。已执行的操作不会回滚。'
 
 
@@ -1003,7 +874,7 @@ def handle_update(state, keep):
             return
         send(reply('restarting'), state.chat_id)
         api('getUpdates', {'offset': offset, 'timeout': 0, 'limit': 1,
-                           'allowed_updates': ['message', 'callback_query']})
+                           'allowed_updates': ['message']})
         subprocess.run(['/usr/bin/systemctl', '--no-block', 'restart',
                         'pi-telegram.service'], check=True)
     except Exception as exc:
@@ -1043,7 +914,7 @@ def main():
         for state in list(STATES.values()):
             state.pi.tick_idle()
         try:
-            data = {'timeout': 30, 'limit': 1, 'allowed_updates': ['message', 'callback_query']}
+            data = {'timeout': 30, 'limit': 1, 'allowed_updates': ['message']}
             if offset is not None:
                 data['offset'] = offset
             for update in api('getUpdates', data):
@@ -1052,10 +923,6 @@ def main():
                 for state in list(STATES.values()):
                     state.pi.tick_idle()
                 offset = update['update_id'] + 1
-                callback = update.get('callback_query')
-                if callback:
-                    handle_callback(callback)
-                    continue
                 msg = update.get('message', {})
                 chat = msg.get('chat') or {}
                 sender = msg.get('from') or {}
@@ -1109,11 +976,6 @@ def main():
                     # Neither a caption nor a quoted attachment: nothing to work on.
                     send(media.unsupported_prompt(), chat_id)
                     continue
-                # A waiting attachment claims "处理" and the decline words before anything
-                # else looks at the message: "否" is also an approval denial word, and an
-                # approval branch placed first answered a declined photo with "现在没有
-                # 待处理的审批". Declining first means the words mean what the user is
-                # currently being asked.
                 # Parsed once: the branch test and the body must agree, and re-parsing
                 # in the body is how the two come to disagree after an edit.
                 confirmation = media.parse_confirmation(text)
@@ -1199,7 +1061,7 @@ def main():
                 elif text == '/reload':
                     # Refresh only this chat's child: it reads its session once at start,
                     # so a repaired or rotated session is invisible until it is replaced.
-                    # The service, its poll offset and the approval state all survive,
+                    # The service and its poll offset survive,
                     # which is the difference from /restart.
                     # Only when idle: replacing a child mid-turn would discard the answer
                     # the user is still waiting for.
@@ -1234,7 +1096,7 @@ def main():
                 elif text == '/restart':
                     send(reply('restarting'), chat_id)
                     # Acknowledge the restart update before restarting to prevent a loop.
-                    api('getUpdates', {'offset': offset, 'timeout': 0, 'limit': 1, 'allowed_updates': ['message', 'callback_query']})
+                    api('getUpdates', {'offset': offset, 'timeout': 0, 'limit': 1, 'allowed_updates': ['message']})
                     subprocess.run(['/usr/bin/systemctl', '--no-block', 'restart', 'pi-telegram.service'], check=True)
                     break
                 elif (route := builtin_command.route(text)) is not None:

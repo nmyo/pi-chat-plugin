@@ -28,24 +28,17 @@ class ProgressTurn {
     this.delays = options.delays
       || [offset('PI_PROGRESS_MS', 'first_ms'), offset('PI_PROGRESS_REMIND_MS', 'remind_ms')];
     this.timers = [];
-    this.asked = false;
   }
   start() {
     this.delays.forEach((delay, index) => {
       const timer = setTimeout(() => {
-        // A prompt already asks the user something: a "still running" line next to
-        // it would talk over the question they have to answer.
-        if (this.asked || !this.texts[index]) return;
+        if (!this.texts[index]) return;
         Promise.resolve().then(() => this.notify(this.texts[index])).catch(() => {});
       }, delay);
       if (typeof timer.unref === 'function') timer.unref();
       this.timers.push(timer);
     });
     return this;
-  }
-  markPrompted() {
-    this.asked = true;
-    this.cancel();
   }
   stop() { this.cancel(); }
   cancel() { for (const timer of this.timers.splice(0)) clearTimeout(timer); }
