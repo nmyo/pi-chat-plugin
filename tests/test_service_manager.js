@@ -29,6 +29,25 @@ test('applying updated credentials restarts the existing bridge',async()=>{
  const manager=createManager({unitDir:dir,root:'/opt/bridge',node:'/usr/bin/node',python:'/usr/bin/python3',config:'/tmp/config',agentDir:'/tmp/agent',stateDir:'/tmp/state',inspect:async()=>[['/usr/bin/node',['/usr/bin/node','/opt/bridge/bridges/qq.js']]],exec:async args=>{calls.push(args);if(args[0]==='show') return '/opt/bridge/bridges/qq.js';if(args[0]==='is-active') return 'active';return '';}});
  await manager.control('qq','apply'); assert.ok(calls.some(args=>args[0]==='restart' && args[1]==='pi-qq.service'));
 });
+test('微信绑定后自动重启：允许相同的 Node 副本，拒绝不同程序、脚本或额外参数',async()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'bridge-wx-'));
+ const node=path.join(dir,'node'), copy=path.join(dir,'service-node');
+ fs.writeFileSync(node,'fixture'); fs.copyFileSync(node,copy);
+ fs.writeFileSync(path.join(dir,'pi-weixin.service'),'unit');
+ const script=path.join(dir,'bridges','weixin.js'), calls=[];
+ let argv=[copy,script];
+ const manager=createManager({unitDir:dir,root:dir,node,inspect:async()=>[[copy,argv]],
+  exec:async args=>{calls.push(args);return 'active';}});
+ await manager.control('weixin','apply');
+ assert.deepEqual(calls.filter(a=>a[0]==='restart'),[['restart','pi-weixin.service']]);
+ calls.length=0;
+ for(argv of [[copy,script+'.other'],[copy,script,'extra'],[node,script]]) {
+  await assert.rejects(manager.control('weixin','apply'),/不属于当前插件/);
+ }
+ argv=[copy,script]; fs.writeFileSync(copy,'changed');
+ await assert.rejects(manager.control('weixin','apply'),/不属于当前插件/);
+ assert.deepEqual(calls,[]);
+});
 test('first setup creates a service and starts it without replacing existing services',async()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'bridge-units-')); const calls=[];
  const manager=createManager({unitDir:dir,root:'/opt/bridge',node:'/usr/bin/node',python:'/usr/bin/python3',config:'/tmp/platforms.json',agentDir:'/tmp/agent',stateDir:'/tmp/state',checkExisting:false,exec:async (...args)=>{calls.push(args); return args[0][0]==='is-active'?'active':'';}});
