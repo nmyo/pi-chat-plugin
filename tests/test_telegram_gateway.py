@@ -34,7 +34,7 @@ TELEGRAM = ROOT / 'bridges' / 'telegram.py'
 CATALOG_FILE = ROOT / 'commands.json'
 
 STARTUP_TEXT = '机器人服务已启动。'
-BUSY_TEXT = '上一个任务还没结束，请等它跑完。'
+
 # Read from the shared file, not retyped: the point of that file is that the wording
 # has exactly one home, and a test constant is a second home that silently goes stale.
 # Taken from the bridge so a wording change is a one-line edit, not a test hunt.
@@ -44,6 +44,7 @@ with open(ROOT / 'shared' / 'media-prompts.json', encoding='utf-8') as _f:
 UNSUPPORTED_TEXT = MEDIA_PROMPTS['unsupported']
 with open(ROOT / 'shared' / 'replies.json', encoding='utf-8') as _f:
     REPLIES = json.load(_f)
+BUSY_TEXT = REPLIES['busy']
 
 
 class StopGateway(BaseException):
@@ -524,7 +525,7 @@ class TelegramGatewayTests(unittest.TestCase):
             {'type': 'response', 'id': 'telegram', 'success': False, 'error': 'content is not iterable'})
         gateway.message(1, 'first')
         first = gateway.process()
-        gateway.wait_text('这次没答上来：content is not iterable')
+        gateway.wait_text(REPLIES['turn_failed'])
         gateway.message(2, 'second')
         deadline = time.time() + 5
         while time.time() < deadline and len(FakeProcess.instances) < 2:
@@ -543,7 +544,7 @@ class TelegramGatewayTests(unittest.TestCase):
             gateway.wait_prompt()
             first = gateway.process()
             # 没有 hold 时，桩读完队列就自己收尾，这一轮到此结束。
-            gateway.wait_text('任务跑完了，但没有输出')
+            gateway.wait_text(REPLIES['empty_answer'])
             # 结束空闲子进程的是轮询循环，不是定时线程：一个线程本身就是开销。
             time.sleep(0.15)
             gateway.message(2, 'again')
@@ -928,8 +929,29 @@ class TelegramGatewayTests(unittest.TestCase):
         gateway.emit_next({'type': '__end__'})
         gateway.message(1, 'hello')
         gateway.wait_text(REPLIES['backend_down'])
-        self.assertTrue(getattr(FakeProcess.instances[-1], 'killed', False),
-                        'a dead child must be dropped, not reused')
+        self.assertTrue(FakeProcess.instances[0].killed)
+        self.assertEqual(len(FakeProcess.instances), 2)
+        self.assertFalse(FakeProcess.instances[-1].prompts, 'never replay a disconnected turn')
+
+    def test_queue_and_stop(self):
+        gateway = self.gateway()
+        FakeProcess.hold = True
+        gateway.message(1, 'first')
+        gateway.wait_prompt()
+        child = gateway.process()
+        gateway.message(2, 'second')
+        gateway.wait_text(REPLIES['queued'])
+        self.assertEqual(child.prompts, ['first'])
+        child.emit({'type': 'agent_settled'})
+        deadline = time.time() + 3
+        while len(child.prompts) < 2 and time.time() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(child.prompts, ['first', 'second'])
+        gateway.message(3, 'third')
+        gateway.message(4, '取消')
+        gateway.wait_text(REPLIES['stopped'])
+        self.assertTrue(child.killed)
+        self.assertNotIn('third', child.prompts)
 
     def test_a_failed_download_tells_the_user_to_resend(self):
         gateway = self.gateway()
@@ -1194,7 +1216,7 @@ class TelegramGatewayTests(unittest.TestCase):
         with self.patch_update({'ok': True, 'code': 0, 'killed': False, 'seconds': 1,
                                 'summary': 'done'}) as patched:
             gateway.message(2, '/update')
-            gateway.wait_text('上一个任务还没结束')
+            gateway.wait_text(BUSY_TEXT)
         patched.update.assert_not_called()
         self.assertEqual(gateway.runs, [], 'a refused update must not restart')
 

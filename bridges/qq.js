@@ -80,6 +80,7 @@ const isCommand = text => /^\/[A-Za-z][A-Za-z0-9_-]*$/.test(text.split(/\s+/)[0]
 // rejected by the platform, and the rejected one would be the sentence telling the
 // user the answer was cut. Counted in code points, not UTF-16 units, so cutting
 // cannot split an emoji in half.
+const conversation = require(path.join(ROOT,'shared','conversation.js'));
 const REPLY_LIMIT = 1500;
 const REPLY_MAX_CHUNKS = 4;
 // A long turn has to say it is still running: QQ has no typing indicator at all, so
@@ -278,12 +279,11 @@ async function reply(msg, text) {
   // Last resort, as in the Telegram sender: an empty message is rejected by the API,
   // and the same sentence is what the other platform would have said.
   text = text || REPLIES.empty_answer;
-  const chars = Array.from(text);
-  const chunks = [];
-  for (let i = 0; i < chars.length; i += REPLY_LIMIT) chunks.push(chars.slice(i, i + REPLY_LIMIT).join(''));
+
   // A progress notice spends one of the four replies this user message
   // allows, so the answer gets what is left instead of a rejected last chunk.
   const budget = Math.max(1, REPLY_MAX_CHUNKS - (replySeq.get(msg.id) || 0));
+  const chunks = conversation.split(text, REPLY_LIMIT, budget);
   // The last surviving chunk is trimmed to make room for the notice rather than
   // appended to: it arrives at the limit already (fitOne would leave it alone), and
   // a message past the limit is rejected -- taking the notice with it.
@@ -357,6 +357,7 @@ class Pi {
     readline.createInterface({input:proc.stdout,crlfDelay:Infinity}).on('line',line=>{
       let e; try { e=JSON.parse(line); } catch { return; }
       const p=this.pending; if (this.proc!==proc || !p) return;
+      if(e.type==='tool_execution_end' && !e.isError) p.steps=(p.steps||0)+1;
       if(e.type==='extension_ui_request') {
         if(this.chat!==owner) {
           if(INTERACTIVE_METHODS.has(e.method)) {
@@ -393,7 +394,7 @@ class Pi {
           // start, so it keeps failing after the file on disk is repaired. Drop it
           // so the next message starts a fresh one.
           this.discard();
-          return this.finish(REPLIES.turn_failed.replace('{error}', this.chat===owner && e.error || REPLIES.unknown_error));
+          return this.finish(REPLIES.turn_failed);
         }
         if(e.data?.disposition==='handled') return this.finish(p.text.join('\n') || REPLIES.empty_answer);
       }
@@ -403,10 +404,18 @@ class Pi {
       }
       if(e.type==='agent_settled') this.finish(p.text.join('\n') || (p.errors.length ? REPLIES.model_no_output : REPLIES.empty_answer));
     });
-    proc.on('error',()=>{if(this.proc===proc){this.proc=null;this.finish(REPLIES.backend_down);}});
-    proc.on('exit',()=>{
-      if(this.proc===proc){this.proc=null;this.finish(REPLIES.backend_down);}
-    });
+    const died=()=>{
+      if(this.proc!==proc) return;
+      const reconnect=this.pending && !this.pending.raw;
+      this.proc=null;
+      this.finish(REPLIES.backend_down);
+      if(reconnect) {
+        try { this.start(); this.armIdle(); } catch { this.discard(); }
+      }
+    };
+    proc.on('error',died);
+    proc.on('exit',died);
+    proc.stdin.on('error',()=>{if(this.proc===proc){this.discard();this.finish(REPLIES.backend_down);}});
   }
   discard() {
     this.clearIdle();
@@ -466,14 +475,14 @@ class Pi {
       if (waiting) {
         p.progress=new ProgressTurn(text=>{
           if(this.pending!==p) return;
-          return reply(waiting,text).catch(()=>console.error('Progress notice failed'));
+          return reply(waiting,conversation.progress(text,p)).catch(()=>console.error('Progress notice failed'));
         }).start();
       }
       const payload={id:'qq',type:'prompt',message:text};
       // Same shape as the Telegram bridge: an image reaches the model only when it
       // is sent as an `images` block, and only if the model declares image input.
       if (images && images.length) payload.images=images;
-      this.proc.stdin.write(JSON.stringify(payload)+'\n', err=>{if(err)this.finish(REPLIES.backend_down);});
+      this.proc.stdin.write(JSON.stringify(payload)+'\n', err=>{if(err && this.pending===p){this.discard();this.finish(REPLIES.backend_down);}});
     });
   }
 }
@@ -750,17 +759,22 @@ async function handle(d, state) {
     // A new conversation, same child and model. Refused mid-turn: switching would
     // throw away the answer the user is still waiting for.
     if (taskBusy()) return reply(d, BUSY_TEXT);
-    return reply(d, await state.child.newSession());
+    state.busy=true;
+    try { return await reply(d, await state.child.newSession()); }
+    finally { state.busy=false; }
   }
   if (/^\/model(\s|$)/.test(text)) {
     // Pi's own /model is an interactive selector, so the list and the switch are
     // asked for over RPC. Refused mid-turn: the answer being waited for would land
     // under a different model.
     if (taskBusy()) return reply(d, BUSY_TEXT);
-    const argument = text.replace(/^\/model\s*/, '').trim();
-    const snapshot = await state.child.modelSnapshot();
-    if (!snapshot) return reply(d, REPLIES.backend_down);
-    return reply(d, await modelCommand.answer({replies: REPLIES, snapshot, argument, setModel: (provider, id) => state.child.setModel(provider, id)}));
+    state.busy=true;
+    try {
+      const argument = text.replace(/^\/model\s*/, '').trim();
+      const snapshot = await state.child.modelSnapshot();
+      if (!snapshot) return reply(d, REPLIES.backend_down);
+      return reply(d, await modelCommand.answer({replies: REPLIES, snapshot, argument, setModel: (provider, id) => state.child.setModel(provider, id)}));
+    } finally { state.busy=false; }
   }
   if (text === '/reload') {
     // Refresh only the Pi child: it reads its session once at start, so a repaired
@@ -778,7 +792,7 @@ async function handle(d, state) {
   state.activeMessage = d;
   try {
     const answer = await state.child.ask(text);
-    await reply(d, answer);
+    if(!state.turn?.cancelled) await reply(d, answer);
   } catch {
     // The task outcome must always be visible; details stay out of the chat.
     await reply(d, REPLIES.backend_down).catch(()=>{});
@@ -823,25 +837,38 @@ async function connect() {
       if(group && (!text || d.attachments?.length || text.startsWith('/') || scheduleCommand)) {
         return reply(d,'群内仅支持提问和申请绑定，管理命令请由管理员私聊发送。').catch(()=>console.error('[qq] 群提示发送失败，请检查群消息权限'));
       }
-      // Reserve one slot for the owner even when many group members ask at once.
-      if(group && states.all().filter(s=>s.id!==owner && s.busy).length>=states.max-1) {
+      // At capacity, existing conversations must still accept a stop or follow-up.
+      const activeGroups=states.all().filter(s=>s.id!==owner && s.busy);
+      if(group && activeGroups.length>=states.max-1 && !activeGroups.some(s=>s.id===chat)) {
         return reply(d,BUSY_TEXT).catch(()=>console.error('[qq] 群忙碌提示发送失败'));
       }
       const state=states.get(chat);
+      if(!d.attachments?.length && ['停止','取消'].includes(text)) {
+        const result=conversation.stop(state,()=>{
+          if(state.child.pending && !state.child.pending.raw) {
+            state.child.discard();
+            state.child.finish(null);
+          }
+        });
+        return reply(d,result).catch(()=>console.error('Stop reply failed'));
+      }
+      const submit=run=>conversation.enqueue(state,run,note=>reply(d,note))
+        .catch(()=>console.error('Queue reply failed'));
       if(group) {
-        // A group has no path to the private command dispatcher or attachment flow.
-        if(state.busy) return reply(d,BUSY_TEXT).catch(()=>console.error('[qq] 群忙碌提示发送失败'));
-        state.busy=true;
-        state.activeMessage=d;
-        const selected=JSON.stringify(inbox.binding(live.config,d.group_openid).model);
-        if(state.child.groupModel!==selected) {
-          state.child.discard();
-          state.child.groupModel=selected;
-        }
-        Promise.resolve().then(()=>state.child.ask(text)).catch(()=>REPLIES.backend_down).then(answer=>reply(d,answer))
-          .catch(()=>console.error('[qq] 群回复发送失败，请检查群消息权限'))
-          .finally(()=>{state.activeMessage=null;state.busy=false;});
-        return;
+        return submit(async turn=>{
+          const current=loadStartupConfig();
+          if(!sameBot(current) || !boundGroup(current.config,d,appId,owner)) return;
+          const selected=JSON.stringify(inbox.binding(current.config,d.group_openid).model);
+          if(state.child.groupModel!==selected) {
+            state.child.discard();
+            state.child.groupModel=selected;
+          }
+          state.activeMessage=d;
+          try {
+            const answer=await state.child.ask(text).catch(()=>REPLIES.backend_down);
+            if(!turn.cancelled && boundGroup(loadStartupConfig().config,d,appId,owner)) await reply(d,answer);
+          } finally { state.activeMessage=null; }
+        });
       }
       if(text.split(/\s+/)[0]==='/groupmodel') {
         if(state.busy || state.child.pending) return reply(d,BUSY_TEXT).catch(()=>console.error('[qq] 忙碌提示发送失败'));
@@ -884,9 +911,9 @@ async function connect() {
             : REPLIES.stale_media).catch(()=>console.error('Media reply failed'));
           return;
         }
-        state.busy = true;
-        (async () => {
+        return submit(async turn => {
           const received = await receiveAttachment(entry.att);
+          if (turn.cancelled) return;
           if (!received.path) return reply(d, received.reason);
           await reply(d, '文件收到了，正在处理。');
           const images = [];
@@ -911,13 +938,16 @@ async function connect() {
           try {
             // The caption is part of the prompt: it is the user's real question, and
             // dropping it answers something they never asked.
-            await reply(d, await state.child.ask(
+            if(turn.cancelled || !sameBot(loadStartupConfig())) return;
+            state.activeMessage=d;
+            const answer=await state.child.ask(
               mediaPrompt(entry.att.content_type, received.path, entry.caption, confirmation.handling),
-              images));
+              images);
+            if(!turn.cancelled) await reply(d,answer);
           } catch {
-            await reply(d, REPLIES.backend_down);
-          }
-        })().catch(()=>console.error('Media processing failed')).finally(()=>{ state.busy = false; });
+            if(!turn.cancelled) await reply(d, REPLIES.backend_down);
+          } finally { state.activeMessage=null; }
+        });
       } else if (confirmation || isDecline(word) || text === '忽略') {
         reply(d, REPLIES.no_pending_media).catch(()=>console.error('Media reply failed'));
       } else if (scheduleCommand) {
@@ -960,11 +990,12 @@ async function connect() {
           state.busy = true;
           handle(d, state).catch(()=>console.error('Message processing failed')).finally(()=>{ state.busy = false; });
         }
-      } else if (state.busy) {
-        reply(d,BUSY_TEXT).catch(e=>console.error('Busy reply failed'));
+      } else if (!text || d.attachments?.length) {
+        return handle(d,state).catch(()=>console.error('Attachment offer failed'));
       } else {
-        state.busy = true;
-        handle(d, state).catch(e=>console.error('Message processing failed')).finally(()=>{ state.busy = false; });
+        return submit(()=>{
+          if(sameBot(loadStartupConfig())) return handle(d,state);
+        });
       }
     }
   });

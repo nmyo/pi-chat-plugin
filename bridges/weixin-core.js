@@ -16,20 +16,17 @@ const {ProgressTurn} = require('../shared/progress.js');
 // whole: split by UTF-16 units and each half becomes a replacement character on the
 // other side, which is what a chunk boundary landing inside one used to do.
 const MAX_CHARS = 3000;
-function splitText(text) {
-  const chars = Array.from(text || '');
-  const chunks = [];
-  for (let i = 0; i < chars.length; i += MAX_CHARS) chunks.push(chars.slice(i, i + MAX_CHARS).join(''));
-  return chunks.length ? chunks : [''];
-}
+const conversation = require('../shared/conversation');
+function splitText(text) { return conversation.split(text, MAX_CHARS); }
 // `users` is the whitelist the bridge read at start: the owner plus whoever the
 // platform config names. Everything a conversation owns is reached through the
 // message, because several accounts share one poll loop but not one child.
-function createHandler({users = [], ask, send, status, newSession, model, builtin, unknown = () => {}}) {
-  const askWithProgress = async (run, msg) => {
-    const progress = new ProgressTurn(text => send(msg, text)).start();
-    try { return await run(); } finally { progress.stop(); }
-  };
+function createHandler({users = [], ask, send, status, newSession, model, builtin, stateOf, authorized = () => true, unknown = () => {}}) {
+  const chats = new Map();
+  const getChat = stateOf || (msg => {
+    if (!chats.has(msg.from_user_id)) chats.set(msg.from_user_id, {});
+    return chats.get(msg.from_user_id);
+  });
   return async msg => {
     if (!msg || msg.group_id || msg.message_type !== 1 || !msg.context_token) return;
     // An unlisted account is dropped without a reply; the bridge logs its id once so
@@ -42,6 +39,23 @@ function createHandler({users = [], ask, send, status, newSession, model, builti
     if (!items.length || items.some(item => item.type !== 1)) return;
     const text = items.map(item => item.text_item?.text || '').join('\n').trim();
     if (!text) return;
+    const chat = getChat(msg);
+    if (text === '停止' || text === '取消') {
+      return send(msg, conversation.stop(chat, () => chat.pi?.cancel()));
+    }
+    if (!isCommand(text)) {
+      return conversation.enqueue(chat, async turn => {
+        if (!authorized()) return;
+        const progress = new ProgressTurn(note => {
+          if (!turn.cancelled && authorized()) return send(msg, conversation.progress(note, chat.pi?.pending));
+        }).start();
+        let answer;
+        try { answer = await ask(text, msg, turn); }
+        catch { answer = require('../shared/replies.json').backend_down; }
+        finally { progress.stop(); }
+        if (!turn.cancelled && answer && authorized()) await send(msg, answer);
+      }, note => send(msg, note));
+    }
     // Pi's builtin commands (/session, /thinking, /name ...) are dispatched by the
     // terminal and by nothing over RPC: `builtin` answers those, and returns null for
     // text that is not one of them.
@@ -54,8 +68,7 @@ function createHandler({users = [], ask, send, status, newSession, model, builti
       : answered !== null && answered !== undefined ? answered
       // Anything left that looks like a command is not one this bridge has: it is
       // answered here so it never reaches the model as a task.
-      : isCommand(text) ? NOT_HERE
-      : await askWithProgress(() => ask(text, msg), msg);
+      : NOT_HERE;
     if (answer) await send(msg, answer);
   };
 }

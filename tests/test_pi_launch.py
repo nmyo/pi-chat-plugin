@@ -74,7 +74,7 @@ class LaunchContractTests(unittest.TestCase):
             self.assertIn('你是编码助手', instruction)
             self.assertIn('先给结论', instruction)
             self.assertIn('未验证', instruction)
-            self.assertIn('3 句以内', instruction)
+            self.assertIn('复杂问题按需展开', instruction)
             self.assertIn('不用 Markdown', instruction)
 
     def test_each_chat_gets_its_own_session_directory(self):

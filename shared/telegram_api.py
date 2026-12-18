@@ -202,5 +202,14 @@ def api(method, data):
 def send_message(text, chat_id=None):
     text = text or REPLIES['empty_answer']
     chat = chat_id if chat_id is not None else load_config()['user_id']
-    for start in range(0, len(text), CHUNK):
-        api('sendMessage', {'chat_id': chat, 'text': text[start:start + CHUNK]})
+    start = 0
+    while start < len(text):
+        end = min(len(text), start + CHUNK)
+        if end < len(text):
+            for marks in ('\n', '。！？!?', ' '):
+                cut = max(text.rfind(mark, start + CHUNK // 2, end) for mark in marks)
+                if cut >= 0:
+                    end = cut + 1
+                    break
+        api('sendMessage', {'chat_id': chat, 'text': text[start:end]})
+        start = end

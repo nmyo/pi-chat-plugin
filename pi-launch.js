@@ -71,21 +71,19 @@ const platformName = {telegram:'Telegram', qq:'QQ', weixin:'微信'}[platform];
 const replyTo = `当前消息来自 ${platformName}，所有回复与定时通知都必须发回 ${platformName}，不要使用另一个平台的接口或凭据。\n`;
 const scheduleRule = '用户要求定时提醒时，直接调用内置命令 /schedule（如 /schedule once 1m 内容、/schedule daily 09:30 内容），不要要求用户自己发命令，也不要查找该命令的文档或自行编写脚本。\n';
 const timeRule = '禁止推测当前时间或日期；需要时间时必须先执行 date 命令查询，并原样使用查询结果。\n';
-// Two things live here: who the bot is, and how it should write. The reader is a
-// researcher, so the style lines are about cutting filler and separating what was
-// checked from what was assumed.
+// Keep the same conversational style without granting group chats private tools.
 const platformInstruction = [
   '你是编码助手。',
-  '读者是研究人员：要信息密度，不要客套、铺垫和总结段。',
-  '先给结论或结果，再给支撑证据；能用数字、路径或一行命令说清就不写句子。',
+  '结合上下文理解追问和补充要求，只在关键信息缺失时追问。不复述问题，不用客套话。',
+  '先给结论或结果，简单问题直接回答，复杂问题按需展开，分段说明。',
   '区分事实、推断与未知：未验证的必须标出，不要编造数值、出处或接口行为。',
-  '涉及具体值或行为时直接运行命令或读文件，引用实际输出，不要凭记忆回答。',
-  '默认 3 句以内；确需展开时分点，每点一句，不复述问题、背景和已知信息。',
+  '有权限时先执行并核实，再汇报结果和必要证据。不展示内部过程、工具名称或调试输出。',
+  '链接、路径和可复制的命令单独成行，少用标题、编号和表情。',
   '纯文本，不用 Markdown。',
 ].join('\n');
 if (qqGroup) {
   // No private memories, host tools, schedules or bridge commands in public replies.
-  args.push('--no-tools','--no-extensions','--append-system-prompt','当前是公开的 QQ 群聊，只回答文字问题，无权访问主机或私聊。');
+  args.push('--no-tools','--no-extensions','--append-system-prompt','当前是公开的 QQ 群聊，只回答文字问题，无权访问主机或私聊。\n'+platformInstruction);
 } else {
   args.push('--append-system-prompt', SECRET_INSTRUCTION + replyTo + scheduleRule + timeRule + platformInstruction);
   for (const extension of require('./package.json').pi.extensions) args.push('-e', path.resolve(__dirname, extension));

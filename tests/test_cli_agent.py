@@ -70,6 +70,9 @@ class CliContract(unittest.TestCase):
         self.write_defaults()
         token = self.write_token() if with_token else self.dir / 'missing-token'
         self.write_config({'telegram': {'user_id': user_id, 'token_file': str(token),
+                                        'worker': {'uid': 23001, 'gid': 23002,
+                                                   'agent_dir': str(self.dir / 'worker-agent'),
+                                                   'work_dir': str(self.dir / 'worker-work')},
                                         'session_dir': str(self.state)}})
         return token
 

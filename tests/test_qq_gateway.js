@@ -203,7 +203,8 @@ const tick = () => new Promise(r=>setTimeout(r,20));
 
   send('first','first task'); await tick(); assert.ok(child, 'first task starts Pi');
   send('second','second task'); await tick();
-  assert.ok(replies.some(r=>r.msg_id==='second' && r.content.includes('上一个任务还没结束')), 'second task gets busy response');
+  assert.ok(replies.some(r=>r.msg_id==='second' && r.content===REPLIES.queued));
+  assert.doesNotMatch(child.written,/second task/);
   const beforeSchedule = newInputFor(child);
   send('busy-natural-schedule', '2分钟后提醒我喝水'); await tick();
   assert.ok(replies.some(r=>r.msg_id==='busy-natural-schedule' && r.content === REPLIES.busy), 'a reminder during a task is refused as busy');
@@ -238,6 +239,8 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   // Same sentences as the Telegram bridge: the shared file is the one home for them.
   assert.ok(replies.some(r=>r.content.includes(REPLIES.request_not_shown)),
     'a request QQ cannot show is reported');
+  assert.match(input,/second task/);
+  child.stdout.write(JSON.stringify({type:'agent_settled'})+'\n'); await tick();
   send('third','third task'); await tick(); assert.match(input,/third task/, 'new task accepted after completion');
   // Let the third task finish; only then is the channel idle. The busy flag clears
   // in a promise callback, so it is waited on rather than assumed after one tick.
@@ -319,7 +322,7 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   const failedChild = child;
   failedChild.stdout.write(JSON.stringify({type:'response',id:'qq',success:false,error:'content is not iterable'})+String.fromCharCode(10));
   await tick();
-  assert.ok(replies.some(r=>r.msg_id==='failme' && r.content.startsWith('这次没答上来：content is not iterable')), 'the failure reaches the user: ' + JSON.stringify(replies.filter(r=>r.msg_id==='failme')));
+  assert.ok(replies.some(r=>r.msg_id==='failme' && r.content===REPLIES.turn_failed), 'the failure reaches the user: ' + JSON.stringify(replies.filter(r=>r.msg_id==='failme')));
   send('afterfailure','after failure'); await tick();
   assert.notStrictEqual(child, failedChild, 'a failed turn discards the child so the next turn restarts');
   assert.ok(failedChild.exitCode !== null, 'the failed child is stopped, not just forgotten');
@@ -559,7 +562,7 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   send('busyreload','/reload'); await tick();
   assert.strictEqual(child, busyChild, '/reload must not replace a busy child');
   assert.strictEqual(busyChild.exitCode, null, 'the working child is not stopped');
-  assert.ok(replies.some(r=>r.msg_id==='busyreload' && r.content.includes('上一个任务还没结束')), '/reload reports busy: ' + JSON.stringify(replies.filter(r=>r.msg_id==='busyreload')));
+  assert.ok(replies.some(r=>r.msg_id==='busyreload' && r.content===REPLIES.busy), '/reload reports busy: ' + JSON.stringify(replies.filter(r=>r.msg_id==='busyreload')));
   assert.ok(!replies.some(r=>r.msg_id==='sched' && r.content === UNKNOWN), '/schedule is a known command');
   send('help','/help'); await tick();
   assert.ok(replies.some(r=>r.msg_id==='help' && r.content.includes('/model')), 'help lists commands');
@@ -584,7 +587,7 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   execCalls.length = 0;
   send('upd-task','一个还没跑完的任务'); await tick();
   send('upd-busy','/update'); await new Promise(r=>setTimeout(r,120));
-  assert.ok(replies.some(r=>r.msg_id==='upd-busy' && r.content.includes('上一个任务还没结束')),
+  assert.ok(replies.some(r=>r.msg_id==='upd-busy' && r.content===REPLIES.busy),
     '/update is refused while a task runs: ' + JSON.stringify(replies.filter(r=>r.msg_id==='upd-busy')));
   assert.deepStrictEqual(execCalls, [], 'a refused update runs nothing');
 
@@ -616,7 +619,7 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   send('slow-task','跑个长任务'); await new Promise(r=>setTimeout(r,220));
   let slow = replies.filter(r=>r.msg_id==='slow-task');
   assert.equal(slow.length, 1, 'one notice while the turn runs: ' + JSON.stringify(replies.slice(beforeNotice)));
-  assert.match(slow[0].content, /正在跑|还在跑/, 'the notice says the task is running: ' + slow[0].content);
+  assert.match(slow[0].content, /正在处理/, 'the notice says the task is running: ' + slow[0].content);
   await new Promise(r=>setTimeout(r,300));
   slow = replies.filter(r=>r.msg_id==='slow-task');
   assert.equal(slow.length, 2, 'a reminder follows while it is still open: ' + JSON.stringify(slow));
@@ -748,11 +751,14 @@ const tick = () => new Promise(r=>setTimeout(r,20));
     group('again-ok','群问题'); await tick();
     group('group-busy','再问'); group('group-cmd','/restart'); await tick();
     assert.equal(exec2.length,0);
-    assert.ok(replies.some(r=>r.msg_id==='group-busy' && r.content===REPLIES.busy));
+    assert.ok(replies.some(r=>r.msg_id==='group-busy' && r.content===REPLIES.queued));
     const resumed=siblings.at(-1);
     assert.equal(resumed.env.PI_CHAT_USER,team.env.PI_CHAT_USER);
     resumed.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'群答案'}]}})+'\n');
     settle(resumed); settle(priv); await tick();
+    assert.match(resumed.written,/再问/);
+    group('group-stop','停止'); await tick();
+    assert.ok(replies.some(r=>r.msg_id==='group-stop' && r.content===REPLIES.stopped));
     assert.ok(replies.some(r=>r.msg_id==='again-ok' && r.content==='群答案' && r.destination==='/v2/groups/team/messages'));
     assert.ok(replies.some(r=>r.msg_id==='m-owner' && r.destination==='/v2/users/owner/messages'));
     fs.writeFileSync(multiPath,JSON.stringify(qqConfig));

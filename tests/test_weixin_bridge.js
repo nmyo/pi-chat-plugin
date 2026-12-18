@@ -131,6 +131,36 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const turn = ms => async () => { await sleep(ms); return 'answer'; };
 const askMsg = text => ({from_user_id:'owner',message_type:1,context_token:'ctx',item_list:[{type:1,text_item:{text}}]});
 
+test('follow-ups are bounded, ordered and cleared on stop', async () => {
+  const prompts=[], sent=[];
+  let finish;
+  const handle=createHandler({users:['owner'],ask:async text=>{
+    prompts.push(text);
+    if(text==='first') await new Promise(resolve=>{finish=resolve;});
+    return text;
+  },send:async (msg,text)=>sent.push(text)});
+  const first=handle(askMsg('first'));
+  for(let n=1;n<=6;n++) await handle(askMsg(String(n)));
+  assert.equal(sent.at(-1),REPLIES.queue_full);
+  finish(); await first;
+  assert.deepEqual(prompts,['first','1','2','3','4','5']);
+  const next=handle(askMsg('first'));
+  await handle(askMsg('discard'));
+  await handle(askMsg('取消'));
+  finish(); await next;
+  assert.equal(sent.at(-1),REPLIES.stopped);
+  assert.ok(!prompts.includes('discard'));
+});
+
+test('natural breaks preserve text, emoji and the QQ reply budget',()=>{
+  const {split,progress}=require('../shared/conversation');
+  const paragraph='甲'.repeat(2400)+'\n';
+  const tail='😀'.repeat(850);
+  assert.deepEqual(splitText(paragraph+tail),[paragraph,tail]);
+  assert.deepEqual(split('一二三。四五六七八九',5,2),['一二三。四','五六七八九']);
+  assert.equal(progress(REPLIES.progress_remind,{steps:3}),REPLIES.progress_steps.replace('{count}','3'));
+});
+
 async function progressRun({turnMs, delays = ['50', '150']}) {
   process.env.PI_PROGRESS_MS = delays[0];
   process.env.PI_PROGRESS_REMIND_MS = delays[1];

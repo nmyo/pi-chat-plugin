@@ -54,8 +54,8 @@ class FailuresSayWhatToDoNext(unittest.TestCase):
     # Each entry: a failure the user can hit, and the evidence that its message is
     # actionable. Matched on the message that replaces the old bare wording.
     ACTIONABLE = [
-        ('这次没答上来', '再发一次试试'),
-        ('后端连接断开了', '再发一次试试'),
+        ('请求处理失败', '核实执行结果'),
+        ('连接已中断', '不会自动重发'),
         ('后端没能启动', '再发一次试试'),
         ('消息没能送出去', '再发一次试试'),
         ('这次没跑成', '再发一次试试'),

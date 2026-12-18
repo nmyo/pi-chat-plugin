@@ -44,7 +44,7 @@ function openAccount(entry, {api, abort}) {
           const env=require('../lib/child-env').childEnv(true);
           // 这个 bot 的会话目录就写在账号条目里：同一个进程里的另一个 bot 有另一个。
           env.PI_SESSION_DIR=entry.session_dir;
-          return spawn(config.node,[path.join(ROOT,'pi-launch.js'),'weixin'],{cwd:ROOT,stdio:['pipe','pipe','ignore'],env});
+          return spawn(config.node,[path.join(ROOT,'pi-launch.js'),'weixin'],{cwd:ROOT,detached:true,stdio:['pipe','pipe','ignore'],env});
         },
       });
       return chat;
@@ -55,17 +55,24 @@ function openAccount(entry, {api, abort}) {
   const stateOf=msg=>states.get(msg.from_user_id);
   const send=async (msg,text)=>{ for(const chunk of splitText(text)) await api.sendText(account,msg.from_user_id,msg.context_token,chunk,abort.signal); };
   const unknownAccounts=unknownTracker({log:id=>console.error(`[weixin] 忽略未授权账号 ${id}`)});
-  const handler=createHandler({users,unknown:unknownAccounts,send,status:async()=>{const {stdout}=await execFileAsync(config.python,[path.join(ROOT,'shared','status.py')],{timeout:10000});return stdout.trim();},ask:async (text,msg)=>{
-    const chat=stateOf(msg);
+  const authorized=()=>{
+    if(abort.signal.aborted || !readAccounts(readSettings().weixin).some(item=>item.account_file===entry.account_file)) return false;
+    const saved=JSON.parse(readCredential(config.agentDir,entry.account_file));
+    return saved.owner===account.owner && saved.token===account.token;
+  };
+  async function exclusive(chat,run) {
     if(chat.busy) return REPLIES.busy;
     chat.busy=true;
-    try { return await api.withTyping(account,msg.from_user_id,msg.context_token,abort.signal,()=>chat.pi.ask(text)); }
-    finally {chat.busy=false;}
+    try { return await run(); } finally { chat.busy=false; }
+  }
+  const handler=createHandler({users,stateOf,authorized,unknown:unknownAccounts,send,status:async()=>{const {stdout}=await execFileAsync(config.python,[path.join(ROOT,'shared','status.py')],{timeout:10000});return stdout.trim();},ask:(text,msg,turn)=>{
+    const chat=stateOf(msg);
+    return api.withTyping(account,msg.from_user_id,msg.context_token,abort.signal,()=>
+      turn.cancelled || !authorized() ? null : chat.pi.ask(text));
   },newSession:async msg=>{
     const chat=stateOf(msg);
     // A switch mid-turn would drop the answer being waited for.
-    if(chat.busy) return REPLIES.busy;
-    return chat.pi.newSession();
+    return exclusive(chat,()=>chat.pi.newSession());
   },builtin:async (text,msg)=>{
     const chat=stateOf(msg);
     // Pi's builtin commands are the terminal's: the ones with an RPC equivalent are
@@ -73,25 +80,23 @@ function openAccount(entry, {api, abort}) {
     // task. A route that needs the child waits its turn like /model.
     const route=builtinCommand.route(text);
     if(!route) return null;
-    if(route.action&&chat.busy) return REPLIES.busy;
-    return builtinCommand.answer({replies:REPLIES,route,call:payload=>chat.pi.command(payload)});
+    const run=()=>builtinCommand.answer({replies:REPLIES,route,call:payload=>chat.pi.command(payload)});
+    return route.action ? exclusive(chat,run) : run();
   },model:async (argument,msg)=>{
     const chat=stateOf(msg);
     // Same reason as /new: a switch mid-turn would change the model under the
     // answer that is still being waited for.
-    if(chat.busy) return REPLIES.busy;
-    const snapshot=await chat.pi.modelSnapshot();
-    if(!snapshot) return REPLIES.backend_down;
-    return modelCommand.answer({replies:REPLIES,snapshot,argument,setModel:(provider,id)=>chat.pi.setModel(provider,id)});
+    return exclusive(chat,async()=>{
+      const snapshot=await chat.pi.modelSnapshot();
+      if(!snapshot) return REPLIES.backend_down;
+      return modelCommand.answer({replies:REPLIES,snapshot,argument,setModel:(provider,id)=>chat.pi.setModel(provider,id)});
+    });
   }});
   return {
     owner:account.owner,
     // 收消息、存光标、分发。账号之间唯一的共享是这个进程本身。
     run:()=>poll({account,cursorPath,api,onMessage:async msg=>{
-      const current=readAccounts(readSettings().weixin);
-      if(!current.some(item=>item.account_file===entry.account_file)) return;
-      const saved=JSON.parse(readCredential(config.agentDir,entry.account_file));
-      if(saved.owner===account.owner && saved.token===account.token) await handler(msg);
+      if(authorized()) await handler(msg);
     },abort,log:(message)=>console.error(`[weixin] ${message}`)}),
     close:()=>{try {for(const chat of states.all()) chat.pi.close();} finally {release();}},
   };

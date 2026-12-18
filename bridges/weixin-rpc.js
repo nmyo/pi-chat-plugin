@@ -27,6 +27,7 @@ class WeixinPi {
     readline.createInterface({input:proc.stdout,crlfDelay:Infinity}).on('line', line => {
       let event; try { event=JSON.parse(line); } catch { return; }
       const p=this.pending; if (this.proc!==proc || !p) return;
+      if (event.type==='tool_execution_end' && !event.isError) p.steps=(p.steps||0)+1;
       if (event.type==='extension_ui_request') {
         if (event.method==='notify') { if (event.message) p.text.push(event.message); return; }
         if (!['confirm','select','input','editor'].includes(event.method)) return;
@@ -38,7 +39,7 @@ class WeixinPi {
         // A command is not a turn: its failure says nothing about the child's health,
         // so it is reported to the caller instead of closing the child.
         if (p.raw) { this.finish(event); return; }
-        if (!event.success) { this.finish(REPLIES.turn_failed.replace('{error}',()=>event.error||REPLIES.unknown_error)); this.close(); return; }
+        if (!event.success) { this.finish(REPLIES.turn_failed); this.close(); return; }
         if (event.data?.disposition==='handled') this.finish(p.text.join('\n') || REPLIES.empty_answer);
       }
       if (event.type==='message_end' && event.message?.role==='assistant') {
@@ -47,7 +48,16 @@ class WeixinPi {
       }
       if (event.type==='agent_settled') this.finish(p.text.join('\n') || (p.errors ? REPLIES.model_no_output : REPLIES.empty_answer));
     });
-    const died=()=>{ if(this.proc===proc){this.proc=null;this.finish(REPLIES.backend_down);} };
+    const died=()=>{
+      if(this.proc!==proc) return;
+      const reconnect=this.pending && !this.pending.raw;
+      this.proc=null;
+      this.finish(REPLIES.backend_down);
+      if(reconnect) {
+        try { this.start(); this.armIdle(); } catch { this.close(); }
+      }
+    };
+    proc.stdin.on('error',()=>{if(this.proc===proc)this.close();});
     proc.on('error',died); proc.on('exit',died);
   }
   finish(text) { if(this.pending){const p=this.pending;this.pending=null;clearTimeout(p.timer);p.resolve(text);} this.armIdle(); }
@@ -90,7 +100,23 @@ class WeixinPi {
     this.clearIdle();
     if(this.pending) return Promise.resolve(REPLIES.busy);
     if(!this.proc) this.start();
-    return new Promise(resolve=>{ const timer=setTimeout(()=>{this.finish(REPLIES.turn_timeout);this.close();},require('../shared/progress.json').timeout_ms); this.pending={resolve,timer,text:[],errors:false}; this.proc.stdin.write(JSON.stringify({id:'weixin',type:'prompt',message:text})+'\n',err=>{if(err){this.finish(REPLIES.backend_down);this.close();}}); });
+    return new Promise(resolve=>{
+      const timer=setTimeout(()=>{this.finish(REPLIES.turn_timeout);this.close();},require('../shared/progress.json').timeout_ms);
+      const pending=this.pending={resolve,timer,text:[],errors:false};
+      this.proc.stdin.write(JSON.stringify({id:'weixin',type:'prompt',message:text})+'\n',err=>{
+        if(err && this.pending===pending) this.close();
+      });
+    });
+  }
+  cancel() {
+    if(!this.pending || this.pending.raw) return;
+    const proc=this.proc;
+    this.proc=null;
+    try {
+      if(proc.pid) process.kill(-proc.pid,'SIGKILL');
+      else proc.kill('SIGKILL');
+    } catch { console.error('Weixin task stop failed'); }
+    this.finish(null);
   }
   close() { this.clearIdle(); const p=this.proc;this.proc=null;if(p) p.kill('SIGTERM');this.finish(REPLIES.backend_down); }
 }

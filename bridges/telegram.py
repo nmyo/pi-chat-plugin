@@ -170,6 +170,9 @@ class ChatState:
         self.pi = Pi(self)
         self.busy = threading.Lock()
         self.busy_lock = threading.Lock()
+        self.waiting = []
+        self.conversing = False
+        self.cancelled = threading.Event()
         self.pending_media = {}
         self.last_used = time.monotonic()
 
@@ -427,9 +430,12 @@ class Pi:
         finally:
             self.arm_idle()
     def _ask(self, message, images=None):
-        if self.process is None or self.process.poll() is not None:
-            self.start()
-        process = self.process
+        with self.chat.busy_lock:
+            if self.chat.cancelled.is_set():
+                return None
+            if self.process is None or self.process.poll() is not None:
+                self.start()
+            process = self.process
         expired = threading.Event()
 
         def expire():
@@ -471,6 +477,8 @@ class Pi:
                 event = json.loads(line)
             except ValueError:
                 continue
+            if event.get('type') == 'tool_execution_end' and not event.get('isError'):
+                self.steps += 1
             if event.get('type') == 'extension_ui_request':
                 if event.get('method') == 'notify':
                     texts.append(event.get('message', ''))
@@ -492,8 +500,7 @@ class Pi:
                     # session at start, so reusing it keeps failing even after the file
                     # on disk is repaired. Drop it so the next turn starts a fresh one.
                     self.discard()
-                    return reply('turn_failed',
-                                 error=str(event.get('error') or REPLIES['unknown_error']))
+                    return reply('turn_failed')
                 if event.get('data', {}).get('disposition') == 'handled':
                     return '\n'.join(texts) or reply('empty_answer')
             if event.get('type') == 'message_end':
@@ -600,6 +607,8 @@ def file_size_of(kind, value):
 def handle_media(state, kind, value, caption=None, handling=None):
     try:
         path, reason = receive_media(kind, value)
+        if state.cancelled.is_set():
+            return
         if not path:
             send_turn(state, reason)
             return
@@ -625,9 +634,12 @@ def handle_media(state, kind, value, caption=None, handling=None):
                 logging.warning('Image encode failed (%s)', type(exc).__name__)
         answer = ask_with_typing(
             state, media.media_prompt(kind, path, caption=caption, handling=handling), images)
-        send_turn(state, answer)
+        if answer and not state.cancelled.is_set():
+            send_turn(state, answer)
     finally:
-        state.busy.release()
+        following = next_task(state)
+        if following is not None:
+            handle_task(state, following)
 
 
 def free_bytes(directory):
@@ -730,7 +742,13 @@ def ask_with_typing(state, message, images=None):
                 break
     worker = threading.Thread(target=show_typing, daemon=True)
     worker.start()
-    progress = ProgressTurn(lambda text: send_turn(state, text)).start()
+    state.pi.steps = 0
+    def notify(text):
+        if text == REPLIES['progress_remind'] and state.pi.steps:
+            text = reply('progress_steps', count=state.pi.steps)
+        if not state.cancelled.is_set():
+            send_turn(state, text)
+    progress = ProgressTurn(notify).start()
     try:
         if state.revoked.is_set() or not authorized(state.chat_id):
             raise PermissionError('授权已撤销')
@@ -940,18 +958,41 @@ def handle_update(state, keep, lock_fd):
 
 
 def handle_task(state, text, images=None):
-    try:
+    while True:
         try:
-            answer = ask_with_typing(state, text, images)
+            try:
+                answer = ask_with_typing(state, text, images)
+            except Exception as exc:
+                logging.error('Task failed (%s)', type(exc).__name__)
+                state.pi.discard()
+                answer = reply('backend_down')
+            if answer == reply('backend_down') and state.pi.process is None:
+                # Reconnect once, without repeating a possibly destructive prompt.
+                with state.busy_lock:
+                    if not state.cancelled.is_set() and not state.revoked.is_set():
+                        try:
+                            state.pi.start()
+                            state.pi.arm_idle()
+                        except Exception as exc:
+                            logging.warning('Reconnect failed (%s)', type(exc).__name__)
+            if not state.cancelled.is_set():
+                send_turn(state, answer)
         except Exception as exc:
-            logging.error('Task failed (%s)', type(exc).__name__)
-            state.pi.discard()
-            answer = reply('backend_down')
-        send_turn(state, answer)
-    except Exception as exc:
-        logging.error('Task reply failed (%s)', type(exc).__name__)
-    finally:
+            logging.error('Task reply failed (%s)', type(exc).__name__)
+        text, images = next_task(state), None
+        if text is None:
+            return
+
+
+def next_task(state):
+    with state.busy_lock:
+        state.cancelled.clear()
+        if state.waiting and not state.revoked.is_set():
+            return state.waiting.pop(0)
+        state.waiting.clear()
+        state.conversing = False
         state.busy.release()
+        return None
 
 
 def main():
@@ -1000,6 +1041,15 @@ def main():
                 if decide_access(chat_id, text):
                     continue
                 state = state_for(chat_id)
+                if (text or '').strip() in ('停止', '取消'):
+                    with state.busy_lock:
+                        stopping = state.conversing
+                        if stopping:
+                            state.waiting.clear()
+                            state.cancelled.set()
+                            state.pi.discard()
+                    send_turn(state, reply('stopped' if stopping else 'nothing_running'))
+                    continue
                 # A reply to an attachment carries an attachment too: the quoted photo is
                 # what the question is about. Reading only the current message's `photo`
                 # meant that asking about a quoted image produced a text-only request, so
@@ -1068,6 +1118,7 @@ def main():
                             send(BUSY_TEXT, chat_id)
                         else:
                             state.busy.acquire()
+                            state.conversing = True
                             threading.Thread(target=handle_media,
                                              args=(state, *take_media(state, live), handling or None),
                                              daemon=True).start()
@@ -1178,17 +1229,21 @@ def main():
                     # /var/log are ordinary messages and reach the model.
                     send(reply('unknown_command'), chat_id)
                 else:
-                    busy_notice = False
+                    prompt = with_quote(text, msg)
+                    notice = None
                     with state.busy_lock:
                         if state.busy.acquire(blocking=False):
-                            # A reply carries the message it answers; without it the request is
-                            # ambiguous and the model has to guess what was meant.
-                            threading.Thread(target=handle_task,
-                                             args=(state, with_quote(text, msg)), daemon=True).start()
+                            state.conversing = not is_command(text)
+                            threading.Thread(target=handle_task, args=(state, prompt), daemon=True).start()
+                        elif not state.conversing or is_command(text):
+                            notice = BUSY_TEXT
+                        elif len(state.waiting) >= 5:
+                            notice = reply('queue_full')
                         else:
-                            busy_notice = True
-                    if busy_notice:
-                        send(BUSY_TEXT, chat_id)
+                            state.waiting.append(prompt)
+                            notice = reply('queued')
+                    if notice:
+                        send_turn(state, notice)
         except telegram_api.RateLimited as exc:
             logging.warning('Telegram 限流，%s 秒后重试。', exc.retry_after)
             time.sleep(exc.retry_after)

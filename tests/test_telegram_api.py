@@ -126,6 +126,11 @@ class ChunkingTests(unittest.TestCase):
             self.assertLessEqual(len(data['text']), telegram_api.CHUNK)
         self.assertEqual(''.join(d['text'] for _, d in self.calls), text)
 
+    def test_paragraph_break_is_preferred(self):
+        paragraph = '甲' * 2600 + '\n'
+        telegram_api.send_message(paragraph + '乙' * 1100)
+        self.assertEqual(self.calls[0][1]['text'], paragraph)
+
     def test_the_chunk_stays_under_the_platform_limit(self):
         # Telegram rejects text over 4096 characters.
         self.assertLess(telegram_api.CHUNK, 4096)
