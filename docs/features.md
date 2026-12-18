@@ -1,6 +1,6 @@
 # 功能清单
 
-安全修订：见 [迁移条件](../HARDENING.md)。Linux 桥接服务仍为 root，Pi 任务必须经 setpriv 切换到平台专用非零 UID/GID，清空附加组并限制提权。未配置则拒绝执行。附件目录累计预算：Telegram 1 GiB、QQ 10 GiB；不自动删除。微信解绑移入私有 revoked 目录，需另行撤销远端凭据。Telegram 撤权清理待处理附件、尝试结束进程组并复核回复授权。Telegram 和 QQ 维护请求对同一状态目录加非阻塞互斥锁；更新只传状态，不回显子进程输出。
+安全修订：见 [迁移条件](../HARDENING.md)。Linux 桥接服务仍为 root，Pi 任务必须经 setpriv 切换到平台专用非零 UID/GID，清空附加组、能力边界集、可继承和环境能力，并限制提权。未配置则拒绝执行。验证时应在与生产相同的 systemd 权限下启动任务，确认桥接仍能切换 UID，且任务的 CapInh、CapPrm、CapEff、CapBnd、CapAmb 全为零。附件目录累计预算：Telegram 1 GiB、QQ 10 GiB；不自动删除。微信解绑移入私有 revoked 目录，需另行撤销远端凭据。Telegram 撤权清理待处理附件、尝试结束进程组并复核回复授权。Telegram 和 QQ 维护请求对同一状态目录加非阻塞互斥锁；更新只传状态，不回显子进程输出。
 
 Node.js 最低版本为 22.19.0。默认跟随 Pi 的 `pi-node/current/bin/node` 软链接，找不到时从 PATH 查找；可用 PI_NODE 指定绝对路径。切换版本后重启桥接服务即可使用新版本。
 

@@ -21,6 +21,19 @@
 4. 各桥接使用相同的、root 控制的本地 PI_BRIDGE_STATE_DIR 才能互斥。预建 uploads/telegram、uploads/qq，root 持有、组为对应 worker 私有组，0750，父路径仅允许必要的穿越权限，避免开放其他状态。新下载文件按组只读 0640。不要让 worker 写入上传目录。平台目录内普通下载按文件逻辑大小累计，Telegram 1 GiB、QQ 10 GiB，满额拒绝，不自动清理。另配磁盘、inode、CPU、内存和网络限制；这里不是全盘配额，也未证明 QQ URL 存在 SSRF。
 5. 生产前在隔离实例检查 Pi 实际 UID/GID、附加组、能力集、NoNewPrivs、桥接凭据不可读、附件可读不可写、模型调用、会话持久化及重启行为。测试缺少 worker、无效权限等场景必须拒绝任务。不要为恢复旧功能给 worker 提权。依赖 root、桥接凭据或共享状态的定时任务、管理扩展、模型切换和自动安装流程可能需要改造；不要假定仍可用。相同平台的不同聊天共享系统身份，不是多租户隔离。
 
+## 排查三端后端启动即断开
+
+如果桥接仍为 active，但启动器退出码为 127，且在相同 systemd 限制下复现 `setpriv: setresuid failed: Operation not permitted`，检查桥接主进程 `/proc/<PID>/status` 的 `CapEff` 是否缺少 `CAP_SETUID`。仅进入挂载命名空间不能复现服务的能力限制。
+
+本机在 systemd 257 同时设置 `User=root`、`PrivateDevices=yes` 和 `NoNewPrivileges=yes` 时复现。仅在确认缺少该能力且部署了清空任务能力集的 `lib/worker-policy.js` 后，给受影响的桥接单元添加 `85-worker-uid.conf` drop-in：
+
+```ini
+[Service]
+AmbientCapabilities=CAP_SETUID
+```
+
+此设置影响桥接及其派生程序，不要加到任务账号或模型代理上。重新加载 systemd 并重启对应桥接，验证真实任务能回复、UID/GID 正确、附加组为空、`NoNewPrivs` 为 1，且 `CapInh`、`CapPrm`、`CapEff`、`CapBnd`、`CapAmb` 全为零。不要关闭降权或禁止提权机制。
+
 ## 报告对应变更与残余风险
 
 - P0：pi-launch.js 与 lib/worker-policy.js 在执行 Pi 之前通过 setpriv 切换 UID/GID，清空附加组、限制能力和提权，并重新构造任务环境。lib/diagnose.js 增加配置形状检查。桥接本身仍是特权服务，不能当作沙箱。

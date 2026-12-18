@@ -18,7 +18,7 @@ test('worker receives only task settings and drops groups and capabilities', t=>
   fixture(t);
   const {command,argv,env}=isolate(spec);
   assert.equal(command,'/usr/bin/setpriv');
-  assert.deepEqual(argv,['--reuid=23001','--regid=23002','--clear-groups','--no-new-privs','--bounding-set=-all','--','/usr/bin/node','/opt/pi.js']);
+  assert.deepEqual(argv,['--reuid=23001','--regid=23002','--clear-groups','--no-new-privs','--bounding-set=-all','--inh-caps=-all','--ambient-caps=-all','--','/usr/bin/node','/opt/pi.js']);
   assert.equal(env.PI_PLATFORM,'qq');
   assert.equal(env.PI_AGENT_DIR,'/agent');
   for (const key of ['PI_BRIDGE_CONFIG','PI_PLATFORM_CONFIG','NODE_OPTIONS']) assert.ok(!(key in env));
