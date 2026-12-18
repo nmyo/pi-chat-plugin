@@ -31,7 +31,7 @@ class TelegramLogRedactionTests(unittest.TestCase):
             def read(self): return json.dumps(self.body).encode()
         def urlopen(req, timeout):
             body = json.loads(req.data)
-            if body.get('limit') == 1:
+            if req.full_url.endswith('/getUpdates'):
                 item = updates.get(timeout=5)
                 if item is None: raise StopGateway()
                 return Response({'ok': True, 'result': [item]})

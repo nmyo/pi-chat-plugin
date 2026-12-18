@@ -3,6 +3,29 @@ const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const {createHandler, splitText} = require('../bridges/weixin-core.js');
 
+test('typing never delays a reply or leaves a late start after completion', {timeout:4000}, async t => {
+  const {withTyping} = await import('../bridges/weixin-api.mjs');
+  const account = {}, calls = [];
+  const run = work => withTyping(account, 'owner', 'context', undefined, work);
+  let release, started;
+  const sent = new Promise(resolve => { started = resolve; });
+  const slow = new Promise(resolve => { release = resolve; });
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const {status} = JSON.parse(options.body);
+    calls.push(status || 'config');
+    if (!status) return Response.json({typing_ticket:'ticket'});
+    if (status === 1) { started(); await slow; }
+    return Response.json({});
+  });
+  assert.equal(await run(() => 'fast'), 'fast');
+  assert.deepEqual(calls, []);
+  assert.equal(await run(async () => { await sent; return 'answer'; }), 'answer');
+  assert.deepEqual(calls, ['config', 1]);
+  release();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, ['config', 1, 2]);
+});
+
 test('only authorized private text reaches Pi and reply goes to sender', async () => {
   const prompts = [], replies = [];
   const handle = createHandler({users:['owner'], ask:async text => { prompts.push(text); return 'answer'; }, send:async (msg, text) => replies.push([msg.from_user_id, text])});

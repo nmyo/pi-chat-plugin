@@ -102,9 +102,13 @@ const PNG = Buffer.concat([
 let oversizedImage = false;
 let failUpdateNotice = false;
 let failActive = false;
+let tokenCalls = 0, failToken = false;
 const https = makeHttps((options, body) => {
   const path = options.path || '';
-  if (path.includes('getAppAccessToken')) return {body:{access_token:'fake',expires_in:3600}};
+  if (path.includes('getAppAccessToken')) {
+    tokenCalls++;
+    return failToken ? {status:503,body:{}} : {body:{access_token:'fake',expires_in:3600}};
+  }
   if (path === '/gateway') return {body:{url:'wss://fake'}};
   if (path.startsWith('/download')) return {body: oversizedImage ? Buffer.alloc(21 * 1024 * 1024) : PNG};
   const payload = JSON.parse(body);
@@ -141,6 +145,15 @@ vm.runInNewContext(fs.readFileSync(__dirname+'/../bridges/qq.js','utf8'),context
 const tick = () => new Promise(r=>setTimeout(r,20));
 (async()=>{
   await tick();
+  const before = tokenCalls;
+  failToken = true;
+  const failed = await vm.runInNewContext('expires = 0; Promise.allSettled([getToken(), getToken()])', context);
+  assert.ok(failed.every(r => r.status === 'rejected'));
+  assert.equal(tokenCalls, before + 1);
+  failToken = false;
+  const tokens = await vm.runInNewContext('Promise.all([getToken(), getToken(), getToken()])', context);
+  assert.ok(tokens.every(t => t === 'fake'));
+  assert.equal(tokenCalls, before + 2);
   const send=(id,content,author='owner')=>socket.message({t:'C2C_MESSAGE_CREATE',d:{id,content,author:{user_openid:author}}});
   // Attachments from earlier blocks stay pending for five minutes, and a bare
   // "处理" with several waiting is ambiguous by design -- so each block that wants

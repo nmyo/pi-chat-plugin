@@ -281,6 +281,8 @@ class Gateway:
             item = self.updates.get()
             if item is None:
                 raise StopGateway()
+            if isinstance(item, list):
+                return Response({'ok': True, 'result': item[:body['limit']]})
             return Response({'ok': True, 'result': [item]})
         if method == 'sendMessage':
             if self.fail_send_text and self.fail_send_text in body['text']:
@@ -1143,6 +1145,18 @@ class TelegramGatewayTests(unittest.TestCase):
             gateway.message(2, '下一条任务')
             self.assertEqual(gateway.wait_prompt(timeout=3), '下一条任务')
             self.assertFalse(any('private details' in text for text in gateway.sent))
+
+    def test_burst_is_processed_in_order_before_next_poll(self):
+        with Gateway(self) as gateway:
+            peer = {'id': 42, 'type': 'private'}
+            gateway.updates.put([
+                {'update_id': i, 'message': {'chat': peer, 'from': peer, 'text': text}}
+                for i, text in [(11, '/nosuchcommand'), (12, '  ')]])
+            gateway.wait_text(UNSUPPORTED_TEXT, timeout=3)
+            self.assertLess(gateway.sent.index(REPLIES['unknown_command']), gateway.sent.index(UNSUPPORTED_TEXT))
+            polls = gateway.body_of('getUpdates')
+            self.assertEqual(polls[-1]['offset'], 13)
+            self.assertEqual(polls[-1]['limit'], 20)
 
     def test_whitespace_only_message_gets_a_useful_reply(self):
         with Gateway(self) as gateway:

@@ -1010,7 +1010,8 @@ def main():
         for state in list(STATES.values()):
             state.pi.tick_idle()
         try:
-            data = {'timeout': 30, 'limit': 1, 'allowed_updates': ['message']}
+            # Telegram returns immediately on the first update; drain bursts in order.
+            data = {'timeout': 30, 'limit': 20, 'allowed_updates': ['message']}
             if offset is not None:
                 data['offset'] = offset
             for update in api('getUpdates', data):

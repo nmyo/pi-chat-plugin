@@ -254,8 +254,13 @@ const keepAliveTimer = setInterval(() => {
   request('https://api.bot.qq.com/').catch(() => {});
 }, 20000);
 keepAliveTimer.unref();
+let tokenRefresh;
 async function getToken() {
   if (token && Date.now() < expires) return token;
+  tokenRefresh ??= refreshToken().finally(() => { tokenRefresh = null; });
+  return tokenRefresh;
+}
+async function refreshToken() {
   const r = await http('https://api.bot.qq.com/app/getAppAccessToken', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({appId,clientSecret:secret})});
   if (!r.access_token) throw new Error('Missing access token');
   token = r.access_token; expires = Date.now() + Math.max(0, Number(r.expires_in)-300)*1000; return token;

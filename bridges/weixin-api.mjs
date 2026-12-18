@@ -69,42 +69,49 @@ export async function runMessage(prompt, reply, report) {
     throw new Error(`微信回复失败：${category}`);
   }
 }
+// One owner per account. Serialize indicator writes across turns so an old
+// stop cannot clear a newer start. Never queue model work behind these writes.
+const typingWrites = new WeakMap();
 export async function withTyping(account, to, context, signal, work) {
   const base_info = { channel_version: '3.0.0-beta-1', bot_agent: 'Pi/1.0' };
-  let ticket;
-  let stopped = false;
-  let timer;
-  let pending = Promise.resolve();
+  const controller = new AbortController();
+  const active = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+  let ticket, timer;
   const report = () => console.error('[weixin] 输入状态更新失败，请检查微信网络连接');
-  const send = status => request(account.baseUrl, '/ilink/bot/sendtyping', {
-    token: account.token, timeoutMs: 5000,
-    ...(status === 1 ? { signal } : {}),
-    body: { ilink_user_id: to, typing_ticket: ticket, status, base_info },
-  });
-  try {
-    try {
-      const config = await request(account.baseUrl, '/ilink/bot/getconfig', {
-        token: account.token, signal, timeoutMs: 5000,
-        body: { ilink_user_id: to, context_token: context, base_info },
+  function send(status) {
+    const previous = typingWrites.get(account) || Promise.resolve();
+    const pending = previous.then(() => {
+      if (status === 1 && active.aborted) return;
+      return request(account.baseUrl, '/ilink/bot/sendtyping', {
+        token: account.token, timeoutMs: 5000,
+        ...(status === 1 ? { signal } : {}),
+        body: { ilink_user_id: to, typing_ticket: ticket, status, base_info },
       });
-      ticket = config.typing_ticket;
-      if (ticket && !signal?.aborted) {
-        await send(1).catch(report);
-        const refresh = () => {
-          if (stopped || signal?.aborted) return;
-          pending = send(1).catch(report).finally(() => {
-            if (!stopped && !signal?.aborted) timer = setTimeout(refresh, 10000);
-          });
-        };
-        timer = setTimeout(refresh, 10000);
+    }).catch(report);
+    typingWrites.set(account, pending);
+    return pending;
+  }
+  async function refresh() {
+    try {
+      if (!ticket) {
+        const config = await request(account.baseUrl, '/ilink/bot/getconfig', {
+          token: account.token, signal: active, timeoutMs: 5000,
+          body: { ilink_user_id: to, context_token: context, base_info },
+        });
+        if (active.aborted || !config.typing_ticket) return;
+        ticket = config.typing_ticket;
       }
-    } catch { if (!signal?.aborted) report(); }
+      await send(1);
+      if (!active.aborted) timer = setTimeout(refresh, 10000);
+    } catch { if (!active.aborted) report(); }
+  }
+  timer = setTimeout(refresh, 350);
+  try {
     return await work();
   } finally {
-    stopped = true;
+    controller.abort();
     clearTimeout(timer);
-    await pending;
-    if (ticket) await send(2).catch(report);
+    if (ticket) void send(2);
   }
 }
 export async function sendText(account, to, context, text, signal) {
