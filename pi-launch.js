@@ -14,6 +14,11 @@ const piOnPath = () => (process.env.PATH || '').split(path.delimiter).filter(Boo
 // puts Pi's launcher on PATH, so the agent directory is checked as well.
 const findPi = () => [...piOnPath(), path.join(config.agentDir,'bin','pi')].find(file=>{try {fs.accessSync(file,fs.constants.X_OK); return fs.statSync(file).isFile();} catch {return false;}});
 const common = {node:config.node, cli:findPi(), work_dir:require('os').homedir(), agent_dir:config.agentDir, ...overrides, ...(settings.common || {})};
+if (settings[platform]?.worker) {
+  const worker = settings[platform].worker;
+  common.work_dir = worker.work_dir;
+  common.agent_dir = worker.agent_dir;
+}
 const directPi = !overrides.cli && !settings.common?.cli;
 // A bridge may know a directory platforms.json does not: WeChat runs one account per
 // scanned bot in one process, so the platform entry has no single session directory
@@ -104,7 +109,11 @@ if (process.argv[2] === '--describe') {
     PI_NODE: common.node,
     PI_PYTHON: config.python,
   };
-  const child = spawn(executable,args,{cwd:common.work_dir,env:childEnv,stdio:'inherit'});
+  const {command,argv,env} = require('./lib/worker-policy').isolate({
+    worker: settings[platform]?.worker, bridgeDir: config.agentDir, common,
+    executable, args, childEnv, session: baseSession,
+  });
+  const child = spawn(command,argv,{cwd:common.work_dir,env,stdio:'inherit'});
   child.on('error',()=>{console.error('Pi process failed to start');process.exitCode=1;});
   child.on('exit',(code,signal)=>{ if(signal) process.kill(process.pid,signal); else process.exitCode=code ?? 1; });
   for (const signal of ['SIGTERM','SIGINT','SIGHUP']) process.on(signal,()=>child.kill(signal));

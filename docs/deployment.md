@@ -1,5 +1,7 @@
 # 安装与部署
 
+本修订版必须先按 [安全迁移说明](../HARDENING.md) 分离桥接与执行账号，以下旧版步骤不能直接用于生产。
+
 面向首次部署。日常用法见 [usage.md](usage.md)。
 
 ## 前置条件
@@ -470,7 +472,7 @@ QQ 请检查管理员 openid 和群绑定；Telegram 请核对主用户或已批
 
 ## 安全边界
 
-- 桥接通常以 root 运行，因为 Pi 的 `agent_dir` 在 `/root` 下。
+- 本版桥接和执行账号使用不同的 agent 目录。桥接保留 root 权限，任务禁止使用 root。
 - `tool-guard.ts` 拦截直接访问敏感凭据的请求，不提供系统级隔离。
 - 模型无法读取 `agent_dir` 下的 `auth.json`、`models.json`、`models-store.json`，这类请求直接拒绝。
 - 身份验证只有平台侧的用户 ID 匹配。bot token 泄露等于控制权泄露，务必 0600 保存。

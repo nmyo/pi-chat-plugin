@@ -52,6 +52,10 @@ test('removing a wechat bot takes the whole account out, and the last one is ref
  assert.equal(await box.run('deluser wxid_guest'),true);
  const after=JSON.parse(fs.readFileSync(box.config,'utf8')).weixin.accounts;
  assert.equal(after.length,1,'the account entry is gone: the bot stops answering');
+ assert.equal(fs.existsSync(before[1].account_file),false);
+ const quarantine=path.join(path.dirname(before[1].account_file),'..','revoked');
+ assert.equal(fs.statSync(quarantine).mode&0o777,0o700);
+ assert.equal(fs.readdirSync(quarantine).length,1);
  assert.equal(after[0].account_file,before[0].account_file,'the other bot is untouched');
  assert.equal(after[0].session_dir,before[0].session_dir,'including its own directories');
  assert.equal(box.restarts(),1,'the running bridge has to read the new list');

@@ -603,7 +603,9 @@ async function receiveLocked(att) {
   const declared = Number(att.size || 0);
   if (declared > MAX_MEDIA_BYTES) return {reason: '文件太大，无法接收。'};
   const free = freeBytes(uploadsDir);
-  const budget = Math.min(MAX_MEDIA_BYTES, free - MIN_FREE_BYTES);
+  const used = fs.readdirSync(uploadsDir).reduce((n, name) =>
+    n + fs.lstatSync(path.join(uploadsDir, name)).size, 0);
+  const budget = Math.min(MAX_MEDIA_BYTES, free - MIN_FREE_BYTES, 10 * 1024 ** 3 - used);
   if (!Number.isFinite(budget) || budget <= 0 || budget < declared) return {reason: REPLIES.disk_full};
   if (!att.url) return {reason: '拿不到这个文件，请重发一次。'};
   const kind = mediaKind(att.content_type);
@@ -611,6 +613,12 @@ async function receiveLocked(att) {
   const target = path.join(uploadsDir, crypto.randomUUID() + (/^\.[a-z0-9]{1,12}$/i.test(ext) ? ext : '.bin'));
   try {
     await downloadTo(att.url, target, budget);
+    if (startup.config.worker) {
+      const {gid} = startup.config.worker;
+      if (!Number.isSafeInteger(gid) || gid <= 0 || gid >= 4294967295) throw Error('invalid worker gid');
+      fs.chownSync(target, 0, gid);
+      fs.chmodSync(target, 0o640);
+    }
   } catch (err) {
     console.error('[qq] 附件下载失败，请检查网络和大小后重发');
     return {reason: '下载失败，可能是链接过期或文件太大，请重发一次。'};
@@ -650,6 +658,20 @@ async function groupModelCommand(text,section,child) {
   return inbox.setModel(id,{provider:model.provider,id:model.id});
 }
 
+// Same directory inode as Telegram's flock; close releases on all exits.
+function maintenanceLock() {
+  let fd;
+  try {
+    fs.mkdirSync(paths.stateDir, {recursive:true, mode:0o700});
+    fd = fs.openSync(paths.stateDir, fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);
+    require('node:child_process').execFileSync('/usr/bin/flock',['-n','3'],{stdio:['ignore','ignore','pipe',fd]});
+    return fd;
+  } catch {
+    if (fd !== undefined) fs.closeSync(fd);
+    return null;
+  }
+}
+
 async function handle(d, state) {
   if (!d || !d.id) return;
   if (state.id!==owner) return;
@@ -672,8 +694,12 @@ async function handle(d, state) {
   }
   if (text === '/restart') {
     // Only the private owner reaches service management.
-    await reply(d, REPLIES.restarting);
-    await execFileAsync('/usr/bin/systemctl', ['--no-block','restart','pi-qq.service']);
+    const lock = maintenanceLock();
+    if (lock === null) return reply(d, BUSY_TEXT);
+    try {
+      await reply(d, REPLIES.restarting);
+      await execFileAsync('/usr/bin/systemctl', ['--no-block','restart','pi-qq.service']);
+    } finally { fs.closeSync(lock); }
     return;
   }
   if (text.split(/\s+/)[0] === '/update') {
@@ -685,10 +711,13 @@ async function handle(d, state) {
     // separate process so a bridge redeploy cannot leave two implementations.
     if (taskBusy()) return reply(d, BUSY_TEXT);
     const keep = /(^|\s)(keep|--keep|--no-restart)(\s|$)/.test(text);
+    const lock = maintenanceLock();
+    if (lock === null) return reply(d, BUSY_TEXT);
     state.busy = true;
     try {
       await reply(d, REPLIES.updating);
     } catch (err) {
+      fs.closeSync(lock);
       state.busy = false;
       throw err;
     }
@@ -703,17 +732,17 @@ async function handle(d, state) {
           const reason = verdict.killed ? '超时' : '失败';
           await reply(d, REPLIES.update_failed.replace('{reason}', reason)
             .replace('{seconds}', String(verdict.seconds || 0))
-            .replace('{summary}', verdict.summary || REPLIES.unknown_error));
+            .replace('{summary}', REPLIES.update_private));
           return;
         }
         await reply(d, REPLIES.updated.replace('{seconds}', String(verdict.seconds))
-          .replace('{summary}', verdict.summary));
+          .replace('{summary}', REPLIES.update_private));
         if (keep) { await reply(d, REPLIES.update_kept); return; }
         await reply(d, REPLIES.restarting);
         await execFileAsync('/usr/bin/systemctl', ['--no-block','restart','pi-qq.service']);
       } catch { await reply(d, REPLIES.update_failed.replace('{reason}', '失败')
           .replace('{seconds}', '0').replace('{summary}', REPLIES.unknown_error)).catch(()=>{}); }
-      finally { state.busy = false; }
+      finally { fs.closeSync(lock); state.busy = false; }
     })();
     return;
   }

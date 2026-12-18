@@ -27,6 +27,7 @@ class FakeWebSocket {
 // the download. The home directory is on the same filesystem as the state dir.
 const uploadsRoot = fs.mkdtempSync(require('node:os').homedir() + '/.qq-gateway-test-');
 process.env.PI_BRIDGE_UPLOADS_DIR = uploadsRoot;
+process.env.PI_BRIDGE_STATE_DIR = require('node:path').join(uploadsRoot,'state');
 const path = require('node:path');
 const credentials = path.join(uploadsRoot,'chat-bridge','credentials');
 fs.mkdirSync(credentials,{recursive:true,mode:0o700});
@@ -164,7 +165,7 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   send('upd-keep','/update keep'); await new Promise(r=>setTimeout(r,150));
   assert.ok(execCalls.some(c=>String(c.args[0]||'').endsWith('update.py')),
     '/update runs the shared update command: ' + JSON.stringify(execCalls));
-  assert.ok(replies.some(r=>r.msg_id==='upd-keep' && r.content.includes('Updated pi from 1.7.0 to 1.8.0')),
+  assert.ok(replies.some(r=>r.msg_id==='upd-keep' && r.content.includes('原始输出不通过聊天传送') && !r.content.includes('Updated pi')),
     'the update result reaches the user: ' + JSON.stringify(replies.filter(r=>r.msg_id==='upd-keep')));
   assert.ok(replies.some(r=>r.msg_id==='upd-keep' && r.content.includes('跳过重启')),
     '/update keep says the new version needs a restart to take effect');
@@ -187,7 +188,7 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   send('upd-fail','/update'); await new Promise(r=>setTimeout(r,150));
   assert.ok(replies.some(r=>r.msg_id==='upd-fail' && r.content.includes('更新失败')),
     'a failed update is reported: ' + JSON.stringify(replies.filter(r=>r.msg_id==='upd-fail')));
-  assert.ok(replies.some(r=>r.msg_id==='upd-fail' && r.content.includes('EACCES')),
+  assert.ok(replies.some(r=>r.msg_id==='upd-fail' && r.content.includes('更新失败') && !r.content.includes('EACCES')),
     'the failure carries its reason');
   assert.deepStrictEqual(execCalls.filter(c=>c.file==='/usr/bin/systemctl'), [],
     'a failed update must not restart');
@@ -413,6 +414,14 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   child.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'这是一只猫。'}]}})+'\n');
   child.stdout.write(JSON.stringify({type:'agent_settled'})+'\n');
   await new Promise(r=>setTimeout(r,80));
+  await clearPending();
+  const originalLstat = fakeFs.lstatSync;
+  fakeFs.lstatSync = (name,...args) => path.dirname(name)===downloadsDir ? {size:10*1024**3} : originalLstat(name,...args);
+  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'quota',content:'',attachments:[{url:'https://example.invalid/download/a.png',size:PNG.length,content_type:'image'}],author:{user_openid:'owner'}}});
+  await new Promise(r=>setTimeout(r,80));
+  send('quota-go','处理'); await new Promise(r=>setTimeout(r,250));
+  fakeFs.lstatSync = originalLstat;
+  assert.ok(replies.some(r=>r.msg_id==='quota-go' && r.content.includes('磁盘空间不够')));
   await clearPending();
   socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'img-with-ask',content:'',attachments:[{url:'https://example.invalid/download/a.png',size:PNG.length,content_type:'image'}],author:{user_openid:'owner'}}});
   await new Promise(r=>setTimeout(r,80));

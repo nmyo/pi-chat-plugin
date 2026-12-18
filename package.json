@@ -1,6 +1,6 @@
 {
   "name": "pi-chat-bridge",
-  "version": "1.0.0",
+  "version": "1.0.1-hardened.1",
   "description": "Run Pi behind Telegram, QQ and Weixin: per-platform bridges, credential protection and shared session tooling",
   "license": "MIT",
   "type": "commonjs",
@@ -42,7 +42,7 @@
     "pi-extension"
   ],
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "*"
+    "@earendil-works/pi-coding-agent": "1.10.0"
   },
   "peerDependenciesMeta": {
     "@earendil-works/pi-coding-agent": {

@@ -14,7 +14,7 @@ NODE = os.environ.get('NODE') or shutil.which('node') or 'node'
 class LaunchContractTests(unittest.TestCase):
     def test_package_host_dependency_and_resource_groups(self):
         package = json.loads((ROOT / 'package.json').read_text(encoding='utf-8'))
-        self.assertEqual(package['peerDependencies']['@earendil-works/pi-coding-agent'], '*')
+        self.assertEqual(package['peerDependencies']['@earendil-works/pi-coding-agent'], '1.10.0')
         entries = package['pi']['extensions']
         self.assertEqual(set(entries), {'./extensions/session-manager.ts', './extensions/tool-guard.ts', './extensions/credentials.ts'})
         for entry in entries:

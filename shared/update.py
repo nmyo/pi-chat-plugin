@@ -96,7 +96,8 @@ def update(plan_values, timeout=DEFAULT_TIMEOUT, runner=None):
     """
     runner = runner or subprocess.run
     argv = [plan_values['node'], plan_values['cli'], 'update', '--all']
-    env = dict(os.environ, **self_update_env(plan_values))
+    env = {k: os.environ[k] for k in ('HOME', 'PATH', 'LANG', 'PI_AGENT_DIR', 'PI_CODING_AGENT_DIR') if k in os.environ}
+    env.update(self_update_env(plan_values))
     started = time.monotonic()
     killed, code, output = False, None, ''
     try:
@@ -143,12 +144,14 @@ def main(argv):
         values = plan(source)
     except (OSError, ValueError) as error:
         print(json.dumps({'ok': False, 'code': None, 'killed': False, 'seconds': 0,
-                          'summary': str(error)}, ensure_ascii=False))
+                          'summary': '更新配置不可用，请在本机对照 pi-defaults.example.json 检查。'}, ensure_ascii=False))
         return 0
     if dry_run:
         print(json.dumps({'plan': values, 'env': self_update_env(values)}, ensure_ascii=False))
         return 0
-    print(json.dumps(update(values, timeout or DEFAULT_TIMEOUT), ensure_ascii=False))
+    result = update(values, timeout or DEFAULT_TIMEOUT)
+    result['summary'] = '更新命令已结束，原始输出不通过聊天传送。'
+    print(json.dumps(result, ensure_ascii=False))
     return 0
 
 

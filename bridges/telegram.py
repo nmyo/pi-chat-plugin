@@ -166,6 +166,7 @@ class ChatState:
 
     def __init__(self, chat_id):
         self.chat_id = chat_id
+        self.revoked = threading.Event()
         self.pi = Pi(self)
         self.busy = threading.Lock()
         self.busy_lock = threading.Lock()
@@ -217,6 +218,24 @@ def make_room(chat_id):
     for state in idle[:len(live) - MAX_CHILDREN + 1]:
         logging.info('子进程数到上限，结束 %s 的空闲子进程', state.chat_id)
         state.pi.discard()
+
+
+def send_turn(state, text):
+    # The old state remains invalid even if this ID is granted again.
+    if not state.revoked.is_set() and authorized(state.chat_id) and not state.revoked.is_set():
+        send(text, state.chat_id)
+
+
+def maintenance_lock():
+    directory = Path(os.environ.get('PI_BRIDGE_STATE_DIR') or config.state_dir)
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return fd
+    except OSError:
+        os.close(fd)
+        return None
 
 
 def send(text, chat_id=None):
@@ -298,6 +317,8 @@ class Pi:
             self.discard()
     def start(self):
         self.clear_idle()
+        if self.chat.revoked.is_set() or not authorized(self.chat.chat_id):
+            raise PermissionError('授权已撤销')
         make_room(self.chat.chat_id)
         # Only the bridge's own overrides are forwarded: the parent environment may
         # carry unrelated Pi variables (PI_SESSION_FILE, PI_MODEL, ...) that must not
@@ -311,6 +332,10 @@ class Pi:
         env['PI_CHAT_USER'] = env['PI_CHAT_ID'] = str(self.chat.chat_id)
         args = [config.node, str(ROOT / 'pi-launch.js'), 'telegram']
         self.process = subprocess.Popen(args, start_new_session=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=str(ROOT), env=env, text=True, encoding='utf-8', bufsize=1)
+        if self.chat.revoked.is_set():
+            self.discard()
+            raise PermissionError('授权已撤销')
+
     def discard(self):
         """Forget the child so the next ask starts a fresh one.
 
@@ -322,7 +347,10 @@ class Pi:
         process, self.process = self.process, None
         if process is not None and process.poll() is None:
             try:
-                process.kill()
+                if getattr(process, 'pid', None):
+                    os.killpg(process.pid, 9)
+                else:
+                    process.kill()
             except Exception as exc:
                 logging.error('Could not stop the Pi child (%s)', type(exc).__name__)
     def request(self, payload):
@@ -573,7 +601,7 @@ def handle_media(state, kind, value, caption=None, handling=None):
     try:
         path, reason = receive_media(kind, value)
         if not path:
-            send(reason, state.chat_id)
+            send_turn(state, reason)
             return
         images = []
         if media.kind_of(kind) == 'image':
@@ -583,7 +611,7 @@ def handle_media(state, kind, value, caption=None, handling=None):
             # enough to take the service down.
             too_big = media.too_large_to_solve(Path(path).stat().st_size)
             if too_big:
-                send(media.too_large_reason(), state.chat_id)
+                send_turn(state, media.too_large_reason())
                 return
             try:
                 # Telegram always stores photos as JPEG, but `document` can be any
@@ -597,7 +625,7 @@ def handle_media(state, kind, value, caption=None, handling=None):
                 logging.warning('Image encode failed (%s)', type(exc).__name__)
         answer = ask_with_typing(
             state, media.media_prompt(kind, path, caption=caption, handling=handling), images)
-        send(answer, state.chat_id)
+        send_turn(state, answer)
     finally:
         state.busy.release()
 
@@ -642,7 +670,9 @@ def receive_locked(kind, value):
     size = info.get('file_size') or expected or 0
     if size > MAX_MEDIA_BYTES:
         return None, '这个文件超过了 %dMB，Telegram 不允许机器人下载。请压缩后重发。' % (MAX_MEDIA_BYTES // (1024 * 1024))
-    budget_start = budget = min(MAX_MEDIA_BYTES, free_bytes(UPLOAD_DIR) - MIN_FREE_BYTES)
+    used = sum(entry.stat(follow_symlinks=False).st_size for entry in UPLOAD_DIR.iterdir())
+    budget_start = budget = min(MAX_MEDIA_BYTES, free_bytes(UPLOAD_DIR) - MIN_FREE_BYTES,
+                                1024 ** 3 - used)
     if budget <= 0 or budget < size:
         return None, reply('disk_full')
     import tempfile
@@ -659,6 +689,13 @@ def receive_locked(kind, value):
                 if budget < 0:
                     raise OverflowError('attachment exceeds budget')
                 out.write(chunk)
+            worker = CONFIG.get('worker')
+            if worker:
+                gid = worker['gid']
+                if type(gid) is not int or not 0 < gid < 4294967295:
+                    raise PermissionError('无效的附件读取组')
+                os.fchown(out.fileno(), -1, gid)
+                os.fchmod(out.fileno(), 0o640)
             if getattr(response, 'length', None) not in (None, 0):
                 raise EOFError('incomplete attachment')
     except Exception as exc:
@@ -684,7 +721,7 @@ def ask_with_typing(state, message, images=None):
     """
     stop = threading.Event()
     def show_typing():
-        while not stop.is_set():
+        while not stop.is_set() and not state.revoked.is_set():
             try:
                 api('sendChatAction', {'chat_id': state.chat_id, 'action': 'typing'})
             except Exception as exc:
@@ -693,8 +730,10 @@ def ask_with_typing(state, message, images=None):
                 break
     worker = threading.Thread(target=show_typing, daemon=True)
     worker.start()
-    progress = ProgressTurn(lambda text: send(text, state.chat_id)).start()
+    progress = ProgressTurn(lambda text: send_turn(state, text)).start()
     try:
+        if state.revoked.is_set() or not authorized(state.chat_id):
+            raise PermissionError('授权已撤销')
         return state.pi.ask(message, images)
     finally:
         # The note threads must not outlive the turn: a stale "still running" after
@@ -727,14 +766,18 @@ def model_answer(state, text):
         return reply('backend_down')
     return model_command.answer(REPLIES, snapshot, argument, state.pi.set_model)
 
-try:
-    api('setMyCommands', {'commands': BOT_COMMANDS})
-except Exception as exc:
-    logging.warning('Register bot commands failed (%s)', type(exc).__name__)
-try:
-    send('机器人服务已启动。')
-except Exception as exc:
-    logging.warning('Startup notification failed (%s)', type(exc).__name__)
+
+def announce_startup():
+    try:
+        api('setMyCommands', {'commands': BOT_COMMANDS})
+    except Exception as exc:
+        logging.warning('Register bot commands failed (%s)', type(exc).__name__)
+    try:
+        send('机器人服务已启动。')
+    except Exception as exc:
+        logging.warning('Startup notification failed (%s)', type(exc).__name__)
+
+
 offset = None
 # A command is a slash followed by letters and nothing else; "/etc/hosts" or
 # "/var/log 是什么" are paths and messages, not commands.
@@ -815,6 +858,13 @@ def manage_users(parts):
     if not removed:
         return f'账号 {account} 不在授权名单中。发 /users 核对 ID。'
     USERS.discard(account)
+    with STATES_LOCK:
+        old = STATES.pop(account, None)
+        if old:
+            old.revoked.set()
+    if old:
+        old.pending_media.clear()
+        old.pi.discard()
     access_requests.pop(account, None)
     return f'已撤销账号 {account} 的授权。已执行的操作不会回滚。'
 
@@ -854,14 +904,17 @@ def decide_access(chat_id, text):
     return True
 
 
-def handle_update(state, keep):
+def handle_update(state, keep, lock_fd):
     """Update Pi, then restart the service unless the caller asked to keep it.
 
     The update itself is `pi update`, not a second implementation: this only fills in
     the installation the bridge launches and the npm prefix that owns it.
     """
     try:
+        if state.chat_id != USER_ID or not authorized(USER_ID):
+            return
         outcome = pi_update.update(pi_update.plan())
+        outcome['summary'] = reply('update_private')
         if not outcome['ok']:
             reason = '超时' if outcome['killed'] else '失败'
             send(reply('update_failed', reason=reason, seconds=outcome['seconds'],
@@ -882,6 +935,7 @@ def handle_update(state, keep):
         send(reply('update_failed', reason='失败', seconds=0,
                    summary=reply('unknown_error')), state.chat_id)
     finally:
+        os.close(lock_fd)
         state.busy.release()
 
 
@@ -893,7 +947,7 @@ def handle_task(state, text, images=None):
             logging.error('Task failed (%s)', type(exc).__name__)
             state.pi.discard()
             answer = reply('backend_down')
-        send(answer, state.chat_id)
+        send_turn(state, answer)
     except Exception as exc:
         logging.error('Task reply failed (%s)', type(exc).__name__)
     finally:
@@ -908,6 +962,7 @@ def main():
     stray process was killed.
     """
     global offset
+    announce_startup()
     while True:
         # 每条更新之前先看一眼子进程还该不该留着：没有消息要答的时候，它只是
         # Pi 运行时的内存，而下一条消息本来就会拉起一个新的。
@@ -939,6 +994,9 @@ def main():
                         unknown_account(chat_id)
                     continue
                 text = msg.get('text')
+                if chat_id != USER_ID and (text or '').split()[:1] in (['/update'], ['/restart']):
+                    send('只有主用户可以更新或重启服务。', chat_id)
+                    continue
                 if decide_access(chat_id, text):
                     continue
                 state = state_for(chat_id)
@@ -1079,25 +1137,30 @@ def main():
                     # restart is therefore the default, and "keep" is for a turn that must
                     # not be dropped. Acknowledge first: the restart ends this process.
                     keep = len(text.split()) > 1 and text.split()[1] in ('keep', '--keep', '--no-restart')
-                    # Every allowed account may ask for this: whoever is let in can
-                    # drive the machine as root anyway, so keeping the service
-                    # commands to one of them would be a rank that buys nothing.
-                    if state.busy.locked():
+                    if state.busy.locked() or (lock_fd := maintenance_lock()) is None:
                         send(BUSY_TEXT, chat_id)
                     else:
                         state.busy.acquire()
                         try:
                             send(reply('updating'), chat_id)
-                            threading.Thread(target=handle_update, args=(state, keep),
+                            threading.Thread(target=handle_update, args=(state, keep, lock_fd),
                                              daemon=True).start()
                         except Exception:
+                            os.close(lock_fd)
                             state.busy.release()
                             raise
                 elif text == '/restart':
-                    send(reply('restarting'), chat_id)
+                    lock_fd = maintenance_lock()
+                    if lock_fd is None:
+                        send(BUSY_TEXT, chat_id)
+                        continue
+                    try:
+                        send(reply('restarting'), chat_id)
                     # Acknowledge the restart update before restarting to prevent a loop.
-                    api('getUpdates', {'offset': offset, 'timeout': 0, 'limit': 1, 'allowed_updates': ['message']})
-                    subprocess.run(['/usr/bin/systemctl', '--no-block', 'restart', 'pi-telegram.service'], check=True)
+                        api('getUpdates', {'offset': offset, 'timeout': 0, 'limit': 1, 'allowed_updates': ['message']})
+                        subprocess.run(['/usr/bin/systemctl', '--no-block', 'restart', 'pi-telegram.service'], check=True)
+                    finally:
+                        os.close(lock_fd)
                     break
                 elif (route := builtin_command.route(text)) is not None:
                     # Pi's own /session, /thinking, /name ... have no dispatcher over RPC.

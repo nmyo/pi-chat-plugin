@@ -254,35 +254,32 @@ class GroupChatsAreNotStrangers(unittest.TestCase):
                              [OWNER], 'the group got a reply')
 
 
-class ServiceCommandsAreNotReserved(unittest.TestCase):
-    """Whoever is in the whitelist already runs as root through the bot.
-
-    Keeping /restart and /update to the configured account would be a rank that buys
-    no safety and costs availability: the person who can answer is not always the one
-    who can restart a stuck service.
-    """
-
-    def test_any_allowed_account_can_restart_the_service(self):
+class ServiceCommandsReserved(unittest.TestCase):
+    def test_guest_cannot_maintain_the_installation(self):
         gateway = MultiGateway(self)
-        with gateway:
-            gateway.message(1, '/restart', chat_id=GUEST)
-            gateway.wait_text(REPLIES['restarting'])
-            deadline = time.time() + 5
-            while time.time() < deadline and not gateway.runs:
-                time.sleep(0.02)
-            self.assertTrue(gateway.runs, 'the guest asked and nothing restarted')
-            self.assertEqual(gateway.runs[0][-1], 'pi-telegram.service')
-
-    def test_any_allowed_account_can_update_the_installation(self):
-        gateway = MultiGateway(self)
-        outcome = {'ok': True, 'code': 0, 'killed': False, 'seconds': 3,
-                   'summary': 'pi is already up to date'}
-        with gateway, UpdatePatch(outcome) as patched:
+        with gateway, UpdatePatch({'ok': True}) as patched:
             gateway.message(1, '/update keep', chat_id=GUEST)
-            gateway.wait_text(REPLIES['updating'])
-            gateway.wait_text('跳过重启')
-            patched.update.assert_called_once()
-        self.assertEqual(gateway.runs, [], 'keep means keep: nothing restarted')
+            gateway.message(2, '/restart', chat_id=GUEST)
+            gateway.message(3, '/users')
+            gateway.wait_text('其他用户：7')
+            self.assertEqual(sum('只有主用户' in t for t in gateway.sent_to(GUEST)), 2)
+            patched.update.assert_not_called()
+            self.assertFalse(gateway.runs)
+
+    def test_revocation_stops_busy_child(self):
+        gateway = MultiGateway(self)
+        path = Path(gateway.dir) / 'platforms.json'
+        path.write_text(json.dumps(gateway.config))
+        from lib.config import config
+        with gateway, patch.dict('os.environ', {'PI_BRIDGE_CONFIG': ''}), patch.object(config, 'platform_config', path):
+            FakeProcess.hold = True
+            gateway.message(1, 'long task', chat_id=GUEST)
+            gateway.wait_prompt()
+            child = gateway.process()
+            gateway.message(2, '/deluser 7')
+            gateway.wait_text('已撤销账号 7')
+            self.assertFalse(child.alive)
+            self.assertNotIn(REPLIES['backend_down'], gateway.sent_to(GUEST))
 
 
 class PendingDownloadsBelongToOneChat(unittest.TestCase):
@@ -402,7 +399,7 @@ class ChildCapTest(unittest.TestCase):
     def test_an_idle_chat_whose_child_exited_is_forgotten(self):
         """A dead chat is a dictionary entry, not a child: keeping it forever leaks."""
         namespace = make_room_namespace()
-        self.add(namespace, 1, last=0.0, alive=False)
+        self.add(namespace, 1, last=time.monotonic() - namespace['STALE_STATE_SECONDS'] - 1, alive=False)
         self.add(namespace, 2, last=time.monotonic(), alive=False)
         namespace['make_room'](9)
         self.assertNotIn(1, namespace['STATES'], 'an old state with no child was kept')

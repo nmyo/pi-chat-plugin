@@ -954,6 +954,18 @@ class TelegramGatewayTests(unittest.TestCase):
         self.assertIn('压缩', text)
         self.assertEqual(gateway.downloads, [], 'nothing may be downloaded past the limit')
 
+    def test_cumulative_quota_blocks_before_file_download(self):
+        gateway = self.gateway()
+        directory = Path(gateway.dir) / 'uploads' / 'telegram'
+        directory.mkdir(parents=True, exist_ok=True)
+        with (directory / 'previous.bin').open('xb') as saved:
+            saved.truncate(1024 ** 3)
+        gateway.message(1, photo=[{'file_id': 'p1', 'file_size': 100}])
+        gateway.wait_text('回复“处理”')
+        gateway.message(2, '处理')
+        gateway.wait_text('磁盘空间不够')
+        self.assertEqual(gateway.downloads, [])
+
     def test_the_free_space_check_looks_at_the_downloads_filesystem(self):
         gateway = self.gateway()
         # Uploads can sit on their own mount, and then the root disk's free space says
@@ -1073,6 +1085,18 @@ class TelegramGatewayTests(unittest.TestCase):
         gateway.wait_text('系统负载')
         self.assertEqual(FakeProcess.instances, [], 'a builtin must not reach the model')
 
+    def test_maintenance_refuses_an_external_lock(self):
+        import fcntl
+        gateway = self.gateway()
+        fd = os.open(gateway.dir, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            gateway.message(1, '/restart')
+            gateway.wait_text(BUSY_TEXT)
+            self.assertFalse(gateway.runs)
+        finally:
+            os.close(fd)
+
     def test_restart_acknowledges_then_asks_systemd_to_restart(self):
         gateway = self.gateway()
         gateway.message(1, '/restart')
@@ -1122,7 +1146,8 @@ class TelegramGatewayTests(unittest.TestCase):
         with self.patch_update(outcome):
             gateway.message(1, '/update')
             gateway.wait_text('正在更新')
-            gateway.wait_text('Updated pi from 1.7.0 to 1.8.0')
+            gateway.wait_text('原始输出不通过聊天传送')
+            self.assertNotIn('Updated pi from 1.7.0 to 1.8.0', ''.join(gateway.sent))
             deadline = time.time() + 5
             while time.time() < deadline and not gateway.runs:
                 time.sleep(0.02)
@@ -1147,7 +1172,7 @@ class TelegramGatewayTests(unittest.TestCase):
         with self.patch_update(outcome):
             gateway.message(1, '/update')
             gateway.wait_text('更新失败')
-            self.assertIn('EACCES', gateway.wait_text('更新失败'))
+            self.assertNotIn('EACCES', gateway.wait_text('更新失败'))
         self.assertEqual(gateway.runs, [], 'a failed update must not restart')
         gateway.absent_text('更新完成')
 

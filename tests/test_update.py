@@ -94,8 +94,11 @@ class SelfUpdateOverrideTests(unittest.TestCase):
             seen['argv'] = argv
             return subprocess.CompletedProcess(argv, 0, 'Updated pi from 1.7.0 to 1.8.0\n', '')
 
-        pi_update.update({'node': '/n', 'cli': '/c/cli.js', 'prefix': '/p', 'npm': '/usr/bin/npm'},
-                         runner=runner)
+        with mock.patch.dict(os.environ, {'PI_BRIDGE_CONFIG':'not-for-update', 'NODE_OPTIONS':'not-for-update'}):
+            pi_update.update({'node': '/n', 'cli': '/c/cli.js', 'prefix': '/p', 'npm': '/usr/bin/npm'},
+                             runner=runner)
+        self.assertNotIn('PI_BRIDGE_CONFIG', seen['env'])
+        self.assertNotIn('NODE_OPTIONS', seen['env'])
         self.assertIn('--prefix /p', seen['env']['PI_SELF_UPDATE_COMMAND'])
         self.assertEqual(seen['argv'][:3], ['/n', '/c/cli.js', 'update'])
         self.assertIn('--all', seen['argv'], 'packages belong to the update: pi update --all')
