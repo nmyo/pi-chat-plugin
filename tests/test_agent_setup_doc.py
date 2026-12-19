@@ -167,9 +167,16 @@ class PackageManifest(unittest.TestCase):
             with self.subTest(extension=entry):
                 self.assertTrue((ROOT / entry).exists(), f'{entry} is declared but missing')
 
-    def test_the_agent_manual_ships_with_the_package(self):
-        self.assertIn('docs/agent-setup.md', self.package['files'],
-                      'an agent installing from npm must be able to read its instructions')
+    def test_published_guides_exist_and_are_linked_from_readme(self):
+        guides = {'HARDENING.md', 'docs/usage.md', 'docs/deployment.md',
+                  'docs/features.md', 'docs/agent-setup.md'}
+        published = {name for name in self.package['files'] if name.endswith('.md')}
+        self.assertEqual(published, guides | {'README.md'})
+        readme = (ROOT / 'README.md').read_text(encoding='utf-8')
+        for guide in guides:
+            with self.subTest(guide=guide):
+                self.assertTrue((ROOT / guide).is_file())
+                self.assertIn(f']({guide})', readme)
 
     def test_it_is_discoverable_as_a_pi_package(self):
         self.assertIn('pi-package', self.package['keywords'])
