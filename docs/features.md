@@ -302,7 +302,7 @@ Node.js 最低版本为 22.19.0。默认跟随 Pi 的 `pi-node/current/bin/node`
 - Telegram 只认 `from.id == chat.id`，微信过滤 `group_id`。
 
 **行为**（微信，逐条仍有，但主语是「这台机器人」）：
-- 每台机器人只回答扫码那个账号，别人的消息不处理、只在 journal 留一行 `忽略未授权账号 <id>`。想让第二个人用，只能再扫一次码——那是另一台机器人，有自己的一份会话目录和游标，两边的对话不会混。
+- 每台机器人只回答扫码那个账号，其他账号的消息只记录过滤原因，不回复。微信诊断日志按启动时的配置序号 `bot` 和本次运行内的消息序号 `msg` 关联接收、过滤、路由及分段发送结果。`send=accepted` 只表示接口未报错，不代表客户端已收到。失败时仅附可用的数字错误码，不记录原始 ID、正文或凭据。想让第二个人用，只能再扫一次码——那是另一台机器人，有自己的一份会话目录和游标，两边的对话不会混。
 - 每台机器人独立管理 Pi 子进程、会话和忙碌状态，不支持附件。
 - 桥接启动时先把所有账号都打开成功（读到 owner、建好两个目录、拿到锁）才开始收消息；任何一个账号的文件坏了就整体退出 1，不会带着半套配置跑。
 
@@ -320,7 +320,7 @@ Node.js 最低版本为 22.19.0。默认跟随 Pi 的 `pi-node/current/bin/node`
 
 **边界**：只有 Telegram 主用户能批准或拒绝新账号。同平台获准用户共享执行账号，务必先核实身份。Telegram 名单格式错误（不是正整数列表）时桥接一行提示后退出 1，不会悄悄丢掉那条 ID；`weixin.accounts` 里写坏的条目会点名是第几个账号的哪个字段。两处格式错误都另有 `doctor` 检查（阻断项，两台机器人共用 `state_dir` 也算错）。配置字段见 `docs/deployment.md` 第 3 节。
 
-**测试**：`tests/test_telegram_multi.py`（别人忙时不受影响、各自一个子进程和一份会话目录、陌生人被拒、主用户批准或拒绝、过期或重放无效、访客不能重启或更新、附件待处理不跨会话、到上限只淘汰最久没用的空闲子进程）、`tests/test_qq_gateway.js`（旧名单不授权、群绑定撤销、管理员私聊与群聊隔离、群内拒绝交互请求）、`tests/test_weixin_bridge.js`（扫码那个账号被回复、别人不处理且报告 ID）、`tests/test_weixin_accounts.js`（旧单账号布局仍是一台机器人、`weixin.user_ids` 被拒、坏条目点名第几个账号的哪个字段、两台机器人的目录与游标不会共用、一个桥接进程里开两台各自的锁、同一个状态目录的第二台被拒、一台读失败不影响另一台且不丢游标）、`tests/test_credential_args.mjs`（终端上打错子命令给出用法而不是去问凭据、空参数仍去问凭据/扫码）、`tests/test_wx_scan.mjs`（扫码等待期间命令已经返回、链接进 widget、等待中不重复申请二维码、`/wx cancel` 打断轮询且不写账号、扫码成功才登记并重启）、`tests/test_chat_state.js`（ID 到目录名的映射、群标识匹配、只淘汰空闲会话）、`tests/test_whitelist_commands.js`（三个平台的 deluser/user 走同一套解析：写盘后重启、凭据里的账号与不在名单里的不重启、拒绝非法 ID 且不改文件、非 root 不能删但能看、`adduser` 只给用法、旧写法仍认；微信删的是一整台机器人、最后一台被拒、`/wx user` 列账号而不是名单）、`tests/test_credential_commands.js`（名单从文件读、删除时落盘后权限与其他字段不变、凭据里的账号来自凭据文件、删掉后桥接不再回复）、`tests/test_pi_launch.py`（会话目录按 chat 拆开，非数字的 chat 值也认，路径形状仍被忽略）、`tests/test_schedule_cleanup.mjs`（提醒送到账号本身而不是会话目录名，非数字 id 不交给 notify.py）、`tests/test_notify.py`（`--chat` 路由与格式错误退出 2）、`tests/test_startup_config.py`（名单格式错给一行提示）。
+**测试**：`tests/test_telegram_multi.py`（别人忙时不受影响、各自一个子进程和一份会话目录、陌生人被拒、主用户批准或拒绝、过期或重放无效、访客不能重启或更新、附件待处理不跨会话、到上限只淘汰最久没用的空闲子进程）、`tests/test_qq_gateway.js`（旧名单不授权、群绑定撤销、管理员私聊与群聊隔离、群内拒绝交互请求）、`tests/test_weixin_bridge.js`（扫码那个账号被回复、其他账号被过滤）、`tests/test_weixin_accounts.js`（旧单账号布局仍是一台机器人、`weixin.user_ids` 被拒、坏条目点名第几个账号的哪个字段、两台机器人的目录与游标不会共用、一个桥接进程里开两台各自的锁、同一个状态目录的第二台被拒、一台读失败不影响另一台且不丢游标）、`tests/test_credential_args.mjs`（终端上打错子命令给出用法而不是去问凭据、空参数仍去问凭据/扫码）、`tests/test_wx_scan.mjs`（扫码等待期间命令已经返回、链接进 widget、等待中不重复申请二维码、`/wx cancel` 打断轮询且不写账号、扫码成功才登记并重启）、`tests/test_chat_state.js`（ID 到目录名的映射、群标识匹配、只淘汰空闲会话）、`tests/test_whitelist_commands.js`（三个平台的 deluser/user 走同一套解析：写盘后重启、凭据里的账号与不在名单里的不重启、拒绝非法 ID 且不改文件、非 root 不能删但能看、`adduser` 只给用法、旧写法仍认；微信删的是一整台机器人、最后一台被拒、`/wx user` 列账号而不是名单）、`tests/test_credential_commands.js`（名单从文件读、删除时落盘后权限与其他字段不变、凭据里的账号来自凭据文件、删掉后桥接不再回复）、`tests/test_pi_launch.py`（会话目录按 chat 拆开，非数字的 chat 值也认，路径形状仍被忽略）、`tests/test_schedule_cleanup.mjs`（提醒送到账号本身而不是会话目录名，非数字 id 不交给 notify.py）、`tests/test_notify.py`（`--chat` 路由与格式错误退出 2）、`tests/test_startup_config.py`（名单格式错给一行提示）。
 
 ## 数据保留与清理
 

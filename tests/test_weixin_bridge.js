@@ -53,9 +53,8 @@ test('a bot answers the account that scanned it, and only that one', async () =>
 });
 
 test('an account that is not the scanned one is dropped and its id is reported once', async () => {
-  // The journal gets the id because that is the only way the operator learns that
-  // somebody else's account is talking to this bot; there is no whitelist to add it
-  // to -- the fix is a second scan, not a config edit.
+  // An optional in-memory callback can deduplicate senders. Production logs only
+  // the local bot number and filter reason, never the sender ID.
   const seen = [], asked = [];
   const handle = createHandler({users:['owner'], ask:async text => asked.push(text), send:async()=>{}, unknown:id => seen.push(id)});
   const msg = from => ({from_user_id:from, message_type:1, context_token:'ctx', item_list:[{type:1, text_item:{text:'hello'}}]});

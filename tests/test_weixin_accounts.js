@@ -177,6 +177,40 @@ test('two bots open in one process, each with its own lock and its own child', (
   s1.close();
 });
 
+test('bot diagnostics correlate filters and send results without exposing message data', async t => {
+  const dir=tmp(), abort=new AbortController();
+  const owner='private-owner', token='private-token';
+  const file=credential('trace.json',{owner,token,baseUrl:'https://ilinkai.weixin.qq.com'});
+  const entry={account_file:file,session_dir:path.join(dir,'sessions'),state_dir:path.join(dir,'state')};
+  const previous=process.env.PI_BRIDGE_CONFIG;
+  process.env.PI_BRIDGE_CONFIG=JSON.stringify({weixin:{accounts:[entry]}});
+  t.after(()=>{ if(previous===undefined) delete process.env.PI_BRIDGE_CONFIG; else process.env.PI_BRIDGE_CONFIG=previous; });
+  const lines=[];
+  t.mock.method(console,'error',(...args)=>lines.push(args.join(' ')));
+  const msg={from_user_id:owner,message_type:1,context_token:'private-context',item_list:[{type:1,text_item:{text:'/privatecommand'}}]};
+  const api=await import('../bridges/weixin-api.mjs');
+  let sent=0, read=false;
+  t.mock.method(globalThis,'fetch',async()=>{
+    if(++sent===1) return Response.json({ret:0});
+    if(sent===2) return Response.json({ret:0,errcode:-14,errmsg:'private-detail'});
+    return new Response('private-body',{status:503});
+  });
+  const bot=require('../bridges/weixin.js').openAccount(entry,{number:2,abort,api:{...api,getUpdates:async()=>{
+    if(read){abort.abort();return {msgs:[]};}
+    read=true;
+    return {msgs:[{...msg,from_user_id:'private-stranger'},{...msg,context_token:null},{...msg},{...msg},{...msg}]};
+  }}});
+  try { await bot.run(); } finally { bot.close(); }
+  const output=lines.join('\n');
+  assert.match(output,/bot=2 msg=1 skip=unauthorized/);
+  assert.match(output,/bot=2 msg=2 skip=no_context/);
+  assert.match(output,/bot=2 msg=3 received/);
+  assert.match(output,/send=accepted/);
+  assert.match(output,/send=failed ret=0 errcode=-14/);
+  assert.match(output,/send=failed http=503/);
+  assert.doesNotMatch(output,/private/);
+});
+
 test('the bridge starts every configured bot, and one bad account stops the service', async () => {
   // 整个启动流程最容易错的地方就是“配置里有几个账号时只起来一个”：服务看着是活的，
   // 另一台机器人的消息永远没人读。所以这里走真正的 main，只把网络和信号换掉。

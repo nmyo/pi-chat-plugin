@@ -15,7 +15,7 @@ async function request(base, endpoint, { body, token, signal, timeoutMs = 40000 
     if (token) h.Authorization = `Bearer ${token}`;
   }
   const response = await fetch(new URL(endpoint, safeBase(base)), { method: body === undefined ? 'GET' : 'POST', headers: h, body: body === undefined ? undefined : JSON.stringify(body), signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs), redirect: 'error' });
-  if (!response.ok) throw Error(`微信接口 HTTP ${response.status}`);
+  if (!response.ok) throw Object.assign(Error(`微信接口 HTTP ${response.status}`), {http:response.status});
   const chunks = [];
   let size = 0;
   for await (const chunk of response.body) {
@@ -25,7 +25,9 @@ async function request(base, endpoint, { body, token, signal, timeoutMs = 40000 
   }
   const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error('微信响应格式无效');
-  if ((data.ret != null && data.ret !== 0) || (data.errcode != null && data.errcode !== 0)) throw Error(`微信接口错误 ${data.ret ?? data.errcode}`);
+  if ((data.ret != null && data.ret !== 0) || (data.errcode != null && data.errcode !== 0)) {
+    throw Object.assign(Error('微信接口错误'), {ret:data.ret, errcode:data.errcode});
+  }
   return data;
 }
 export async function beginLogin(signal) {

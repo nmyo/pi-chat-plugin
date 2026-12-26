@@ -11,7 +11,7 @@ const {acquire}=require('./weixin-lock');
 const {poll}=require('./weixin-poll');
 const {readAccounts}=require('../lib/weixin-accounts');
 const {readCredential}=require('../lib/credentials');
-const {unknownTracker, ChatStates}=require('../lib/chat-state');
+const {ChatStates}=require('../lib/chat-state');
 const modelCommand=require('../lib/model-command');
 const builtinCommand=require('../lib/builtin-command');
 const REPLIES=require('../shared/replies.json');
@@ -20,7 +20,15 @@ const ROOT=path.join(__dirname,'..');
 // 一个微信账号就是一个机器人：这份账号文件带的是那次扫码得到的 token 和 owner，不
 // 是"一个机器人服务的人名单"。所以这里一个账号建一个轮询、一个会话目录、一个子进程
 // 池；配置里有几个账号就起几个，全都跑在同一个进程、同一个 systemd 单元里。
-function openAccount(entry, {api, abort}) {
+function errorCode(error) {
+  const codes = [];
+  for (const key of ['http','ret','errcode']) {
+    if (Number.isSafeInteger(error?.[key])) codes.push(key+'='+error[key]);
+  }
+  return codes.length ? ' '+codes.join(' ') : '';
+}
+
+function openAccount(entry, {api, abort, number=1}) {
   const account=JSON.parse(readCredential(config.agentDir,entry.account_file));
   if(typeof account.owner!=='string' || !account.owner || !account.token || !account.baseUrl) {
     throw Error(`微信账号文件 ${entry.account_file} 不完整，请在本机终端用 /wx 重新扫码绑定。`);
@@ -53,8 +61,22 @@ function openAccount(entry, {api, abort}) {
     active:chat=>chat.busy||Boolean(chat.pi.pending),
   });
   const stateOf=msg=>states.get(msg.from_user_id);
-  const send=async (msg,text)=>{ for(const chunk of splitText(text)) await api.sendText(account,msg.from_user_id,msg.context_token,chunk,abort.signal); };
-  const unknownAccounts=unknownTracker({log:id=>console.error(`[weixin] 忽略未授权账号 ${id}`)});
+  // Only locally assigned numbers and fixed event labels enter the journal.
+  const ids=new WeakMap();
+  let sequence=0;
+  const log=(event,error)=>console.error('[weixin] bot='+number+' '+event+errorCode(error));
+  const trace=(msg,event,error)=>log('msg='+ids.get(msg)+' '+event,error);
+  const send=async (msg,text)=>{
+    for(const chunk of splitText(text)) {
+      try {
+        await api.sendText(account,msg.from_user_id,msg.context_token,chunk,abort.signal);
+        trace(msg,'send=accepted');
+      } catch (error) {
+        trace(msg,'send=failed',error);
+        throw error;
+      }
+    }
+  };
   const authorized=()=>{
     if(abort.signal.aborted || !readAccounts(readSettings().weixin).some(item=>item.account_file===entry.account_file)) return false;
     const saved=JSON.parse(readCredential(config.agentDir,entry.account_file));
@@ -65,7 +87,7 @@ function openAccount(entry, {api, abort}) {
     chat.busy=true;
     try { return await run(); } finally { chat.busy=false; }
   }
-  const handler=createHandler({users,stateOf,authorized,unknown:unknownAccounts,send,status:async()=>{const {stdout}=await execFileAsync(config.python,[path.join(ROOT,'shared','status.py')],{timeout:10000});return stdout.trim();},ask:(text,msg,turn)=>{
+  const handler=createHandler({users,stateOf,authorized,trace,send,status:async()=>{const {stdout}=await execFileAsync(config.python,[path.join(ROOT,'shared','status.py')],{timeout:10000});return stdout.trim();},ask:(text,msg,turn)=>{
     const chat=stateOf(msg);
     return api.withTyping(account,msg.from_user_id,msg.context_token,abort.signal,()=>
       turn.cancelled || !authorized() ? null : chat.pi.ask(text));
@@ -96,8 +118,15 @@ function openAccount(entry, {api, abort}) {
     owner:account.owner,
     // 收消息、存光标、分发。账号之间唯一的共享是这个进程本身。
     run:()=>poll({account,cursorPath,api,onMessage:async msg=>{
-      if(authorized()) await handler(msg);
-    },abort,log:(message)=>console.error(`[weixin] ${message}`)}),
+      ids.set(msg,++sequence);
+      trace(msg,'received');
+      try {
+        if(!authorized()) return trace(msg,'skip=inactive');
+        await handler(msg);
+      } catch {
+        trace(msg,'dispatch=failed');
+      }
+    },abort,log}),
     close:()=>{try {for(const chat of states.all()) chat.pi.close();} finally {release();}},
   };
 }
@@ -116,7 +145,7 @@ async function main({api: injectedApi, abort: injectedAbort} = {}) {
     // Everything is opened before anything starts listening: an account whose file is
     // missing should stop the service from claiming it is ready, not leave the other
     // accounts half-served with a silent gap.
-    for(const entry of entries) servers.push(openAccount(entry,{api,abort}));
+    for(const entry of entries) servers.push(openAccount(entry,{api,abort,number:servers.length+1}));
   } catch (error) {
     for(const server of servers) server.close();
     console.error(`[weixin] ${error.message}`);

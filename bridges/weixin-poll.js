@@ -40,9 +40,9 @@ async function poll({ account, cursorPath, api, onMessage, abort, log = () => {}
             (batch.msgs != null && (!Array.isArray(batch.msgs) || batch.msgs.some(m=>!m || typeof m!=='object' || Array.isArray(m))))) {
           throw Error('微信批次无效');
         }
-      } catch {
+      } catch (error) {
         if (abort.signal.aborted) break;
-        log('接收失败，5 秒后重试');
+        log('接收失败，5 秒后重试',error);
         await sleep(5000);
         continue;
       }
