@@ -8,6 +8,7 @@ the source for a call cannot tell a live call from a dead one.
 """
 import json
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 
@@ -37,6 +38,21 @@ class SharedSourcesTests(unittest.TestCase):
         catalog = json.loads(read('commands.json'))
         self.assertIn('schedule_pattern', catalog)
         self.assertIn("CATALOG['schedule_pattern']", read(BRIDGE_TELEGRAM))
+
+    def test_turn_timeout_is_shared_and_progress_notices_are_gone(self):
+        self.assertFalse((ROOT / 'shared' / 'progress.json').exists())
+        self.assertFalse((ROOT / 'shared' / 'progress.py').exists())
+        self.assertFalse((ROOT / 'shared' / 'progress.js').exists())
+        timing = json.loads(read('shared/turn-timeout.json'))
+        self.assertGreater(timing['timeout_ms'], 0)
+        sys.path.insert(0, str(ROOT))
+        from shared.turn_timeout import turn_timeout
+        self.assertAlmostEqual(turn_timeout(), timing['timeout_ms'] / 1000)
+        replies = json.loads(read('shared/replies.json'))
+        for key in ('progress_notice', 'progress_remind', 'progress_steps'):
+            self.assertNotIn(key, replies, f'{key} must not remain in shared replies')
+        for key in ('queued', 'queue_full'):
+            self.assertTrue(replies.get(key), f'{key} must remain in shared replies')
 
     def test_status_has_one_implementation(self):
         source = read(BRIDGE_TELEGRAM)

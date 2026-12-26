@@ -8,10 +8,6 @@
 const NOT_HERE = '微信不支持这个命令；可用命令有 /status、/new、/model、/thinking、/name。';
 // A command is a slash followed by letters; "/etc/hosts" is a path.
 const isCommand = text => /^\/[A-Za-z][A-Za-z0-9_-]*(\s|$)/.test(text);
-// WeChat only shows "typing" while the client is in the conversation, so a turn that
-// runs for minutes still looks dead. The same two sentences every other platform
-// sends are started here, where the waiting message is known.
-const {ProgressTurn} = require('../shared/progress.js');
 // WeChat takes 3000 characters per message. Counting in code points keeps an emoji
 // whole: split by UTF-16 units and each half becomes a replacement character on the
 // other side, which is what a chunk boundary landing inside one used to do.
@@ -49,13 +45,9 @@ function createHandler({users = [], ask, send, status, newSession, model, builti
     if (!isCommand(text)) {
       return conversation.enqueue(chat, async turn => {
         if (!authorized()) return trace(msg,'skip=inactive');
-        const progress = new ProgressTurn(note => {
-          if (!turn.cancelled && authorized()) return send(msg, conversation.progress(note, chat.pi?.pending));
-        }).start();
         let answer;
         try { answer = await ask(text, msg, turn); }
         catch { answer = require('../shared/replies.json').backend_down; }
-        finally { progress.stop(); }
         if (turn.cancelled) return trace(msg,'skip=cancelled');
         if (!answer) return trace(msg,'skip=no_answer');
         if (!authorized()) return trace(msg,'skip=inactive');

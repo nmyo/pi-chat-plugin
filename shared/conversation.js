@@ -53,8 +53,4 @@ function split(text, limit, budget = Infinity) {
   return chunks.length ? chunks : [''];
 }
 
-function progress(text, pending) {
-  return text === replies.progress_remind && pending?.steps
-    ? replies.progress_steps.replace('{count}', pending.steps) : text;
-}
-module.exports = {enqueue, stop, split, progress};
+module.exports = {enqueue, stop, split};

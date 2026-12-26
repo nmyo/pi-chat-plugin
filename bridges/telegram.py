@@ -25,7 +25,7 @@ from lib.credential_path import validate_credential_path
 from lib import builtin_command, model_command
 from shared import media, telegram_api, update as pi_update, video
 from shared.child_lifecycle import idle_ms as child_idle_ms
-from shared.progress import ProgressTurn, turn_timeout
+from shared.turn_timeout import turn_timeout
 from shared.status import status_text as system_status
 
 # Configuration is read once at import time, so a host that is not set up yet must
@@ -478,8 +478,6 @@ class Pi:
                 event = json.loads(line)
             except ValueError:
                 continue
-            if event.get('type') == 'tool_execution_end' and not event.get('isError'):
-                self.steps += 1
             if event.get('type') == 'extension_ui_request':
                 if event.get('method') == 'notify':
                     texts.append(event.get('message', ''))
@@ -769,13 +767,10 @@ def receive_locked(kind, value):
 
 
 def ask_with_typing(state, message, images=None):
-    """Run one turn while saying it is alive.
+    """Run one turn while refreshing Telegram's typing indicator.
 
-    The typing indicator is refreshed every few seconds because Telegram clears it,
-    but it only helps while this chat is open on screen: the shared "still running"
-    sentence is what survives a closed laptop or a glance five minutes later. Both
-    are started here, so every path that reaches the model (text, media, quoted
-    media) behaves the same, and the wording and timing live in shared/.
+    The indicator is refreshed every few seconds because Telegram clears it, and
+    no interim text is sent: the user hears back when the answer is ready.
     """
     stop = threading.Event()
     def show_typing():
@@ -788,22 +783,11 @@ def ask_with_typing(state, message, images=None):
                 break
     worker = threading.Thread(target=show_typing, daemon=True)
     worker.start()
-    state.pi.steps = 0
-    def notify(text):
-        if text == REPLIES['progress_remind'] and state.pi.steps:
-            text = reply('progress_steps', count=state.pi.steps)
-        if not state.cancelled.is_set():
-            send_turn(state, text)
-    progress = ProgressTurn(notify).start()
     try:
         if state.revoked.is_set() or not authorized(state.chat_id):
             raise PermissionError('授权已撤销')
         return state.pi.ask(message, images)
     finally:
-        # The note threads must not outlive the turn: a stale "still running" after
-        # the answer is worse than silence, and it would keep this bridge's HTTP
-        # stub alive in a test long after the test ended.
-        progress.stop()
         stop.set()
 
 

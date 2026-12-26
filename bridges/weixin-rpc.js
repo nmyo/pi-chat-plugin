@@ -27,7 +27,6 @@ class WeixinPi {
     readline.createInterface({input:proc.stdout,crlfDelay:Infinity}).on('line', line => {
       let event; try { event=JSON.parse(line); } catch { return; }
       const p=this.pending; if (this.proc!==proc || !p) return;
-      if (event.type==='tool_execution_end' && !event.isError) p.steps=(p.steps||0)+1;
       if (event.type==='extension_ui_request') {
         if (event.method==='notify') { if (event.message) p.text.push(event.message); return; }
         if (!['confirm','select','input','editor'].includes(event.method)) return;
@@ -101,7 +100,7 @@ class WeixinPi {
     if(this.pending) return Promise.resolve(REPLIES.busy);
     if(!this.proc) this.start();
     return new Promise(resolve=>{
-      const timer=setTimeout(()=>{this.finish(REPLIES.turn_timeout);this.close();},require('../shared/progress.json').timeout_ms);
+      const timer=setTimeout(()=>{this.finish(REPLIES.turn_timeout);this.close();},require('../shared/turn-timeout.json').timeout_ms);
       const pending=this.pending={resolve,timer,text:[],errors:false};
       this.proc.stdin.write(JSON.stringify({id:'weixin',type:'prompt',message:text})+'\n',err=>{
         if(err && this.pending===pending) this.close();

@@ -78,7 +78,7 @@ class PackageScript(unittest.TestCase):
             names = bundle.namelist()
         need = ['pi-launch.js', 'bridges/cli.js', 'bridges/qq.js', 'bridges/weixin.js',
                 'bridges/telegram.py', 'bridges/model_sync.py',
-                'shared/progress.json', 'shared/progress.py',
+                'shared/turn-timeout.json', 'shared/turn_timeout.py',
                 'check.sh', 'scripts/package.sh', 'package.json']
         pending = uncommitted()
         missing = [name for name in need if f'pi-chat-plugin/{name}' not in names and name not in pending]

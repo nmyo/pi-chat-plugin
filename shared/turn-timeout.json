@@ -1,0 +1,4 @@
+{
+  "_comment": "How long a turn may run before the bridge stops waiting, in milliseconds. One home for all three platforms.",
+  "timeout_ms": 1800000
+}

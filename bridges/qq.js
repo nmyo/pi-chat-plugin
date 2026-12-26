@@ -83,11 +83,6 @@ const isCommand = text => /^\/[A-Za-z][A-Za-z0-9_-]*$/.test(text.split(/\s+/)[0]
 const conversation = require(path.join(ROOT,'shared','conversation.js'));
 const REPLY_LIMIT = 1500;
 const REPLY_MAX_CHUNKS = 4;
-// A long turn has to say it is still running: QQ has no typing indicator at all, so
-// the only thing the user would otherwise see is the answer, minutes later. The two
-// sentences and their offsets live in shared/ (progress.js, replies.json) so all
-// three platforms say the same thing at the same time.
-const {ProgressTurn} = require(path.join(ROOT, 'shared', 'progress.js'));
 const TRUNCATED = '\n（内容过长，已截断）';
 const fitOne = text => {
   const chars = Array.from(String(text ?? ''));
@@ -278,8 +273,8 @@ async function refreshToken() {
   token = r.access_token; expires = Date.now() + Math.max(0, Number(r.expires_in)-300)*1000; return token;
 }
 // QQ passive replies are bound to the user message that triggered them and are
-// limited in number. Every message keeps its own sequence counter so a progress
-// notice never consumes the task result's last allowed reply.
+// limited in number. Every message keeps its own sequence counter so a later reply
+// never consumes the task result's last allowed reply.
 const replySeq = new Map();
 function nextSeq(msgId) {
   const next = (replySeq.get(msgId) || 0) + 1;
@@ -297,13 +292,13 @@ async function reply(msg, text) {
   // and the same sentence is what the other platform would have said.
   text = text || REPLIES.empty_answer;
 
-  // A progress notice spends one of the four replies this user message
-  // allows, so the answer gets what is left instead of a rejected last chunk.
+  // Earlier replies to this user message spend part of the four allowed, so the
+  // answer gets what is left instead of a rejected last chunk.
   const budget = Math.max(1, REPLY_MAX_CHUNKS - (replySeq.get(msg.id) || 0));
   const chunks = conversation.split(text, REPLY_LIMIT, budget);
-  // The last surviving chunk is trimmed to make room for the notice rather than
-  // appended to: it arrives at the limit already (fitOne would leave it alone), and
-  // a message past the limit is rejected -- taking the notice with it.
+  // The last surviving chunk is trimmed to make room for the truncation marker rather
+  // than appended to: it arrives at the limit already (fitOne would leave it alone),
+  // and a message past the limit is rejected -- taking the marker with it.
   if (chunks.length > budget) {
     chunks.length = budget;
     chunks[budget - 1] = Array.from(chunks[budget - 1])
@@ -374,7 +369,6 @@ class Pi {
     readline.createInterface({input:proc.stdout,crlfDelay:Infinity}).on('line',line=>{
       let e; try { e=JSON.parse(line); } catch { return; }
       const p=this.pending; if (this.proc!==proc || !p) return;
-      if(e.type==='tool_execution_end' && !e.isError) p.steps=(p.steps||0)+1;
       if(e.type==='extension_ui_request') {
         if(this.chat!==owner) {
           if(INTERACTIVE_METHODS.has(e.method)) {
@@ -444,7 +438,7 @@ class Pi {
     if (proc && proc.exitCode === null) { try { if(proc.pid) process.kill(-proc.pid,'SIGKILL'); else proc.kill('SIGKILL'); } catch { console.error('[qq] 无法停止任务，请检查子进程'); } }
   }
   finish(text) {
-    if(this.pending){const p=this.pending;this.pending=null;clearTimeout(p.timer);if(p.progress) p.progress.stop();p.resolve(text);} this.armIdle(); }
+    if(this.pending){const p=this.pending;this.pending=null;clearTimeout(p.timer);p.resolve(text);} this.armIdle(); }
   command(payload) {
     // One non-turn RPC command (/new, /model): the child answers it itself and emits
     // no agent_settled, so the answer event is what ends the wait. `raw` tells the
@@ -484,17 +478,8 @@ class Pi {
     this.clearIdle();
     if (!this.proc || this.proc.exitCode!==null) this.start();
     return new Promise(resolve=>{
-      const timer=setTimeout(()=>{ this.discard(); this.finish(REPLIES.turn_timeout); }, require(path.join(ROOT,'shared','progress.json')).timeout_ms);
-      const p=this.pending={resolve,timer,text:[],errors:[],progress:null};
-      // The waiting message is the one to answer: notices and the answer share its
-      // passive window, and reply() counts them together.
-      const waiting = this.state.activeMessage;
-      if (waiting) {
-        p.progress=new ProgressTurn(text=>{
-          if(this.pending!==p) return;
-          return reply(waiting,conversation.progress(text,p)).catch(()=>console.error('Progress notice failed'));
-        }).start();
-      }
+      const timer=setTimeout(()=>{ this.discard(); this.finish(REPLIES.turn_timeout); }, require(path.join(ROOT,'shared','turn-timeout.json')).timeout_ms);
+      const p=this.pending={resolve,timer,text:[],errors:[]};
       const payload={id:'qq',type:'prompt',message:text};
       // Same shape as the Telegram bridge: an image reaches the model only when it
       // is sent as an `images` block, and only if the model declares image input.
@@ -985,7 +970,6 @@ async function connect() {
           const received = await receiveAttachment(entry.att);
           if (turn.cancelled) return;
           if (!received.path) return reply(d, received.reason);
-          await reply(d, '文件收到了，正在处理。');
           const images = [];
           let videoInfo = null;
           if (mediaKindOf(entry.att.content_type) === 'image') {

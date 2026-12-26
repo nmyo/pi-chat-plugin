@@ -679,40 +679,17 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   const delivered = longChunks.slice(0,3).join('') + longChunks[3].replace(/\n（内容过长，已截断）$/, '');
   assert.ok(longAnswer.startsWith(delivered), 'the kept part is the beginning of the answer, in order');
 
-  // --- a long turn says it is still running -------------------------------
-  // QQ has no typing indicator, so a turn that runs for minutes looked exactly like
-  // a dead bridge: nothing arrived until the answer. The delays are read when the
-  // turn starts, so the test shortens them instead of waiting fifteen seconds.
-  process.env.PI_PROGRESS_MS = '80';
-  process.env.PI_PROGRESS_REMIND_MS = '300';
-  const beforeNotice = replies.length;
-  send('slow-task','跑个长任务'); await new Promise(r=>setTimeout(r,220));
-  let slow = replies.filter(r=>r.msg_id==='slow-task');
-  assert.equal(slow.length, 1, 'one notice while the turn runs: ' + JSON.stringify(replies.slice(beforeNotice)));
-  assert.match(slow[0].content, /正在处理/, 'the notice says the task is running: ' + slow[0].content);
-  await new Promise(r=>setTimeout(r,300));
-  slow = replies.filter(r=>r.msg_id==='slow-task');
-  assert.equal(slow.length, 2, 'a reminder follows while it is still open: ' + JSON.stringify(slow));
+  // --- a long turn sends no progress notices ------------------------------
+  // The user asked to keep only queue notices and hear back when the answer is
+  // ready; the task result is the only reply a long turn may spend.
+  send('slow-task','跑个长任务'); await new Promise(r=>setTimeout(r,400));
+  assert.deepEqual(replies.filter(r=>r.msg_id==='slow-task'), [],
+    'no interim progress message while the turn runs');
   child.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'长任务做完了'}]}})+'\n');
   child.stdout.write(JSON.stringify({type:'agent_settled'})+'\n');
   await new Promise(r=>setTimeout(r,150));
-  slow = replies.filter(r=>r.msg_id==='slow-task');
-  assert.equal(slow[slow.length-1].content, '长任务做完了', 'the answer still arrives last');
-  assert.equal(slow.length, 3, 'no notice after the answer: ' + JSON.stringify(slow));
-  for (let i=0;i<20;i++) await tick();
-
-  process.env.PI_PROGRESS_REMIND_MS = '5000';
-
-  // A notice must not take a slot the answer needs: the platform accepts four
-  // passive replies per user message, and a long answer already uses all four.
-  send('slow-long','讲个长故事'); await new Promise(r=>setTimeout(r,220));
-  assert.ok(replies.some(r=>r.msg_id==='slow-long'), 'the notice is sent before a long answer');
-  child.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'字'.repeat(7000)}]}})+'\n');
-  child.stdout.write(JSON.stringify({type:'agent_settled'})+'\n');
-  await new Promise(r=>setTimeout(r,200));
-  const budgeted = replies.filter(r=>r.msg_id==='slow-long');
-  assert.equal(budgeted.length, 4, 'a notice plus three chunks stays inside the budget: ' + budgeted.length);
-  assert.match(budgeted[budgeted.length-1].content, /（内容过长，已截断）$/, 'the lost tail is still announced');
+  assert.deepEqual(replies.filter(r=>r.msg_id==='slow-task').map(r=>r.content), ['长任务做完了'],
+    'the answer is the only message sent for the turn');
   for (let i=0;i<20;i++) await tick();
   // --- an idle child is handed back instead of staying resident -----------
   // The child exists to answer a message. Between conversations it is only the Pi
@@ -736,9 +713,6 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   child.stdout.write(JSON.stringify({type:'agent_settled'})+String.fromCharCode(10));
   delete process.env.PI_CHILD_IDLE_MS;
   await new Promise(r=>setTimeout(r,60));
-
-  delete process.env.PI_PROGRESS_MS;
-  delete process.env.PI_PROGRESS_REMIND_MS;
 
   child.kill(); console.log('QQ gateway busy regression passed');
 

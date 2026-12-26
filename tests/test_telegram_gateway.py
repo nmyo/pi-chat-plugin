@@ -887,7 +887,7 @@ class TelegramGatewayTests(unittest.TestCase):
                          'a one-way notification gets no reply')
 
     def test_timeout_ends_the_wait(self):
-        with patch.dict('shared.progress._TIMING', timeout_ms=80):
+        with patch.dict('shared.turn_timeout._TIMING', timeout_ms=80):
             gateway = self.gateway()
             FakeProcess.hold = True
             gateway.message(1, 'wait')
@@ -1067,28 +1067,18 @@ class TelegramGatewayTests(unittest.TestCase):
             self.assertIn('typing', actions)
             self.assertIn(42, [body.get('chat_id') for body in gateway.body_of('sendChatAction')])
 
-    # -- progress notices --------------------------------------------------
-    # The typing indicator is cleared by the client every few seconds and is unseen
-    # by a closed laptop, so it cannot answer "is this still working?". The sentence
-    # can, and all three platforms send the same one from shared/.
-    def test_a_long_turn_says_it_is_still_running(self):
-        with patch.dict(os.environ, {'PI_PROGRESS_MS': '50', 'PI_PROGRESS_REMIND_MS': '250'}):
-            gateway = self.gateway()
-            FakeProcess.hold = True
-            gateway.message(1, 'hello')
-            gateway.wait_prompt()
-            gateway.wait_text(REPLIES['progress_notice'])
-            gateway.wait_text(REPLIES['progress_remind'])
-            # The turn still ends with the answer, and the notices are not it.
-            gateway.process().emit({'type': 'agent_settled'})
-            gateway.wait_text(REPLIES['empty_answer'])
-
-    def test_a_finished_turn_does_not_announce_progress(self):
-        with patch.dict(os.environ, {'PI_PROGRESS_MS': '400', 'PI_PROGRESS_REMIND_MS': '800'}):
-            gateway = self.gateway()
-            gateway.message(1, 'hello')
-            gateway.wait_text(REPLIES['empty_answer'])
-            gateway.absent_text(REPLIES['progress_notice'], settle=0.9)
+    # -- no interim progress notices ---------------------------------------
+    def test_a_long_turn_stays_quiet_until_the_answer(self):
+        gateway = self.gateway()
+        FakeProcess.hold = True
+        gateway.message(1, 'hello')
+        gateway.wait_prompt()
+        before = len(gateway.sent)
+        time.sleep(0.5)
+        self.assertEqual(gateway.sent[before:], [], 'no progress message while the turn runs')
+        gateway.process().emit({'type': 'agent_settled'})
+        gateway.wait_text(REPLIES['empty_answer'])
+        self.assertEqual(gateway.sent[before:], [REPLIES['empty_answer']], 'only the answer is sent')
 
     def test_an_unknown_command_is_answered_without_starting_pi(self):
         gateway = self.gateway()
