@@ -1308,6 +1308,53 @@ class TelegramGatewayTests(unittest.TestCase):
         gateway.absent_text('下载并分析')
         self.assertNotIn('getFile', gateway.methods())
 
+    def test_video_frames_are_attached_with_metadata_in_the_prompt(self):
+        gateway = self.gateway()
+
+        def fake_extract(path, outdir):
+            outdir = Path(outdir)
+            outdir.mkdir(parents=True, exist_ok=True)
+            files = []
+            for index in (1, 2):
+                frame = outdir / ('frame-%02d.jpg' % index)
+                frame.write_bytes(b'\xff\xd8\xff\xe0' + b'0' * 32)
+                files.append(str(frame))
+            return {'ok': True, 'frames': files, 'duration': 12.5,
+                    'width': 640, 'height': 360, 'partial': False}
+
+        with patch('shared.video.extract_frames', side_effect=fake_extract):
+            gateway.message(1, video={'file_id': 'v', 'file_size': 2048})
+            gateway.wait_text('下载并分析')
+            gateway.message(2, '处理 看看内容')
+            prompt = gateway.wait_prompt()
+            time.sleep(0.05)
+            self.assertIn('抽取 2 帧', prompt)
+            self.assertIn('12.5', prompt)
+            self.assertIn('640x360', prompt)
+            self.assertIn('[能力]', prompt)
+            self.assertIn('我的要求：看看内容', prompt)
+            images = gateway.process().images[-1]
+            self.assertEqual(len(images), 2, 'both frames must reach Pi')
+            self.assertEqual(images[0]['type'], 'image')
+            self.assertEqual(images[0]['mimeType'], 'image/jpeg')
+            self.assertTrue(images[0]['data'])
+        uploads = Path(gateway.dir) / 'uploads'
+        self.assertEqual(list(uploads.glob('.video-*')), [],
+                         'temporary frame directory must be removed')
+
+    def test_video_without_frames_falls_back_to_path_only_prompt(self):
+        gateway = self.gateway()
+        with patch('shared.video.extract_frames',
+                   return_value={'ok': False, 'frames': [], 'reason': 'tools_missing'}):
+            gateway.message(1, video={'file_id': 'v', 'file_size': 2048})
+            gateway.wait_text('下载并分析')
+            gateway.message(2, '处理')
+            prompt = gateway.wait_prompt()
+            time.sleep(0.05)
+            self.assertIn('无法查看视频画面', prompt)
+            self.assertEqual(len(gateway.process().images[-1]), 0,
+                             'no frames means no images block is sent')
+
     def test_an_image_larger_than_the_solver_cap_is_not_encoded(self):
         """The download cap is not a cap the model accepts.
 

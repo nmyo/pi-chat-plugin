@@ -191,8 +191,8 @@ export default function (pi: ExtensionAPI) {
     // the model then answers by guessing at a picture it never received.
     const sees = Array.isArray(ctx.model?.input) && ctx.model.input.includes("image");
     identity += sees
-      ? `\n[能力] 该模型支持图片输入：收到的图片已随消息提供，可以直接查看，不要说看不到。`
-      : `\n[能力] 该模型只接受文字输入：图片不会送达，看不到就说看不到，绝不猜测图片内容。`;
+      ? `\n[能力] 该模型支持图片输入：收到的图片（含视频抽帧）已随消息提供，可以直接查看，不要说看不到。`
+      : `\n[能力] 该模型只接受文字输入：图片和视频抽帧都不会送达，看不到就说看不到，绝不猜测图片内容。`;
     return { systemPrompt: `${event.systemPrompt}\n\n${identity}` };
   });
   // Fired by /model, model cycling and pi.setModel(); restoring a session does not

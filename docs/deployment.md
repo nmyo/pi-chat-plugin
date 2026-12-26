@@ -7,6 +7,7 @@
 - Linux，使用 systemd 管理进程
 - Python 3.9+
 - Node.js >= 22.19.0，优先使用 Pi 的 `pi-node/current/bin/node`，其次查找 PATH。
+- 可选：`ffmpeg` 和 `ffprobe`，用于从视频抽取画面帧供支持图片的模型查看；未安装时视频仍可下载，但只传路径、无法分析画面。
 - 一个可用的 Pi 安装（`@earendil-works/pi-coding-agent`），且已配置好模型和凭据
 - 按所选平台准备：Telegram bot token，QQ 官方机器人的 AppID/Secret，或可扫码绑定的微信账号。
 

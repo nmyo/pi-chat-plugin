@@ -106,6 +106,19 @@ class QqTextWithAttachment(unittest.TestCase):
         self.assertIn('function imageMime(raw)', QQ)
 
 
+class VideoFramesWiring(unittest.TestCase):
+    def test_telegram_extracts_and_sends_video_frames(self):
+        self.assertIn('video.extract_frames(', TELEGRAM)
+        self.assertIn('images.extend(frames)', TELEGRAM)
+        self.assertIn('frames=video_info', TELEGRAM)
+
+    def test_qq_calls_the_shared_video_script_and_sends_frames(self):
+        self.assertIn("'video.py'", QQ)
+        self.assertIn('extractVideoFrames(', QQ)
+        self.assertIn('images.push(...extracted.images)', QQ)
+        self.assertIn('videoInfo', QQ)
+
+
 class TelegramUsesSharedPrompts(unittest.TestCase):
     def test_confirm_and_unsupported_come_from_the_shared_source(self):
         # The behaviour (the confirmation text actually sent) is asserted in

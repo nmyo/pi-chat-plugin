@@ -118,9 +118,21 @@ const mediaLabel = kind => MEDIA_PROMPTS.kinds[mediaKindOf(kind)].label;
 // bridge so a photo refused on one platform is refused in the same words on the other.
 const mediaTooLargeReason = () => MEDIA_PROMPTS.solver_too_large
   .replace('{mb}', String(MEDIA_PROMPTS.solver_image_mb || 20));
-function mediaPrompt(kind, filePath, caption, handling) {
+function mediaPrompt(kind, filePath, caption, handling, frames) {
   const k = mediaKindOf(kind);
-  let text = MEDIA_PROMPTS.kinds[k].body.split('{path}').join(filePath);
+  let body = MEDIA_PROMPTS.kinds[k].body;
+  let text;
+  if (k === 'video' && frames && Number(frames.frames) > 0) {
+    body = MEDIA_PROMPTS.kinds.video.frames_body || body;
+    text = body
+      .split('{path}').join(filePath)
+      .split('{frames}').join(String(Number(frames.frames) || 0))
+      .split('{duration}').join((Number(frames.duration) || 0).toFixed(1))
+      .split('{width}').join(String(Number(frames.width) || 0))
+      .split('{height}').join(String(Number(frames.height) || 0));
+  } else {
+    text = body.split('{path}').join(filePath);
+  }
   // A caption came with the file; `handling` came after the confirmation. They are
   // different sentences from different messages, so each keeps its own label.
   const c = String(caption || '').trim();
@@ -518,6 +530,59 @@ const uploadsDir = paths.uploadsFor('qq');
 const MAX_MEDIA_BYTES = 5 * 1024 ** 3;
 const SOLVER_IMAGE_BYTES = (MEDIA_PROMPTS.solver_image_mb || 20) * 1024 * 1024;
 const MIN_FREE_BYTES = 2 * 1024 ** 3;
+
+// A video becomes a few JPEG frames, passed exactly like a photo. shared/video.py
+// owns ffmpeg/ffprobe and the limits from media-prompts.json; when tools are
+// missing or the file cannot be decoded this returns no frames and the bridge sends
+// the path-only prompt instead. Frames live in a temporary directory that is removed
+// before the model is asked, so nothing is left behind on a failed turn.
+async function extractVideoFrames(videoPath) {
+  let dir = null;
+  try {
+    fs.mkdirSync(uploadsDir, {recursive: true, mode: 0o700});
+    dir = fs.mkdtempSync(path.join(uploadsDir, '.video-'));
+    const settings = MEDIA_PROMPTS.video_frames || {};
+    const timeoutSeconds = Number(settings.timeout_seconds) || 20;
+    const frameLimit = Number(settings.max_frames) || 6;
+    const {stdout} = await execFileAsync(paths.python,
+      [path.join(ROOT, 'shared', 'video.py'), videoPath, dir],
+      {timeout: (timeoutSeconds + 5) * 1000, maxBuffer: 1024 * 1024});
+    let result = {};
+    try { result = JSON.parse(String(stdout || '').trim()); } catch {}
+    if (!result.ok || !Array.isArray(result.frames) || !result.frames.length) {
+      console.error('Video frames unavailable: ' + (result.reason || 'invalid_output'));
+      return {images: [], info: null};
+    }
+    const root = path.resolve(dir) + path.sep;
+    const images = [];
+    let total = 0;
+    for (const framePath of result.frames.slice(0, frameLimit)) {
+      const resolved = path.resolve(String(framePath));
+      if (!resolved.startsWith(root)) continue;
+      let raw;
+      try { raw = fs.readFileSync(resolved); } catch { continue; }
+      if (!raw.length || raw.length > SOLVER_IMAGE_BYTES) continue;
+      total += raw.length;
+      if (total > SOLVER_IMAGE_BYTES * frameLimit) break;
+      images.push({type: 'image', data: raw.toString('base64'), mimeType: imageMime(raw)});
+    }
+    if (!images.length) return {images: [], info: null};
+    return {
+      images,
+      info: {
+        frames: images.length,
+        duration: Number(result.duration) || 0,
+        width: Number(result.width) || 0,
+        height: Number(result.height) || 0,
+      },
+    };
+  } catch (err) {
+    console.error('Video frame extraction failed: ' + (err && err.code ? err.code : 'error'));
+    return {images: [], info: null};
+  } finally {
+    if (dir) { try { fs.rmSync(dir, {recursive: true, force: true}); } catch {} }
+  }
+}
 // An attachment is only downloaded after the user asks for it. Each chat keeps its
 // own offers: one shared map let anybody in the whitelist download a file that was
 // sent to somebody else.
@@ -922,6 +987,7 @@ async function connect() {
           if (!received.path) return reply(d, received.reason);
           await reply(d, '文件收到了，正在处理。');
           const images = [];
+          let videoInfo = null;
           if (mediaKindOf(entry.att.content_type) === 'image') {
             // The download cap is not a cap the model accepts. Anything above the
             // shared limit is left as a path on disk and named as too large, rather
@@ -939,6 +1005,11 @@ async function connect() {
             } catch (err) {
               console.error('Image encode failed: ' + (err && err.code ? err.code : 'error'));
             }
+          } else if (mediaKindOf(entry.att.content_type) === 'video') {
+            const extracted = await extractVideoFrames(received.path);
+            images.push(...extracted.images);
+            videoInfo = extracted.info;
+            if (turn.cancelled) return;
           }
           try {
             // The caption is part of the prompt: it is the user's real question, and
@@ -946,7 +1017,7 @@ async function connect() {
             if(turn.cancelled || !sameBot(loadStartupConfig())) return;
             state.activeMessage=d;
             const answer=await state.child.ask(
-              mediaPrompt(entry.att.content_type, received.path, entry.caption, confirmation.handling),
+              mediaPrompt(entry.att.content_type, received.path, entry.caption, confirmation.handling, videoInfo),
               images);
             if(!turn.cancelled) await reply(d,answer);
           } catch {

@@ -41,16 +41,37 @@ def label_of(kind):
     return PROMPTS['kinds'][kind_of(kind)]['label']
 
 
-def media_prompt(kind, path, *, caption=None, handling=None):
+def media_prompt(kind, path, *, caption=None, handling=None, frames=None):
     """What to say about a received attachment.
 
     `caption` is the text the user sent *with* the file, and `handling` is what they
     asked for *after confirming* the download. They are different sentences from
     different messages, so each keeps its own label; merging them would present one
     as the other. Dropping either silently answers something the user never asked.
+
+    `frames` is the metadata returned after extracting video frames
+    ({'frames', 'duration', 'width', 'height'}). When present, the video prompt says
+    frames were attached and defers to [能力], exactly like the image prompt; when
+    absent, the path-only prompt says frames could not be extracted.
     """
     kind = kind_of(kind)
-    text = PROMPTS['kinds'][kind]['body'].format(path=path)
+    body = PROMPTS['kinds'][kind]['body']
+    if kind == 'video' and frames:
+        try:
+            frame_count = int(frames.get('frames') or 0)
+            duration = float(frames.get('duration') or 0)
+            width = int(frames.get('width') or 0)
+            height = int(frames.get('height') or 0)
+        except (TypeError, ValueError, AttributeError):
+            frame_count = 0
+        if frame_count > 0:
+            body = PROMPTS['kinds']['video'].get('frames_body') or body
+            text = body.format(path=path, frames=frame_count, duration='%.1f' % duration,
+                               width=width, height=height)
+        else:
+            text = body.format(path=path)
+    else:
+        text = body.format(path=path)
     caption = (caption or '').strip()
     if caption:
         text += '\n' + PROMPTS['caption_label'] + caption
@@ -121,6 +142,8 @@ def parse_confirmation(text):
 # data file so both bridges and both languages read the same number.
 SOLVER_IMAGE_BYTES = PROMPTS['solver_image_mb'] * 1024 * 1024
 SOLVER_IMAGE_MB = PROMPTS['solver_image_mb']
+VIDEO_FRAMES = dict({'max_frames': 6, 'max_width': 960, 'timeout_seconds': 20})
+VIDEO_FRAMES.update(PROMPTS.get('video_frames') or {})
 
 
 def too_large_to_solve(size):

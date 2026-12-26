@@ -10,6 +10,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
@@ -22,7 +23,7 @@ from lib.config import config, read_settings
 from lib.access import grant, revoke
 from lib.credential_path import validate_credential_path
 from lib import builtin_command, model_command
-from shared import media, telegram_api, update as pi_update
+from shared import media, telegram_api, update as pi_update, video
 from shared.child_lifecycle import idle_ms as child_idle_ms
 from shared.progress import ProgressTurn, turn_timeout
 from shared.status import status_text as system_status
@@ -604,6 +605,43 @@ def file_size_of(kind, value):
     return (value or {}).get('file_size', 0) or 0
 
 
+def video_frames(path):
+    """Extract frames from a received video -> (images, info), empty on failure.
+
+    Frames are read into memory and the temporary directory is removed before the
+    model is asked, so a rejected or failed turn leaves no frames behind. Extraction
+    is best-effort: if ffmpeg/ffprobe are missing or the file cannot be decoded, the
+    caller sends the path-only prompt instead of failing the conversation.
+    """
+    directory = None
+    try:
+        UPLOAD_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+        directory = tempfile.mkdtemp(prefix='.video-', dir=str(UPLOAD_DIR))
+        result = video.extract_frames(path, directory)
+        if not result.get('ok') or not result.get('frames'):
+            logging.warning('Video frames unavailable (%s)', result.get('reason', 'failed'))
+            return [], None
+        images = []
+        for frame in result['frames']:
+            raw = Path(frame).read_bytes()
+            if len(raw) > media.SOLVER_IMAGE_BYTES:
+                continue
+            images.append({'type': 'image',
+                           'data': base64.b64encode(raw).decode(),
+                           'mimeType': media.image_mime(raw)})
+        if not images:
+            return [], None
+        info = {'frames': len(images), 'duration': result.get('duration', 0),
+                'width': result.get('width', 0), 'height': result.get('height', 0)}
+        return images, info
+    except Exception as exc:
+        logging.warning('Video frame extraction failed (%s)', type(exc).__name__)
+        return [], None
+    finally:
+        if directory:
+            shutil.rmtree(directory, ignore_errors=True)
+
+
 def handle_media(state, kind, value, caption=None, handling=None):
     try:
         path, reason = receive_media(kind, value)
@@ -613,6 +651,7 @@ def handle_media(state, kind, value, caption=None, handling=None):
             send_turn(state, reason)
             return
         images = []
+        video_info = None
         if media.kind_of(kind) == 'image':
             # An attachment may be up to 20MB, but that is the download cap, not a
             # cap the model accepts. Anything above the shared limit is described
@@ -632,8 +671,16 @@ def handle_media(state, kind, value, caption=None, handling=None):
                                'mimeType': media.image_mime(raw)})
             except Exception as exc:
                 logging.warning('Image encode failed (%s)', type(exc).__name__)
+        elif media.kind_of(kind) == 'video':
+            frames, video_info = video_frames(path)
+            images.extend(frames)
+            if state.cancelled.is_set():
+                return
         answer = ask_with_typing(
-            state, media.media_prompt(kind, path, caption=caption, handling=handling), images)
+            state,
+            media.media_prompt(kind, path, caption=caption, handling=handling,
+                               frames=video_info),
+            images)
         if answer and not state.cancelled.is_set():
             send_turn(state, answer)
     finally:
@@ -687,7 +734,6 @@ def receive_locked(kind, value):
                                 1024 ** 3 - used)
     if budget <= 0 or budget < size:
         return None, reply('disk_full')
-    import tempfile
     target = None
     try:
         if not re.fullmatch(r'\.[A-Za-z0-9]{1,12}', suffix):

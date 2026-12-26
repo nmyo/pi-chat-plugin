@@ -91,6 +91,7 @@ Node.js 最低版本为 22.19.0。默认跟随 Pi 的 `pi-node/current/bin/node`
 - 「处理」后面必须跟空白、分隔符、8 位确认码或行尾，所以「处理一下这个表格」仍然是一个普通任务，不会被当成确认。
 - 单文件上限：Telegram **20MB**（Bot API `getFile` 的硬限制），QQ 5GB（走自己的 HTTP 直链）。
 - **图片另有 20MB 上限**（`shared/media-prompts.json` 的 `solver_image_mb`），两个平台相同。文件可以大，因为模型只拿到路径；图片不行，桥接会把整张图 base64 塞进一次 RPC 请求。QQ 的 5GB 附件闸若也用在图片上，一张满额图片会分配出约 6.7GB 的字符串并把服务打死。超限时只报一行原因，不编码、不送模型。测试：`tests/test_media.py` 断言 `solver_image_mb` 是 20 且不大于 Telegram 的下载上限；`tests/test_telegram_gateway.py::test_an_image_larger_than_the_solver_cap_is_not_encoded` 与 `tests/test_qq_gateway.js` 的 `img-huge` 段驱动真实处理器，断言超限图片**不进** RPC 请求且回复点名 20MB。
+- **视频抽帧**：确认下载后，桥接调用 `shared/video.py`，用 ffmpeg/ffprobe 按时间顺序均匀抽取最多 6 帧（总时限 20 秒，每帧宽度不超过 960，配置在 `shared/media-prompts.json` 的 `video_frames`），编码为 JPEG 放进 `images`，与图片一样交给模型；提示词写入视频时长、分辨率、帧数并让能力判断交给 `[能力]`。ffmpeg/ffprobe 缺失、探测失败、解码失败或超时时，退回只传路径的提示词，明确说明看不到画面且禁止猜测内容，不发送 `images`。抽出的临时帧目录在发送前删除。测试：`tests/test_video.py`（抽帧数量、宽度上限、超时、坏帧、缺失工具）、`tests/test_media.py`、`tests/test_media_wiring.py`、`tests/test_telegram_gateway.py::test_video_frames_are_attached_with_metadata_in_the_prompt`、`test_video_without_frames_falls_back_to_path_only_prompt` 与 `tests/test_qq_gateway.js` 的 `vid-take`/`vid-fallback` 段。
 
 - 超限在**下载前**拒绝，并用上报的大小判断。旧版本先调 `getFile`，靠异常发现超限，于是 20MB～5GB 的文件被正常受理、发确认码、用户回复后才失败。
 - 磁盘剩余低于 2GB 拒绝接收。剩余空间按**文件落地的那块盘**算，不是根分区：上传目录可能单独挂载，这时根盘的余量说明不了这次下载装不装得下；两个平台共享上传目录锁，按实际字节限制写盘，查不到容量就拒绝。只用 HTTPS 和独占随机文件，异常中断清理本次文件。测试：`tests/test_telegram_gateway.py::test_the_free_space_check_looks_at_the_downloads_filesystem`（上传盘设为 0 字节、根盘充足时必须拒绝）、`tests/test_qq_gateway.js` 的「一次上传只查一次剩余空间」。
@@ -100,23 +101,23 @@ Node.js 最低版本为 22.19.0。默认跟随 Pi 的 `pi-node/current/bin/node`
 
 **图文并存**：Telegram 的 `caption`、QQ 的图文同条消息都保留，不作为互斥分支。
 
-**测试**：`tests/test_media.py`（文案与 MIME 嗅探）、`tests/test_media_wiring.py`（两桥接共用文案）、`tests/test_telegram_gateway.py::test_an_oversized_file_is_refused_before_getFile`。
+**测试**：`tests/test_media.py`（文案与 MIME 嗅探）、`tests/test_media_wiring.py`（两桥接共用文案与视频抽帧接线）、`tests/test_video.py`（抽帧与回退）、`tests/test_telegram_gateway.py::test_an_oversized_file_is_refused_before_getFile`。
 
 ---
 
-## 4. 图片能否进入模型
+## 4. 图片和视频帧能否进入模型
 
 **触发**：完成第 3 节的下载后。
 
-**行为**：图片以 `{type:'image', data:<base64>, mimeType}` 放进 RPC 的 `images` 字段。
+**行为**：图片和视频抽出的帧都以 `{type:'image', data:<base64>, mimeType}` 放进 RPC 的 `images` 字段。
 
 **边界**：
 - **取决于模型能力**：`models.json` 里该模型声明 `"input": ["text", "image"]` 才送图。桥接不读凭据文件，判断在 `extensions/session-manager.ts` 里做，每轮把 `[能力]` 写进系统提示词。
 - MIME 靠**魔数嗅探**，不信上报类型。QQ 只报 `image` 没有子类型，PNG 被标成 `image/jpeg` 会被拒或读错。
 - Pi 自身对超过 2000×2000 或 4.5MB 的图会缩放；**无法缩放时静默丢弃**并留下 `[Image omitted: ...]`。
-- 媒体提示词只说「不要编造内容」，能力判断**交给 `[能力]`**。旧版本另写一句「当前模型不一定能读取图片」，与 `[能力]` 直接矛盾，模型据近的那条否认自己能看图。
+- 媒体提示词只说「不要编造内容」，能力判断**交给 `[能力]`**。旧版本另写一句「当前模型不一定能读取图片」，与 `[能力]` 直接矛盾，模型据近的那条否认自己能看图。视频帧同理：支持图片输入的模型能看帧，只接受文字的模型不会收到帧（桥接仍会送达 `images` 字段，由 Pi 按模型能力处理；提示词告知模型以 `[能力]` 为准）。
 
-**测试**：`tests/test_model_capability.mjs`、`tests/test_media.py::test_photo_defers_vision_to_the_capability_line`、`test_image_prompt_never_tells_the_model_it_cannot_see`。
+**测试**：`tests/test_model_capability.mjs`、`tests/test_media.py::test_photo_defers_vision_to_the_capability_line`、`test_image_prompt_never_tells_the_model_it_cannot_see`、`test_video_with_frames_uses_metadata_and_defers_vision`。
 
 ---
 
@@ -338,7 +339,7 @@ Node.js 最低版本为 22.19.0。默认跟随 Pi 的 `pi-node/current/bin/node`
 
 写在这里是为了不再被反复问起，也避免有人以为坏了：
 
-- 视频抽帧、音频转写：没有该能力，提示词明确禁止描述其内容。
+- 音频转写：没有该能力，提示词明确禁止猜测或复述其内容。
 - QQ 引用消息解析、微信附件和微信提醒。
 - 同平台用户之间的系统级隔离。不同会话仍共享平台 worker 的权限。
 

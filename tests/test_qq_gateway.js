@@ -100,6 +100,7 @@ const PNG = Buffer.concat([
 // bytes. `oversizedImage` switches the response to a real 21MB body, because the
 // cap is enforced on the downloaded file's size, not on the declared one.
 let oversizedImage = false;
+let videoFallback = false;
 let failUpdateNotice = false;
 let failActive = false;
 let tokenCalls = 0, failToken = false;
@@ -129,6 +130,21 @@ function execFile(file, args, options, callback) {
   execCalls.push({file, args});
   let stdout = '';
   if (String(args[0] || '').endsWith('update.py')) stdout = JSON.stringify(updateVerdict) + '\n';
+  if (String(args[0] || '').endsWith('video.py')) {
+    if (videoFallback) {
+      stdout = JSON.stringify({ok:false, frames:[], reason:'probe_failed'});
+    } else {
+      const outdir = String(args[2] || '');
+      const frames = [];
+      for (const index of [1, 2]) {
+        const target = path.join(outdir, `frame-0${index}.jpg`);
+        fs.mkdirSync(outdir, {recursive:true});
+        fs.writeFileSync(target, Buffer.concat([Buffer.from([0xff,0xd8,0xff,0xe0]), Buffer.alloc(32)]));
+        frames.push(target);
+      }
+      stdout = JSON.stringify({ok:true, frames, duration:12.5, width:640, height:360, partial:false});
+    }
+  }
   callback(null, {stdout, stderr: ''});
 }
 // The bridge logs a refused UI request to stderr; capture it so a test can assert
@@ -420,6 +436,47 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   assert.deepEqual(statfsCalls, [downloadsDir], '目录已存在时查的就是它自己');
   child.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'收到。'}]}})+String.fromCharCode(10));
   child.stdout.write(JSON.stringify({type:'agent_settled'})+String.fromCharCode(10)); await new Promise(r=>setTimeout(r,80));
+
+  // --- video frames reach the model like images ---------------------------
+  // A video is sampled into a handful of JPEG frames; a vision model receives
+  // them in the same images block as a photo. When tools are missing, the
+  // path-only wording is used and nothing is attached.
+  await clearPending();
+  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'vid-take',content:'看看这段',attachments:[{url:'https://example.invalid/download/clip.mp4',size:2048,content_type:'video/mp4',filename:'clip.mp4'}],author:{user_openid:'owner'}}});
+  await new Promise(r=>setTimeout(r,80));
+  const vidAsk = replies.find(r=>r.msg_id==='vid-take');
+  assert.ok(vidAsk && vidAsk.content.includes('收到视频'), 'video asks with the video wording: ' + (vidAsk && vidAsk.content));
+  const beforeVideo = newInputFor(child).length;
+  send('vid-go','处理');
+  await new Promise(r=>setTimeout(r,350));
+  const sentVideo = JSON.parse(newInputFor(child).slice(beforeVideo).trim().split('\n').filter(Boolean).pop() || '{}');
+  assert.strictEqual(sentVideo.type, 'prompt', 'video is sent as a prompt');
+  assert.ok(Array.isArray(sentVideo.images) && sentVideo.images.length === 2,
+    'video frames reach Pi as images: ' + JSON.stringify(sentVideo).slice(0, 200));
+  assert.strictEqual(sentVideo.images[0].mimeType, 'image/jpeg', 'frames are JPEG');
+  assert.strictEqual(Buffer.from(sentVideo.images[0].data, 'base64').subarray(0, 3).toString('hex'), 'ffd8ff');
+  assert.ok(/抽取 2 帧/.test(sentVideo.message), 'prompt names the frame count: ' + sentVideo.message);
+  assert.ok(/12.5 秒/.test(sentVideo.message) && /640x360/.test(sentVideo.message), 'prompt includes video metadata');
+  assert.ok(/\[能力\]/.test(sentVideo.message), 'prompt defers capability to the session line');
+  const videoDirs = fs.readdirSync(downloadsDir, {withFileTypes:true}).filter(e=>e.name.startsWith('.video-'));
+  assert.equal(videoDirs.length, 0, 'temporary frame directory is removed after sending');
+  child.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'看到了。'}]}})+'\n');
+  child.stdout.write(JSON.stringify({type:'agent_settled'})+String.fromCharCode(10));
+  await new Promise(r=>setTimeout(r,100));
+  await clearPending();
+  videoFallback = true;
+  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'vid-fallback',content:'',attachments:[{url:'https://example.invalid/download/bad.mp4',size:2048,content_type:'video/mp4'}],author:{user_openid:'owner'}}});
+  await new Promise(r=>setTimeout(r,80));
+  send('vid-fallback-go','处理');
+  await new Promise(r=>setTimeout(r,300));
+  const fallbackPayload = JSON.parse(newInputFor(child).trim().split('\n').filter(Boolean).pop() || '{}');
+  videoFallback = false;
+  assert.ok(!Array.isArray(fallbackPayload.images) || fallbackPayload.images.length === 0,
+    'a failed extraction sends no images');
+  assert.ok(/无法查看视频画面/.test(fallbackPayload.message || ''), 'fallback says frames are unavailable');
+  child.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'看不到。'}]}})+'\n');
+  child.stdout.write(JSON.stringify({type:'agent_settled'})+String.fromCharCode(10));
+  await new Promise(r=>setTimeout(r,100));
 
   // --- the instruction after the code reaches the model -------------------
   // "处理 e9f7265a，提取出兑换码" used to match nothing: the branch required the

@@ -60,6 +60,27 @@ class PromptWording(unittest.TestCase):
         self.assertIn('无法查看视频画面', text)
         self.assertIn('不要描述视频内容', text)
 
+    def test_video_with_frames_uses_metadata_and_defers_vision(self):
+        text = media.media_prompt('video', '/tmp/a.mp4',
+                                  frames={'frames': 4, 'duration': 12.3,
+                                          'width': 640, 'height': 360})
+        self.assertIn('/tmp/a.mp4', text)
+        self.assertIn('12.3', text)
+        self.assertIn('640x360', text)
+        self.assertIn('抽取 4 帧', text)
+        self.assertIn('随本条消息提供', text)
+        self.assertIn('[能力]', text)
+        self.assertNotIn('无法查看视频画面', text,
+                         'frames were attached, so the fallback denial must not be sent')
+        self.assertIn('没有音频转写能力', text)
+
+    def test_video_with_zero_frames_falls_back_to_path_only(self):
+        text = media.media_prompt('video', '/tmp/a.mp4',
+                                  frames={'frames': 0, 'duration': 12.3,
+                                          'width': 640, 'height': 360})
+        self.assertIn('无法查看视频画面', text)
+        self.assertNotIn('抽取 0 帧', text)
+
     def test_audio_forbids_guessing_content(self):
         text = media.media_prompt('audio', '/tmp/a.ogg')
         self.assertIn('无法收听音频', text)
@@ -122,6 +143,12 @@ class SolverLimit(unittest.TestCase):
         that weaker test while still taking the service down.
         """
         self.assertEqual(PROMPTS['solver_image_mb'], 20)
+
+    def test_video_frames_limits_live_in_the_shared_data_file(self):
+        settings = PROMPTS['video_frames']
+        self.assertEqual(settings['max_frames'], 6)
+        self.assertEqual(settings['max_width'], 960)
+        self.assertEqual(settings['timeout_seconds'], 20)
 
     def test_the_cap_is_below_telegram_so_neither_platform_is_the_odd_one_out(self):
         telegram = (Path(__file__).resolve().parent.parent / 'bridges' / 'telegram.py').read_text(encoding='utf-8')

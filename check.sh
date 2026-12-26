@@ -44,7 +44,7 @@ sh -n scripts/check-release-tag.sh
   tests.test_telegram_gateway tests.test_telegram_multi tests.test_telegram_logging tests.test_pi_launch \
   tests.test_model_switch tests.test_model_command tests.test_model_sync tests.test_builtin_command tests.test_shared_modules \
   tests.test_command_catalog tests.test_purge_stale_model_claims \
-  tests.test_media tests.test_media_wiring tests.test_retention \
+  tests.test_media tests.test_media_wiring tests.test_video tests.test_retention \
   tests.test_bridge_env tests.test_config_parity tests.test_telegram_api tests.test_notify \
   tests.test_cli tests.test_supervisor tests.test_features_doc tests.test_status_check \
   tests.test_reply_wording tests.test_no_missing_imports tests.test_startup_config tests.test_path_defaults tests.test_cli_agent tests.test_agent_setup_doc \
