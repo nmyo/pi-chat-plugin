@@ -63,7 +63,7 @@ Node.js 最低版本为 22.19.0。默认跟随 Pi 的 `pi-node/current/bin/node`
 - 只 Telegram 生效。QQ 的 C2C 消息没有引用概念。
 - 无引用时**原文原样送出**，不加任何装饰。
 - 被引用的是媒体时，附上类型（「一张图片」），**不下载、不猜内容**——下载需用户确认，猜测就是编造。
-- 引用媒体 + 提问：媒体被**提升为当前消息的附件**，走第 3 节的确认下载流程。旧版本把它降级成「一张图片」四个字，模型被告知有图却拿不到图。
+- 引用媒体 + 提问：媒体被**提升为当前消息的附件**，走第 3 节的附件处理流程（小文件直接下载，大文件确认后下载）。旧版本把它降级成「一张图片」四个字，模型被告知有图却拿不到图。
 
 **测试**：`tests/test_telegram_gateway.py::test_replying_to_a_photo_offers_that_photo_for_download`、`test_a_quoted_photo_is_offered_for_download_not_just_named`、`test_the_quoted_message_reaches_the_model`、`test_a_message_without_a_quote_is_unchanged`。
 
@@ -73,22 +73,22 @@ Node.js 最低版本为 22.19.0。默认跟随 Pi 的 `pi-node/current/bin/node`
 
 **触发**：发附件，可带附言。QQ 忙碌时确认已有附件会提示稍后再试，并保留尚未过期的附件供重试。
 
-**行为**：先询问再下载。桥接提示附件类型和大小，用户确认后才下载：
+**行为**：小附件直接下载并分析；超过阈值（`shared/media-prompts.json` 的 `confirm_over_mb`，默认 **10MB**）才询问。桥接提示附件类型和大小，用户回复 `y` 确认后才下载：
 
 ```
-收到图片（约 1.2 MB）。你的附言：……
-回复“处理”下载并分析，或回复“否”不保存。
+收到图片（约 12.0 MB）。你的附言：……
+回复 y 同意下载并分析，或 n 否不保存。
 ```
 
 **边界**：
-- 确认有效期 5 分钟，单次使用。单个附件回复 `处理` 或 `否`，无需抄写内部确认码。
-- 多个待处理附件按发送顺序编号。回复 `处理` 查看列表，再用 `处理 1` 等指定，桥接不会自动选择。
-- **确认后面可以直接写要求**：`处理 提取兑换码`，或 `处理 2 提取兑换码`。要求会被单独标注成「我的要求：」交给模型，与随文件发的附言（「你的附言：」）分开——它们是两条不同消息里的话。
-- 有待处理附件时，回复 `否` 会移除待处理条目，之后不能再下载该附件。
-- 「处理」后面必须跟空白、分隔符、8 位确认码或行尾，所以「处理一下这个表格」仍然是一个普通任务，不会被当成确认。
+- 确认有效期 5 分钟，单次使用。单个附件回复 `y`（或 `yes`、`同意`、`是`、`处理`）确认，`n`（或 `否`、`不`、`忽略`、`no`）拒绝，无需抄写内部确认码。
+- 多个待处理附件按发送顺序编号。回复 `y` 查看列表，再用 `y 1` 等指定，桥接不会自动选择。
+- **确认后面可以直接写要求**：`y 提取兑换码`，或 `y 2 提取兑换码`。要求会被单独标注成「我的要求：」交给模型，与随文件发的附言（「你的附言：」）分开——它们是两条不同消息里的话。
+- 有待处理附件时，回复 `n` 会移除待处理条目，之后不能再下载该附件。
+- 确认词后面必须跟空白、分隔符、8 位确认码或行尾，所以「处理一下这个表格」仍然是一个普通任务，不会被当成确认。
 - 单文件上限：Telegram **20MB**（Bot API `getFile` 的硬限制），QQ 5GB（走自己的 HTTP 直链）。
 - **图片另有 20MB 上限**（`shared/media-prompts.json` 的 `solver_image_mb`），两个平台相同。文件可以大，因为模型只拿到路径；图片不行，桥接会把整张图 base64 塞进一次 RPC 请求。QQ 的 5GB 附件闸若也用在图片上，一张满额图片会分配出约 6.7GB 的字符串并把服务打死。超限时只报一行原因，不编码、不送模型。测试：`tests/test_media.py` 断言 `solver_image_mb` 是 20 且不大于 Telegram 的下载上限；`tests/test_telegram_gateway.py::test_an_image_larger_than_the_solver_cap_is_not_encoded` 与 `tests/test_qq_gateway.js` 的 `img-huge` 段驱动真实处理器，断言超限图片**不进** RPC 请求且回复点名 20MB。
-- **视频抽帧**：确认下载后，桥接调用 `shared/video.py`，用 ffmpeg/ffprobe 按时间顺序均匀抽取最多 6 帧（总时限 20 秒，每帧宽度不超过 960，配置在 `shared/media-prompts.json` 的 `video_frames`），编码为 JPEG 放进 `images`，与图片一样交给模型；提示词写入视频时长、分辨率、帧数并让能力判断交给 `[能力]`。ffmpeg/ffprobe 缺失、探测失败、解码失败或超时时，退回只传路径的提示词，明确说明看不到画面且禁止猜测内容，不发送 `images`。抽出的临时帧目录在发送前删除。测试：`tests/test_video.py`（抽帧数量、宽度上限、超时、坏帧、缺失工具）、`tests/test_media.py`、`tests/test_media_wiring.py`、`tests/test_telegram_gateway.py::test_video_frames_are_attached_with_metadata_in_the_prompt`、`test_video_without_frames_falls_back_to_path_only_prompt` 与 `tests/test_qq_gateway.js` 的 `vid-take`/`vid-fallback` 段。
+- **视频抽帧**：文件下载后，桥接调用 `shared/video.py`，用 ffmpeg/ffprobe 按时间顺序均匀抽取最多 6 帧（总时限 20 秒，每帧宽度不超过 960，配置在 `shared/media-prompts.json` 的 `video_frames`），编码为 JPEG 放进 `images`，与图片一样交给模型；提示词写入视频时长、分辨率、帧数并让能力判断交给 `[能力]`。ffmpeg/ffprobe 缺失、探测失败、解码失败或超时时，退回只传路径的提示词，明确说明看不到画面且禁止猜测内容，不发送 `images`。抽出的临时帧目录在发送前删除。测试：`tests/test_video.py`（抽帧数量、宽度上限、超时、坏帧、缺失工具）、`tests/test_media.py`、`tests/test_media_wiring.py`、`tests/test_telegram_gateway.py::test_video_frames_are_attached_with_metadata_in_the_prompt`、`test_video_without_frames_falls_back_to_path_only_prompt` 与 `tests/test_qq_gateway.js` 的 `vid-take`/`vid-fallback` 段。
 
 - 超限在**下载前**拒绝，并用上报的大小判断。旧版本先调 `getFile`，靠异常发现超限，于是 20MB～5GB 的文件被正常受理、发确认码、用户回复后才失败。
 - 磁盘剩余低于 2GB 拒绝接收。剩余空间按**文件落地的那块盘**算，不是根分区：上传目录可能单独挂载，这时根盘的余量说明不了这次下载装不装得下；两个平台共享上传目录锁，按实际字节限制写盘，查不到容量就拒绝。只用 HTTPS 和独占随机文件，异常中断清理本次文件。测试：`tests/test_telegram_gateway.py::test_the_free_space_check_looks_at_the_downloads_filesystem`（上传盘设为 0 字节、根盘充足时必须拒绝）、`tests/test_qq_gateway.js` 的「一次上传只查一次剩余空间」。

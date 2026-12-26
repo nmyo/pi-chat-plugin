@@ -86,7 +86,7 @@ def media_prompt(kind, path, *, caption=None, handling=None, frames=None):
 # matched loosely rather than as a whole-message equality: a trailing instruction
 # used to make the message fall through to the model as an ordinary task, with no
 # image in it, so the model hunted for a file named after the code and apologised.
-CONFIRM_WORDS = ('处理', '處理')
+CONFIRM_WORDS = ('处理', '處理', '同意', 'yes', 'y', '是')
 # Neither a code nor a number is required: with one attachment waiting, "处理" is
 # the whole vocabulary. A leading eight-hex token is still read as a code (it is
 # what the bridges key their pending map by) and a small number as the position
@@ -95,11 +95,12 @@ CONFIRM_WORDS = ('处理', '處理')
 CONFIRM_PATTERN = re.compile(
     r'^\s*(?:' + '|'.join(CONFIRM_WORDS) + r')'
     # A boundary after the word, so "处理一下这个表格" stays an ordinary task
-    # instead of being read as "confirm and then do 一下这个表格".
+    # instead of being read as "confirm and then do 一下这个表格". Case-insensitive
+    # so "Y" and "Yes" work as well as the lowercase shown in the prompt.
     r'(?=[\s:：,，]|$)'
     r'\s*[:：,，]?\s*'
     r'(?:(?P<code>[0-9a-fA-F]{8}|[0-9]{1,2})\s*)?'
-    r'(?:[，,。.、:：\-—]\s*)?(?P<rest>[\s\S]*)$')
+    r'(?:[，,。.、:：\-—]\s*)?(?P<rest>[\s\S]*)$', re.IGNORECASE)
 
 
 DECLINE_WORDS = tuple(PROMPTS['decline_words'])
@@ -142,6 +143,17 @@ def parse_confirmation(text):
 # data file so both bridges and both languages read the same number.
 SOLVER_IMAGE_BYTES = PROMPTS['solver_image_mb'] * 1024 * 1024
 SOLVER_IMAGE_MB = PROMPTS['solver_image_mb']
+CONFIRM_OVER_BYTES = PROMPTS['confirm_over_mb'] * 1024 * 1024
+CONFIRM_OVER_MB = PROMPTS['confirm_over_mb']
+
+
+def needs_confirmation(size):
+    """Whether an attachment is large enough to ask before downloading.
+
+    Small attachments are downloaded and analysed directly. Asking about every
+    tiny image made the user approve what they had just intentionally sent.
+    """
+    return bool(size and size > CONFIRM_OVER_BYTES)
 VIDEO_FRAMES = dict({'max_frames': 6, 'max_width': 960, 'timeout_seconds': 20})
 VIDEO_FRAMES.update(PROMPTS.get('video_frames') or {})
 

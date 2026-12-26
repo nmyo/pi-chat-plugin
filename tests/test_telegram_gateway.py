@@ -55,6 +55,8 @@ class StopGateway(BaseException):
 PNG_BYTES = bytes.fromhex(
     '89504e470d0a1a0a0000000d49484452000000010000000108020000009077'
     '3df70000000c4944415408d763f8cfc0000003010100' '18dd8db0' '0000000049454e44ae426082')
+# Above the shared confirm_over_mb threshold: confirmation tests use a large file.
+BIG = 11 * 1024 * 1024
 
 
 class Response:
@@ -710,7 +712,7 @@ class TelegramGatewayTests(unittest.TestCase):
         """
         gateway = self.gateway()
         quoted = {'message_id': 8, 'date': 0, 'chat': {'type': 'private', 'id': 42},
-                  'from': {'id': 42}, 'photo': [{'file_id': 'big', 'file_size': 2000}]}
+                  'from': {'id': 42}, 'photo': [{'file_id': 'big', 'file_size': BIG}]}
         gateway.message(1, '这张是什么', reply_to_message=quoted)
         confirm = gateway.wait_text('收到图片')
         self.assertIn('这张是什么', confirm)
@@ -753,16 +755,16 @@ class TelegramGatewayTests(unittest.TestCase):
         quoted = {'message_id': 11, 'date': 0, 'chat': {'type': 'private', 'id': 42},
                   'from': {'id': 42},
                   'photo': [{'file_id': 'small', 'file_size': 100},
-                            {'file_id': 'big', 'file_size': 2000}]}
+                            {'file_id': 'big', 'file_size': BIG}]}
         gateway.message(1, '这张是什么', reply_to_message=quoted)
         confirm = gateway.wait_text('收到图片')
         self.assertIn('这张是什么', confirm, 'the user\'s question is missing')
         # The prompt must not print the code: it is the bridge's own key for the
         # file, and copying eight hex digits was friction with no safety value.
         self.assertNotIn('码 ', confirm, 'the prompt must not print a code')
-        self.assertIn('回复“处理”', confirm)
+        self.assertIn('回复 y 同意下载并分析', confirm)
         # Confirming must hand the *quoted* photo to the model, not just its name.
-        gateway.message(2, '处理')
+        gateway.message(2, 'y')
         deadline = time.time() + 5
         while time.time() < deadline and not gateway.downloads:
             time.sleep(0.02)
@@ -783,7 +785,7 @@ class TelegramGatewayTests(unittest.TestCase):
         gateway = self.gateway()
         quoted = {'message_id': 9, 'date': 0, 'chat': {'type': 'private', 'id': 42},
                   'from': {'id': 42}, 'text': '上一张图里的报错'}
-        gateway.message(1, photo=[{'file_id': 'big', 'file_size': 100}], caption='和这张一样吗',
+        gateway.message(1, photo=[{'file_id': 'big', 'file_size': BIG}], caption='和这张一样吗',
                         reply_to_message=quoted)
         confirm = gateway.wait_text('收到图片')
         self.assertIn('和这张一样吗', confirm, 'the caption is missing from the confirmation')
@@ -806,9 +808,9 @@ class TelegramGatewayTests(unittest.TestCase):
         gateway.message(1, 'hello')
         gateway.wait_prompt()
         # A photo can still be offered while a task runs: the offer costs nothing.
-        gateway.message(2, photo=[{'file_id': 'p1', 'file_size': 100}])
-        gateway.wait_text('回复“处理”')
-        gateway.message(3, '处理')
+        gateway.message(2, photo=[{'file_id': 'p1', 'file_size': BIG}])
+        gateway.wait_text('回复 y 同意下载并分析')
+        gateway.message(3, 'y')
         gateway.wait_text(BUSY_TEXT)
         self.assertEqual(len(FakeProcess.instances), 1, 'the running task was not replaced')
         self.assertFalse([m for m in gateway.methods() if m == 'getFile'],
@@ -817,11 +819,11 @@ class TelegramGatewayTests(unittest.TestCase):
 
     def test_a_selector_that_matches_nothing_waiting_says_so(self):
         gateway = self.gateway()
-        gateway.message(1, photo=[{'file_id': 'p1', 'file_size': 100}])
-        gateway.wait_text('回复“处理”')
+        gateway.message(1, photo=[{'file_id': 'p1', 'file_size': BIG}])
+        gateway.wait_text('回复 y 同意下载并分析')
         # One file is waiting but not the one asked for: silently downloading it
         # would hand the model a different file than the user pointed at.
-        gateway.message(2, '处理 99')
+        gateway.message(2, 'y 99')
         gateway.wait_text(REPLIES['stale_media'])
         self.assertFalse([m for m in gateway.methods() if m == 'getFile'])
 
@@ -958,9 +960,9 @@ class TelegramGatewayTests(unittest.TestCase):
     def test_a_failed_download_tells_the_user_to_resend(self):
         gateway = self.gateway()
         gateway.download_error = OSError('file link expired')
-        gateway.message(1, photo=[{'file_id': 'p1', 'file_size': 100}])
-        gateway.wait_text('回复“处理”')
-        gateway.message(2, '处理')
+        gateway.message(1, photo=[{'file_id': 'p1', 'file_size': BIG}])
+        gateway.wait_text('回复 y 同意下载并分析')
+        gateway.message(2, 'y')
         text = gateway.wait_text('下载失败')
         self.assertIn('重发', text, 'a failure without a next step is a dead end')
         time.sleep(0.2)
@@ -971,9 +973,9 @@ class TelegramGatewayTests(unittest.TestCase):
         # The update carried no usable size, so the early check cannot catch it; the
         # size getFile reports is the last chance to refuse before pulling bytes.
         gateway.getfile_size = 6 * 1024 ** 3
-        gateway.message(1, photo=[{'file_id': 'p1', 'file_size': 100}])
-        gateway.wait_text('回复“处理”')
-        gateway.message(2, '处理')
+        gateway.message(1, photo=[{'file_id': 'p1', 'file_size': BIG}])
+        gateway.wait_text('回复 y 同意下载并分析')
+        gateway.message(2, 'y')
         text = gateway.wait_text('不允许机器人下载')
         self.assertIn('压缩', text)
         self.assertEqual(gateway.downloads, [], 'nothing may be downloaded past the limit')
@@ -984,9 +986,9 @@ class TelegramGatewayTests(unittest.TestCase):
         directory.mkdir(parents=True, exist_ok=True)
         with (directory / 'previous.bin').open('xb') as saved:
             saved.truncate(1024 ** 3)
-        gateway.message(1, photo=[{'file_id': 'p1', 'file_size': 100}])
-        gateway.wait_text('回复“处理”')
-        gateway.message(2, '处理')
+        gateway.message(1, photo=[{'file_id': 'p1', 'file_size': BIG}])
+        gateway.wait_text('回复 y 同意下载并分析')
+        gateway.message(2, 'y')
         gateway.wait_text('磁盘空间不够')
         self.assertEqual(gateway.downloads, [])
 
@@ -996,9 +998,9 @@ class TelegramGatewayTests(unittest.TestCase):
         # nothing about whether this download fits. The same rule as the QQ bridge, so
         # a scarce uploads disk must refuse even though / has gigabytes left.
         gateway.scarce_under = gateway.dir
-        gateway.message(1, photo=[{'file_id': 'p1', 'file_size': 100}])
-        gateway.wait_text('回复“处理”')
-        gateway.message(2, '处理')
+        gateway.message(1, photo=[{'file_id': 'p1', 'file_size': BIG}])
+        gateway.wait_text('回复 y 同意下载并分析')
+        gateway.message(2, 'y')
         gateway.wait_text('磁盘空间不够')
         self.assertEqual(gateway.downloads, [], 'nothing may be downloaded onto a full disk')
         self.assertTrue(gateway.disk_usage_calls, 'the download path must measure the disk it writes to')
@@ -1013,7 +1015,7 @@ class TelegramGatewayTests(unittest.TestCase):
         # A photo carrying a caption, in reply to another photo: Telegram puts the
         # user's words in `caption`, so the quoted image is context, not a second
         # attachment -- it is named, and the confirmation still shows both.
-        gateway.message(1, photo=[{'file_id': 'p1', 'file_size': 100}],
+        gateway.message(1, photo=[{'file_id': 'p1', 'file_size': BIG}],
                         caption='这张和刚才那张比一下',
                         reply_to_message={'photo': [{'file_id': 'q1', 'file_size': 5}]})
         confirm = gateway.wait_text('收到图片')
@@ -1028,7 +1030,7 @@ class TelegramGatewayTests(unittest.TestCase):
                                      'file_size': 6 * 1024 ** 3})
         text = gateway.wait_text('不允许机器人下载')
         self.assertIn('压缩', text)
-        self.assertNotIn('回复“处理”', text, 'no offer may be made for a file we cannot fetch')
+        self.assertNotIn('回复 y 同意下载并分析', text, 'no offer may be made for a file we cannot fetch')
         self.assertEqual(gateway.downloads, [])
 
     def test_a_photo_replying_to_text_carries_the_quote_alone(self):
@@ -1037,7 +1039,7 @@ class TelegramGatewayTests(unittest.TestCase):
                   'from': {'id': 42}, 'text': '刚才那段报错'}
         # No caption of its own: the quote is the whole context, and a made-up
         # "[我的消息]" line would tell the model the user wrote something they did not.
-        gateway.message(1, photo=[{'file_id': 'p1', 'file_size': 100}], reply_to_message=quoted)
+        gateway.message(1, photo=[{'file_id': 'p1', 'file_size': BIG}], reply_to_message=quoted)
         confirm = gateway.wait_text('收到图片')
         self.assertIn('刚才那段报错', confirm)
         self.assertNotIn('[我的消息]', confirm)
@@ -1274,16 +1276,25 @@ class TelegramGatewayTests(unittest.TestCase):
         self.assertEqual(gateway.wait_prompt(), '5分钟后 喝水')
 
     # -- attachments -------------------------------------------------------
-    def test_a_photo_asks_through_the_shared_wording_before_downloading(self):
+    def test_a_small_photo_is_downloaded_without_confirmation(self):
         gateway = self.gateway()
         gateway.message(1, photo=[{'file_id': 'f1', 'file_size': 2 * 1024 * 1024, 'width': 1, 'height': 1}])
+        gateway.wait_prompt()
+        self.assertIn('getFile', gateway.methods(), 'a small file is fetched directly')
+        self.assertEqual(len(gateway.process().images[-1]), 1, 'the small photo reaches Pi as an image')
+        self.assertFalse([t for t in gateway.sent if '回复 y' in t],
+                         'no confirmation prompt for a small file')
+
+    def test_a_photo_asks_through_the_shared_wording_before_downloading(self):
+        gateway = self.gateway()
+        gateway.message(1, photo=[{'file_id': 'f1', 'file_size': BIG, 'width': 1, 'height': 1}])
         gateway.wait_text('下载并分析')
         self.assertNotIn('getFile', gateway.methods(), 'the file must not be fetched before confirmation')
         self.assertEqual(FakeProcess.instances, [], 'confirmation comes before anything reaches the model')
 
     def test_ignoring_an_attachment_downloads_nothing(self):
         gateway = self.gateway()
-        gateway.message(1, photo=[{'file_id': 'f1', 'file_size': 1024, 'width': 1, 'height': 1}])
+        gateway.message(1, photo=[{'file_id': 'f1', 'file_size': BIG, 'width': 1, 'height': 1}])
         gateway.wait_text('下载并分析')
         gateway.message(2, '忽略')
         gateway.wait_text('已忽略。')
@@ -1313,9 +1324,9 @@ class TelegramGatewayTests(unittest.TestCase):
                     'width': 640, 'height': 360, 'partial': False}
 
         with patch('shared.video.extract_frames', side_effect=fake_extract):
-            gateway.message(1, video={'file_id': 'v', 'file_size': 2048})
+            gateway.message(1, video={'file_id': 'v', 'file_size': BIG})
             gateway.wait_text('下载并分析')
-            gateway.message(2, '处理 看看内容')
+            gateway.message(2, 'y 看看内容')
             prompt = gateway.wait_prompt()
             time.sleep(0.05)
             self.assertIn('抽取 2 帧', prompt)
@@ -1336,9 +1347,9 @@ class TelegramGatewayTests(unittest.TestCase):
         gateway = self.gateway()
         with patch('shared.video.extract_frames',
                    return_value={'ok': False, 'frames': [], 'reason': 'tools_missing'}):
-            gateway.message(1, video={'file_id': 'v', 'file_size': 2048})
+            gateway.message(1, video={'file_id': 'v', 'file_size': BIG})
             gateway.wait_text('下载并分析')
-            gateway.message(2, '处理')
+            gateway.message(2, 'y')
             prompt = gateway.wait_prompt()
             time.sleep(0.05)
             self.assertIn('无法查看视频画面', prompt)
@@ -1357,12 +1368,12 @@ class TelegramGatewayTests(unittest.TestCase):
         gateway = self.gateway()
         # The reported size passes Telegram's getFile limit (so a download really
         # happens) while the bytes that arrive exceed the shared solver limit.
-        gateway.message(1, photo=[{'file_id': 'big', 'file_size': 1024, 'width': 1, 'height': 1}])
+        gateway.message(1, photo=[{'file_id': 'big', 'file_size': BIG, 'width': 1, 'height': 1}])
         gateway.wait_text('下载并分析')
         # Serve more bytes than the cap allows, without allocating them twice.
         oversize = bytes.fromhex('89504e470d0a1a0a') + b'\0' * (20 * 1024 * 1024)
         gateway.oversize_download = oversize
-        gateway.message(2, '处理')
+        gateway.message(2, 'y')
         text = gateway.wait_text('超过了 20MB')
         self.assertIn('超过部分模型无法接收图片', text, 'the refusal must name the real limit')
         self.assertEqual(FakeProcess.instances, [], 'nothing may reach the model')
@@ -1377,9 +1388,9 @@ class TelegramGatewayTests(unittest.TestCase):
         match and the prompt.
         """
         gateway = self.gateway()
-        gateway.message(1, photo=[{'file_id': 'p', 'file_size': 100, 'width': 1, 'height': 1}])
+        gateway.message(1, photo=[{'file_id': 'p', 'file_size': BIG, 'width': 1, 'height': 1}])
         gateway.wait_text('下载并分析')
-        gateway.message(2, '处理，提取出兑换码')
+        gateway.message(2, 'y，提取出兑换码')
         prompt = gateway.wait_prompt()
         self.assertIn('提取出兑换码', prompt, 'the instruction after the code was dropped')
         self.assertIn('我的要求：', prompt, 'the instruction must be labelled apart from a caption')
@@ -1392,21 +1403,21 @@ class TelegramGatewayTests(unittest.TestCase):
         friction, so "处理" alone has to work.
         """
         gateway = self.gateway()
-        gateway.message(1, photo=[{'file_id': 'p', 'file_size': 100, 'width': 1, 'height': 1}])
-        gateway.wait_text('回复“处理”')
-        gateway.message(2, '处理')
+        gateway.message(1, photo=[{'file_id': 'p', 'file_size': BIG, 'width': 1, 'height': 1}])
+        gateway.wait_text('回复 y 同意下载并分析')
+        gateway.message(2, 'y')
         gateway.wait_prompt()
         self.assertEqual(len(gateway.process().images[-1]), 1, 'the image must be sent')
 
     def test_the_decline_word_discards_the_download_offer(self):
         gateway = self.gateway()
-        gateway.message(1, photo=[{'file_id': 'p', 'file_size': 100, 'width': 1, 'height': 1}])
-        gateway.wait_text('回复“处理”')
-        gateway.message(2, '否')
+        gateway.message(1, photo=[{'file_id': 'p', 'file_size': BIG, 'width': 1, 'height': 1}])
+        gateway.wait_text('回复 y 同意下载并分析')
+        gateway.message(2, 'n')
         gateway.wait_text('已忽略。')
         self.assertNotIn('getFile', gateway.methods(), 'declining downloads nothing')
         # Declining must take effect: a later bare "处理" may not download it.
-        gateway.message(3, '处理')
+        gateway.message(3, 'y')
         gateway.wait_text('没有等着处理的文件')
         self.assertNotIn('getFile', gateway.methods())
 
@@ -1424,10 +1435,10 @@ class TelegramGatewayTests(unittest.TestCase):
         their original question.
         """
         gateway = self.gateway()
-        gateway.message(1, photo=[{'file_id': 'p', 'file_size': 100, 'width': 1, 'height': 1}],
+        gateway.message(1, photo=[{'file_id': 'p', 'file_size': BIG, 'width': 1, 'height': 1}],
                         caption='这是什么')
         gateway.wait_text('下载并分析')
-        gateway.message(2, '处理 提取兑换码')
+        gateway.message(2, 'y 提取兑换码')
         prompt = gateway.wait_prompt()
         self.assertIn('你的附言：这是什么', prompt)
         self.assertIn('我的要求：提取兑换码', prompt)
@@ -1437,9 +1448,9 @@ class TelegramGatewayTests(unittest.TestCase):
     def test_the_code_may_be_left_out_when_one_file_is_waiting(self):
         """Copying eight hex digits to say one sentence is friction, not safety."""
         gateway = self.gateway()
-        gateway.message(1, photo=[{'file_id': 'p', 'file_size': 100, 'width': 1, 'height': 1}])
+        gateway.message(1, photo=[{'file_id': 'p', 'file_size': BIG, 'width': 1, 'height': 1}])
         gateway.wait_text('下载并分析')
-        gateway.message(2, '处理 提取兑换码')
+        gateway.message(2, 'y 提取兑换码')
         prompt = gateway.wait_prompt()
         self.assertIn('我的要求：提取兑换码', prompt)
         self.assertEqual(len(gateway.process().images[-1]), 1)
@@ -1447,11 +1458,11 @@ class TelegramGatewayTests(unittest.TestCase):
     def test_an_omitted_code_with_two_files_waiting_is_refused(self):
         """Picking one of two would download a file the user did not mean."""
         gateway = self.gateway()
-        gateway.message(1, photo=[{'file_id': 'a', 'file_size': 100, 'width': 1, 'height': 1}])
+        gateway.message(1, photo=[{'file_id': 'a', 'file_size': BIG, 'width': 1, 'height': 1}])
         gateway.wait_text('下载并分析')
-        gateway.message(2, video={'file_id': 'b', 'file_size': 100})
+        gateway.message(2, video={'file_id': 'b', 'file_size': BIG})
         gateway.wait_text('收到视频')
-        gateway.message(3, '处理 提取兑换码')
+        gateway.message(3, 'y 提取兑换码')
         text = gateway.wait_text('个文件等着处理')
         self.assertIn('2 个文件', text)
         # The list is numbered in arrival order and named, so it can be answered.
@@ -1462,7 +1473,7 @@ class TelegramGatewayTests(unittest.TestCase):
         self.assertNotIn('getFile', [c for c in gateway.methods()], 'nothing may be downloaded')
 
         # Answering with the number downloads exactly that one.
-        gateway.message(4, '处理 2')
+        gateway.message(4, 'y 2')
         gateway.wait_prompt()
         downloaded = [params.get('file_id') for method, params in gateway.calls
                       if method == 'getFile']
@@ -1478,11 +1489,11 @@ class TelegramGatewayTests(unittest.TestCase):
     def test_every_supported_attachment_kind_is_recognised(self):
         gateway = self.gateway()
         samples = {
-            'photo': [{'file_id': 'p', 'file_size': 1000, 'width': 1, 'height': 1}],
-            'video': {'file_id': 'v', 'file_size': 1000},
-            'document': {'file_id': 'd', 'file_size': 1000, 'file_name': 'a.pdf'},
-            'audio': {'file_id': 'a', 'file_size': 1000},
-            'voice': {'file_id': 'o', 'file_size': 1000},
+            'photo': [{'file_id': 'p', 'file_size': BIG, 'width': 1, 'height': 1}],
+            'video': {'file_id': 'v', 'file_size': BIG},
+            'document': {'file_id': 'd', 'file_size': BIG, 'file_name': 'a.pdf'},
+            'audio': {'file_id': 'a', 'file_size': BIG},
+            'voice': {'file_id': 'o', 'file_size': BIG},
         }
         before = len(gateway.sent)
         for index, (kind, value) in enumerate(samples.items()):

@@ -1,6 +1,7 @@
 {
   "_comment": "Wording for a received attachment, shared by both bridges. Two languages render this file; a copy in either bridge would drift, and the drift is silent (the model answers by guessing). {path} and {caption} are substituted; the caption block is appended whenever the user sent text with the media. {context} is what the user also sees in the confirmation: their own words and, when they replied to an earlier message, the quoted one.",
   "solver_image_mb": 20,
+  "confirm_over_mb": 10,
   "solver_too_large": "这个文件超过了 {mb}MB，超过部分模型无法接收图片。请压缩后重发，或者直接发文字说明。",
   "caption_label": "你的附言：",
   "kinds": {
@@ -22,11 +23,12 @@
       "body": "[收到文件] 文件已保存：{path}\n按文件类型读取内容；无法解析时说明原因，不要猜测内容。"
     }
   },
-  "confirm": "收到{label}（约 {mb} MB）。{context}\n回复“处理”下载并分析，或“否”不保存。",
+  "confirm": "收到{label}（约 {mb} MB）。{context}\n回复 y 同意下载并分析，或 n 否不保存。",
   "handling_label": "我的要求：",
   "unsupported": "这个类型还不支持。可以发文字、图片、语音、视频或文件。",
   "_solver_image_mb_comment": "一个文件可以是 5GB，只要模型只拿到路径；图片不行——桥接会把整张图 base64 塞进一次 RPC 请求，5GB 会分配约 6.7GB 字符串并把服务打死。20MB 是 provider 接受单张内联图的上限，也与 Telegram 能下载的上限一致，两个平台因此没有例外。",
-  "_confirm_comment": "提示里不出现确认码。码是桥接内部的键，让人抄八位十六进制既没用也没必要；多个文件同时待处理时改按发送顺序编号（“处理 1”），数字能数，十六进制只能复制。",
+  "_confirm_comment": "提示里不出现确认码。码是桥接内部的键，让人抄八位十六进制既没用也没必要；多个文件同时待处理时改按发送顺序编号（“y 1”），数字能数，十六进制只能复制。",
+  "_confirm_over_mb_comment": "超过这个大小的附件才先询问是否允许下载；小文件直接下载并分析。",
   "decline_words": [
     "否",
     "不",
@@ -38,7 +40,7 @@
     "n"
   ],
   "_decline_words_comment": "仅有附件待处理时匹配拒绝下载的词。",
-  "ambiguous": "现在有 {count} 个文件等着处理：{listed}。\n回复“处理 1”到“处理 {count}”指定哪一个，或者“否”全部丢弃。",
+  "ambiguous": "现在有 {count} 个文件等着处理：{listed}。\n回复“y 1”到“y {count}”指定哪一个，或者“n”全部丢弃。",
   "_ambiguous_comment": "Two or more files waiting and no number given. Listing them in arrival order is the only answer that is not a guess: a number can be counted, a code can only be copied.",
   "video_frames": {
     "_comment": "视频抽帧设置。两个桥接和 shared/video.py 都读这里：最多抽 max_frames 帧，每帧宽度不超过 max_width 像素，整段抽帧的 ffmpeg 总时限 timeout_seconds 秒。",

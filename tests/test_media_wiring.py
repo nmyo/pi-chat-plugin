@@ -85,7 +85,7 @@ class QqTextWithAttachment(unittest.TestCase):
 
     def test_download_uses_the_shared_prompt_not_a_bare_path(self):
         # Not the call shape: see test_handle_media_uses_the_shared_prompt.
-        self.assertIn('mediaPrompt(entry.att.content_type, received.path', QQ)
+        self.assertIn('mediaPrompt(att.content_type, received.path', QQ)
         self.assertNotIn("'已收到文件：' + received.path", QQ)
 
     def test_images_are_forwarded_to_pi(self):

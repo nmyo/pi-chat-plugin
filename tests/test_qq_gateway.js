@@ -96,6 +96,8 @@ const PNG = Buffer.concat([
   Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]),
   Buffer.alloc(64),
 ]);
+// Above the shared confirm_over_mb threshold: confirmation tests use a large file.
+const BIG = 11 * 1024 * 1024;
 // Downloads go through the same https module, so the fake has to answer them with
 // bytes. `oversizedImage` switches the response to a real 21MB body, because the
 // cap is enforced on the downloaded file's size, not on the declared one.
@@ -176,7 +178,7 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   // one file to download starts by discarding the rest. Real users do not have
   // stale offers either; this keeps a failure here from being about leftovers.
   let clearN = 0;
-  const clearPending = async () => { send('clear-' + (++clearN), '否'); await new Promise(r=>setTimeout(r,80)); };
+  const clearPending = async () => { send('clear-' + (++clearN), 'n'); await new Promise(r=>setTimeout(r,80)); };
   // A failed start notice must not leave the bridge permanently busy.
   failUpdateNotice = true;
   send('upd-notice-fail', '/update keep'); await new Promise(r=>setTimeout(r,150));
@@ -275,15 +277,15 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   // in a promise callback, so it is waited on rather than assumed after one tick.
   child.stdout.write(JSON.stringify({type:'agent_settled'})+String.fromCharCode(10));
   for (let i=0; i<40; i++) await tick();
-  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'busy-attachment',content:'',attachments:[{url:'https://example.invalid/download/a.png',size:PNG.length,content_type:'image'}],author:{user_openid:'owner'}}});
+  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'busy-attachment',content:'',attachments:[{url:'https://example.invalid/download/a.png',size:BIG,content_type:'image'}],author:{user_openid:'owner'}}});
   await tick();
   assert.ok(replies.some(r=>r.msg_id==='busy-attachment'), 'attachment offer recorded');
   send('busy-attachment-task', '另一个任务'); await tick();
-  send('busy-attachment-confirm', '处理'); await tick();
+  send('busy-attachment-confirm', 'y'); await tick();
   assert.ok(replies.some(r=>r.msg_id==='busy-attachment-confirm' && r.content === REPLIES.busy), 'busy attachment confirmation is refused');
   child.stdout.write(JSON.stringify({type:'agent_settled'})+'\n'); await new Promise(r=>setTimeout(r,80));
   const beforeRetry = newInputFor(child).length;
-  send('busy-attachment-retry', '处理'); await new Promise(r=>setTimeout(r,250));
+  send('busy-attachment-retry', 'y'); await new Promise(r=>setTimeout(r,250));
   assert.ok(newInputFor(child).slice(beforeRetry).includes('images'), 'the attachment is still available after a busy refusal');
   child.stdout.write(JSON.stringify({type:'agent_settled'})+'\n'); await new Promise(r=>setTimeout(r,80));
   // The channel is idle now: /reload replaces the child, the service keeps running.
@@ -365,31 +367,44 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   await new Promise(r=>setTimeout(r,50));
   assert.ok(replies.some(r=>r.msg_id==='media2' && r.content.includes('拿不到这个文件')), 'attachment without url is refused: ' + JSON.stringify(replies.filter(r=>r.msg_id==='media2')));
   assert.ok(!/"message":"已收到文件/.test(input), 'refused attachment is not sent to Pi');
-  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'media3',content:'',attachments:[{url:'https://example.invalid/v.mp4',size:2048,content_type:'video',filename:'v.mp4'}],author:{user_openid:'owner'}}});
+  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'media3',content:'',attachments:[{url:'https://example.invalid/v.mp4',size:BIG,content_type:'video',filename:'v.mp4'}],author:{user_openid:'owner'}}});
   await new Promise(r=>setTimeout(r,80));
   const prompt = replies.find(r=>r.msg_id==='media3');
-  assert.ok(prompt && /回复“处理”/.test(prompt.content), 'media asks for confirmation instead of downloading');
-  assert.ok(prompt && /“否”不保存/.test(prompt.content), 'the decline must be one word too: ' + prompt.content);
+  assert.ok(prompt && /回复 y 同意下载并分析/.test(prompt.content), 'media asks for confirmation instead of downloading');
+  assert.ok(prompt && /n 否不保存/.test(prompt.content), 'the decline must be one word too: ' + prompt.content);
   assert.ok(!/"message":"已收到文件/.test(input), 'media is not downloaded before confirmation');
   // QQ reports media as a MIME type (image/jpeg, video/mp4) and plain tags for the
   // rest, so a bare equality check would label every photo and video as a file.
-  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'mime-img',content:'',attachments:[{url:'https://example.invalid/p.jpg',size:2048,content_type:'image/jpeg'}],author:{user_openid:'owner'}}});
+  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'mime-img',content:'',attachments:[{url:'https://example.invalid/p.jpg',size:BIG,content_type:'image/jpeg'}],author:{user_openid:'owner'}}});
   await new Promise(r=>setTimeout(r,80));
   const imgPrompt = replies.find(r=>r.msg_id==='mime-img');
   assert.ok(imgPrompt && imgPrompt.content.includes('收到图片'), 'image/jpeg is labelled an image: ' + (imgPrompt && imgPrompt.content));
-  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'mime-vid',content:'',attachments:[{url:'https://example.invalid/v.mp4',size:2048,content_type:'video/mp4'}],author:{user_openid:'owner'}}});
+  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'mime-vid',content:'',attachments:[{url:'https://example.invalid/v.mp4',size:BIG,content_type:'video/mp4'}],author:{user_openid:'owner'}}});
   await new Promise(r=>setTimeout(r,80));
   const vidPrompt = replies.find(r=>r.msg_id==='mime-vid');
   assert.ok(vidPrompt && vidPrompt.content.includes('收到视频'), 'video/mp4 is labelled a video: ' + (vidPrompt && vidPrompt.content));
-  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'tag-voice',content:'',attachments:[{url:'https://example.invalid/a.silk',size:2048,content_type:'voice'}],author:{user_openid:'owner'}}});
+  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'tag-voice',content:'',attachments:[{url:'https://example.invalid/a.silk',size:BIG,content_type:'voice'}],author:{user_openid:'owner'}}});
   await new Promise(r=>setTimeout(r,80));
   const voicePrompt = replies.find(r=>r.msg_id==='tag-voice');
   assert.ok(voicePrompt && voicePrompt.content.includes('收到语音'), 'voice tag is labelled voice: ' + (voicePrompt && voicePrompt.content));
+  // --- small attachments skip the confirmation prompt --------------------
+  await clearPending();
+  const beforeAuto = newInputFor(child).length;
+  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'auto-small',content:'',attachments:[{url:'https://example.invalid/download/a.png',size:PNG.length,content_type:'image'}],author:{user_openid:'owner'}}});
+  await new Promise(r=>setTimeout(r,250));
+  assert.ok(!replies.some(r=>r.msg_id==='auto-small' && /回复 y/.test(r.content)),
+    'small attachment is not offered for confirmation');
+  const autoPayload = JSON.parse(newInputFor(child).slice(beforeAuto).trim().split('\n').filter(Boolean).pop() || '{}');
+  assert.ok(Array.isArray(autoPayload.images) && autoPayload.images.length === 1,
+    'small attachment is downloaded and sent without asking: ' + newInputFor(child).slice(beforeAuto).slice(0,200));
+  child.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'收到。'}]}})+String.fromCharCode(10));
+  child.stdout.write(JSON.stringify({type:'agent_settled'})+String.fromCharCode(10));
+  await new Promise(r=>setTimeout(r,100));
   // --- an image must reach the model as an image -------------------------
   // The wiring test only ever asserted that the source contains the right lines.
   // This drives the real handler: confirmation, download, encoding, RPC payload.
   await clearPending();
-  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'img-take',content:'这是什么',attachments:[{url:'https://example.invalid/download/a.png',size:PNG.length,content_type:'image'}],author:{user_openid:'owner'}}});
+  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'img-take',content:'这是什么',attachments:[{url:'https://example.invalid/download/a.png',size:BIG,content_type:'image'}],author:{user_openid:'owner'}}});
   await new Promise(r=>setTimeout(r,80));
   const ask = replies.find(r=>r.msg_id==='img-take');
   // The prompt must not print the code: copying eight hex digits is friction with
@@ -398,7 +413,7 @@ const tick = () => new Promise(r=>setTimeout(r,20));
     'the prompt must not print a code: ' + (ask && ask.content));
   const beforeImage = newInputFor(child).length;
   const beforeCount = replies.length;
-  send('img-go','处理'); await new Promise(r=>setTimeout(r,250));
+  send('img-go','y'); await new Promise(r=>setTimeout(r,250));
   const imagePayload = newInputFor(child).slice(beforeImage);
   const sentImage = JSON.parse(imagePayload.trim().split('\n').filter(Boolean).pop() || '{}');
   assert.strictEqual(sentImage.type, 'prompt', 'the image is sent as a prompt: ' + imagePayload);
@@ -420,9 +435,9 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   await new Promise(r=>setTimeout(r,80));
   await clearPending();
   statfsCalls.length = 0;
-  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'space-1',content:'',attachments:[{url:'https://example.invalid/download/a.png',size:PNG.length,content_type:'image'}],author:{user_openid:'owner'}}});
+  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'space-1',content:'',attachments:[{url:'https://example.invalid/download/a.png',size:BIG,content_type:'image'}],author:{user_openid:'owner'}}});
   await new Promise(r=>setTimeout(r,80));
-  send('space-1-go','处理'); await new Promise(r=>setTimeout(r,250));
+  send('space-1-go','y'); await new Promise(r=>setTimeout(r,250));
   assert.equal(statfsCalls.length, 1, '一次上传只查一次剩余空间: ' + JSON.stringify(statfsCalls));
   assert.ok(statfsCalls[0].startsWith(uploadsRoot), '查的是下载落地的那块盘，不是根分区: ' + statfsCalls[0]);
   assert.ok(fs.existsSync(statfsCalls[0]), '查的目录必须存在，否则拿不到文件系统: ' + statfsCalls[0]);
@@ -430,9 +445,9 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   fs.mkdirSync(downloadsDir, {recursive: true});
   statfsCalls.length = 0;
   child.stdout.write(JSON.stringify({type:'agent_settled'})+String.fromCharCode(10)); await new Promise(r=>setTimeout(r,80));
-  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'space-2',content:'',attachments:[{url:'https://example.invalid/download/a.png',size:PNG.length,content_type:'image'}],author:{user_openid:'owner'}}});
+  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'space-2',content:'',attachments:[{url:'https://example.invalid/download/a.png',size:BIG,content_type:'image'}],author:{user_openid:'owner'}}});
   await new Promise(r=>setTimeout(r,80));
-  send('space-2-go','处理'); await new Promise(r=>setTimeout(r,250));
+  send('space-2-go','y'); await new Promise(r=>setTimeout(r,250));
   assert.deepEqual(statfsCalls, [downloadsDir], '目录已存在时查的就是它自己');
   child.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'收到。'}]}})+String.fromCharCode(10));
   child.stdout.write(JSON.stringify({type:'agent_settled'})+String.fromCharCode(10)); await new Promise(r=>setTimeout(r,80));
@@ -442,12 +457,12 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   // them in the same images block as a photo. When tools are missing, the
   // path-only wording is used and nothing is attached.
   await clearPending();
-  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'vid-take',content:'看看这段',attachments:[{url:'https://example.invalid/download/clip.mp4',size:2048,content_type:'video/mp4',filename:'clip.mp4'}],author:{user_openid:'owner'}}});
+  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'vid-take',content:'看看这段',attachments:[{url:'https://example.invalid/download/clip.mp4',size:BIG,content_type:'video/mp4',filename:'clip.mp4'}],author:{user_openid:'owner'}}});
   await new Promise(r=>setTimeout(r,80));
   const vidAsk = replies.find(r=>r.msg_id==='vid-take');
   assert.ok(vidAsk && vidAsk.content.includes('收到视频'), 'video asks with the video wording: ' + (vidAsk && vidAsk.content));
   const beforeVideo = newInputFor(child).length;
-  send('vid-go','处理');
+  send('vid-go','y');
   await new Promise(r=>setTimeout(r,350));
   const sentVideo = JSON.parse(newInputFor(child).slice(beforeVideo).trim().split('\n').filter(Boolean).pop() || '{}');
   assert.strictEqual(sentVideo.type, 'prompt', 'video is sent as a prompt');
@@ -465,9 +480,9 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   await new Promise(r=>setTimeout(r,100));
   await clearPending();
   videoFallback = true;
-  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'vid-fallback',content:'',attachments:[{url:'https://example.invalid/download/bad.mp4',size:2048,content_type:'video/mp4'}],author:{user_openid:'owner'}}});
+  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'vid-fallback',content:'',attachments:[{url:'https://example.invalid/download/bad.mp4',size:BIG,content_type:'video/mp4'}],author:{user_openid:'owner'}}});
   await new Promise(r=>setTimeout(r,80));
-  send('vid-fallback-go','处理');
+  send('vid-fallback-go','y');
   await new Promise(r=>setTimeout(r,300));
   const fallbackPayload = JSON.parse(newInputFor(child).trim().split('\n').filter(Boolean).pop() || '{}');
   videoFallback = false;
@@ -490,18 +505,18 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   await clearPending();
   const originalLstat = fakeFs.lstatSync;
   fakeFs.lstatSync = (name,...args) => path.dirname(name)===downloadsDir ? {size:10*1024**3} : originalLstat(name,...args);
-  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'quota',content:'',attachments:[{url:'https://example.invalid/download/a.png',size:PNG.length,content_type:'image'}],author:{user_openid:'owner'}}});
+  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'quota',content:'',attachments:[{url:'https://example.invalid/download/a.png',size:BIG,content_type:'image'}],author:{user_openid:'owner'}}});
   await new Promise(r=>setTimeout(r,80));
-  send('quota-go','处理'); await new Promise(r=>setTimeout(r,250));
+  send('quota-go','y'); await new Promise(r=>setTimeout(r,250));
   fakeFs.lstatSync = originalLstat;
   assert.ok(replies.some(r=>r.msg_id==='quota-go' && r.content.includes('磁盘空间不够')));
   await clearPending();
-  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'img-with-ask',content:'',attachments:[{url:'https://example.invalid/download/a.png',size:PNG.length,content_type:'image'}],author:{user_openid:'owner'}}});
+  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'img-with-ask',content:'',attachments:[{url:'https://example.invalid/download/a.png',size:BIG,content_type:'image'}],author:{user_openid:'owner'}}});
   await new Promise(r=>setTimeout(r,80));
   const ask2 = replies.find(r=>r.msg_id==='img-with-ask');
   assert.ok(ask2 && !/[0-9a-f]{8}/.test(ask2.content), 'no code is printed: ' + (ask2 && ask2.content));
   const before2 = newInputFor(child).length;
-  send('img-with-ask-go','处理，提取出兑换码');
+  send('img-with-ask-go','y，提取出兑换码');
   await new Promise(r=>setTimeout(r,250));
   const payload2 = JSON.parse(newInputFor(child).slice(before2).trim().split('\n').filter(Boolean).pop() || '{}');
   assert.ok(/提取出兑换码/.test(payload2.message || ''),
@@ -526,14 +541,14 @@ const tick = () => new Promise(r=>setTimeout(r,20));
     await new Promise(r=>setTimeout(r,100));
   };
   await settle();
-  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'crowd-1',content:'',attachments:[{url:'https://example.invalid/download/a.png',size:PNG.length,content_type:'image'}],author:{user_openid:'owner'}}});
+  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'crowd-1',content:'',attachments:[{url:'https://example.invalid/download/a.png',size:BIG,content_type:'image'}],author:{user_openid:'owner'}}});
   await new Promise(r=>setTimeout(r,120));
   await settle();
-  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'crowd-2',content:'',attachments:[{url:'https://example.invalid/download/b.mp4',size:2048,content_type:'video/mp4'}],author:{user_openid:'owner'}}});
+  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'crowd-2',content:'',attachments:[{url:'https://example.invalid/download/b.mp4',size:BIG,content_type:'video/mp4'}],author:{user_openid:'owner'}}});
   await new Promise(r=>setTimeout(r,120));
   await settle();
   const before4 = newInputFor(child).length;
-  send('nocode-many','处理 提取兑换码');
+  send('nocode-many','y 提取兑换码');
   await new Promise(r=>setTimeout(r,120));
   assert.strictEqual(newInputFor(child).slice(before4), '', 'an ambiguous code must not reach the model');
   const manyReply = replies.find(r=>r.msg_id==='nocode-many');
@@ -545,7 +560,7 @@ const tick = () => new Promise(r=>setTimeout(r,20));
     'the answer must not be a hex code: ' + (manyReply && manyReply.content));
   // Answering with the number downloads that file.
   const beforeNum = newInputFor(child).length;
-  send('nocode-pick','处理 2');
+  send('nocode-pick','y 2');
   await new Promise(r=>setTimeout(r,250));
   assert.ok(/"type":"prompt"/.test(newInputFor(child).slice(beforeNum)),
     '处理 2 must download the second one');
@@ -564,12 +579,12 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   child.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'好的。'}]}})+'\n');
   child.stdout.write(JSON.stringify({type:'agent_settled'})+'\n');
   await new Promise(r=>setTimeout(r,100));
-  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'bare-go',content:'',attachments:[{url:'https://example.invalid/download/a.png',size:PNG.length,content_type:'image'}],author:{user_openid:'owner'}}});
+  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'bare-go',content:'',attachments:[{url:'https://example.invalid/download/a.png',size:BIG,content_type:'image'}],author:{user_openid:'owner'}}});
   await new Promise(r=>setTimeout(r,100));
   const bareAsk = replies.find(r=>r.msg_id==='bare-go');
-  assert.ok(bareAsk && /回复“处理”/.test(bareAsk.content), 'the prompt offers one word: ' + (bareAsk && bareAsk.content));
+  assert.ok(bareAsk && /回复 y 同意下载并分析/.test(bareAsk.content), 'the prompt offers one word: ' + (bareAsk && bareAsk.content));
   const beforeBare = newInputFor(child).length;
-  send('bare-go-yes','处理');
+  send('bare-go-yes','y');
   await new Promise(r=>setTimeout(r,250));
   const barePayload = newInputFor(child).slice(beforeBare);
   assert.ok(/"type":"prompt"/.test(barePayload), 'a bare 处理 downloads and asks: ' + barePayload.slice(0, 120));
@@ -580,10 +595,10 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   child.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'好的。'}]}})+'\n');
   child.stdout.write(JSON.stringify({type:'agent_settled'})+'\n');
   await new Promise(r=>setTimeout(r,100));
-  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'bare-no',content:'',attachments:[{url:'https://example.invalid/download/a.png',size:PNG.length,content_type:'image'}],author:{user_openid:'owner'}}});
+  socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'bare-no',content:'',attachments:[{url:'https://example.invalid/download/a.png',size:BIG,content_type:'image'}],author:{user_openid:'owner'}}});
   await new Promise(r=>setTimeout(r,100));
   const beforeNo = newInputFor(child).length;
-  send('bare-no-go','否');
+  send('bare-no-go','n');
   await new Promise(r=>setTimeout(r,150));
   const noReply = replies.find(r=>r.msg_id==='bare-no-go');
   assert.ok(noReply && /已忽略/.test(noReply.content),
@@ -604,10 +619,10 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   socket.message({t:'C2C_MESSAGE_CREATE',d:{id:'img-huge',content:'',attachments:[{url:'https://example.invalid/download/huge.png',size:21*1024*1024,content_type:'image'}],author:{user_openid:'owner'}}});
   await new Promise(r=>setTimeout(r,120));
   const hugeAsk = replies.find(r=>r.msg_id==='img-huge');
-  assert.ok(hugeAsk && /回复“处理”/.test(hugeAsk.content),
+  assert.ok(hugeAsk && /回复 y 同意下载并分析/.test(hugeAsk.content),
     'the oversized image still asks first: ' + (hugeAsk && hugeAsk.content));
   const beforeHuge = newInputFor(child).length;
-  send('img-huge-go','处理');
+  send('img-huge-go','y');
   // Wait for the refusal rather than a fixed delay: the reply is async and a slow
   // host would otherwise assert on a reply that has not been sent yet.
   const refusedBy = Date.now() + 3000;

@@ -287,20 +287,20 @@ class PendingDownloadsBelongToOneChat(unittest.TestCase):
         gateway = MultiGateway(self)
         with gateway:
             gateway.message(1, None, chat_id=GUEST,
-                            photo=[{'file_id': 'p1', 'file_size': 100,
+                            photo=[{'file_id': 'p1', 'file_size': 11 * 1024 * 1024,
                                     'width': 1, 'height': 1}])
             offer = gateway.wait_body(lambda body: body['chat_id'] == GUEST
-                                      and '处理' in body['text'])
-            self.assertIn('处理', offer['text'])
+                                      and '回复 y' in body['text'])
+            self.assertIn('回复 y', offer['text'])
 
-            gateway.message(2, '处理', chat_id=OWNER)
+            gateway.message(2, 'y', chat_id=OWNER)
             gateway.wait_body(lambda body: body['chat_id'] == OWNER
                               and body['text'] == REPLIES['no_pending_media'])
             self.assertEqual(gateway.downloads, [],
                              'the owner downloaded the guest\'s file')
 
             # The offer is still the guest's to confirm.
-            gateway.message(3, '处理', chat_id=GUEST)
+            gateway.message(3, 'y', chat_id=GUEST)
             deadline = time.time() + 10
             while time.time() < deadline and not gateway.downloads:
                 time.sleep(0.02)

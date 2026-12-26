@@ -186,12 +186,23 @@ class ConfirmationWording(unittest.TestCase):
         text = media.confirm_prompt('photo', 2 * 1048576, 'a1b2c3d4')
         self.assertIn('收到图片', text)
         self.assertIn('2.0 MB', text)
-        # The prompt asks for one word. The code is printed so several waiting files
-        # can still be told apart, but it is never written as something to type:
-        # "处理 a1b2c3d4" in the prompt reads as "type this string".
-        self.assertIn('回复“处理”', text)
-        self.assertIn('“否”不保存', text)
-        self.assertNotIn('处理 a1b2c3d4', text, 'the code must not be shown as a word to type')
+        # The prompt asks for y/n. The code is never printed as something to type.
+        self.assertIn('回复 y 同意下载并分析', text)
+        self.assertIn('n 否不保存', text)
+        self.assertNotIn('y a1b2c3d4', text, 'the code must not be shown as a word to type')
+
+    def test_yes_words_and_upper_case_work(self):
+        for text in ('y', 'Y', 'yes', 'YES', '同意', '是', 'y，提取兑换码', 'Y 2'):
+            self.assertIsNotNone(media.parse_confirmation(text), text)
+        self.assertEqual(media.parse_confirmation('y 2')[0], '#2')
+        self.assertEqual(media.parse_confirmation('y，提取兑换码')[1], '提取兑换码')
+
+    def test_needs_confirmation_only_for_large_files(self):
+        limit = PROMPTS['confirm_over_mb'] * 1024 * 1024
+        self.assertGreater(PROMPTS['confirm_over_mb'], 0)
+        self.assertFalse(media.needs_confirmation(0))
+        self.assertFalse(media.needs_confirmation(limit))
+        self.assertTrue(media.needs_confirmation(limit + 1))
 
     def test_declining_is_one_word_and_does_not_need_a_code(self):
         for word in ('否', '不', '不要', '算了', '忽略'):

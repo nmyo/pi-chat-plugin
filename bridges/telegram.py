@@ -640,47 +640,55 @@ def video_frames(path):
             shutil.rmtree(directory, ignore_errors=True)
 
 
-def handle_media(state, kind, value, caption=None, handling=None):
-    try:
-        path, reason = receive_media(kind, value)
+def run_media_turn(state, kind, value, caption=None, handling=None):
+    path, reason = receive_media(kind, value)
+    if state.cancelled.is_set():
+        return
+    if not path:
+        send_turn(state, reason)
+        return
+    images = []
+    video_info = None
+    if media.kind_of(kind) == 'image':
+        # An attachment may be up to 20MB, but that is the download cap, not a
+        # cap the model accepts. Anything above the shared limit is described
+        # instead of encoded, so one large image cannot allocate a string large
+        # enough to take the service down.
+        too_big = media.too_large_to_solve(Path(path).stat().st_size)
+        if too_big:
+            send_turn(state, media.too_large_reason())
+            return
+        try:
+            # Telegram always stores photos as JPEG, but `document` can be any
+            # image, and labelling a PNG as image/jpeg makes the model's
+            # provider reject or misread it.
+            raw = Path(path).read_bytes()
+            images.append({'type': 'image',
+                           'data': base64.b64encode(raw).decode(),
+                           'mimeType': media.image_mime(raw)})
+        except Exception as exc:
+            logging.warning('Image encode failed (%s)', type(exc).__name__)
+    elif media.kind_of(kind) == 'video':
+        frames, video_info = video_frames(path)
+        images.extend(frames)
         if state.cancelled.is_set():
             return
-        if not path:
-            send_turn(state, reason)
-            return
-        images = []
-        video_info = None
-        if media.kind_of(kind) == 'image':
-            # An attachment may be up to 20MB, but that is the download cap, not a
-            # cap the model accepts. Anything above the shared limit is described
-            # instead of encoded, so one large image cannot allocate a string large
-            # enough to take the service down.
-            too_big = media.too_large_to_solve(Path(path).stat().st_size)
-            if too_big:
-                send_turn(state, media.too_large_reason())
-                return
-            try:
-                # Telegram always stores photos as JPEG, but `document` can be any
-                # image, and labelling a PNG as image/jpeg makes the model's
-                # provider reject or misread it.
-                raw = Path(path).read_bytes()
-                images.append({'type': 'image',
-                               'data': base64.b64encode(raw).decode(),
-                               'mimeType': media.image_mime(raw)})
-            except Exception as exc:
-                logging.warning('Image encode failed (%s)', type(exc).__name__)
-        elif media.kind_of(kind) == 'video':
-            frames, video_info = video_frames(path)
-            images.extend(frames)
-            if state.cancelled.is_set():
-                return
-        answer = ask_with_typing(
-            state,
-            media.media_prompt(kind, path, caption=caption, handling=handling,
-                               frames=video_info),
-            images)
-        if answer and not state.cancelled.is_set():
-            send_turn(state, answer)
+    answer = ask_with_typing(
+        state,
+        media.media_prompt(kind, path, caption=caption, handling=handling,
+                           frames=video_info),
+        images)
+    if answer and not state.cancelled.is_set():
+        send_turn(state, answer)
+
+
+def handle_media(state, kind, value, caption=None, handling=None):
+    try:
+        try:
+            run_media_turn(state, kind, value, caption, handling)
+        except Exception as exc:
+            logging.error('Media task failed (%s)', type(exc).__name__)
+            send_turn(state, reply('backend_down'))
     finally:
         following = next_task(state)
         if following is not None:
@@ -987,30 +995,40 @@ def handle_update(state, keep, lock_fd):
         state.busy.release()
 
 
-def handle_task(state, text, images=None):
+def handle_task(state, item, images=None):
     while True:
         try:
-            try:
-                answer = ask_with_typing(state, text, images)
-            except Exception as exc:
-                logging.error('Task failed (%s)', type(exc).__name__)
-                state.pi.discard()
-                answer = reply('backend_down')
-            if answer == reply('backend_down') and state.pi.process is None:
-                # Reconnect once, without repeating a possibly destructive prompt.
-                with state.busy_lock:
-                    if not state.cancelled.is_set() and not state.revoked.is_set():
-                        try:
-                            state.pi.start()
-                            state.pi.arm_idle()
-                        except Exception as exc:
-                            logging.warning('Reconnect failed (%s)', type(exc).__name__)
-            if not state.cancelled.is_set():
-                send_turn(state, answer)
+            if isinstance(item, tuple) and item and item[0] == 'media':
+                _, kind, value, caption, handling = item
+                try:
+                    run_media_turn(state, kind, value, caption, handling)
+                except Exception as exc:
+                    logging.error('Media task failed (%s)', type(exc).__name__)
+                    state.pi.discard()
+                    send_turn(state, reply('backend_down'))
+            else:
+                text = item
+                try:
+                    answer = ask_with_typing(state, text, images)
+                except Exception as exc:
+                    logging.error('Task failed (%s)', type(exc).__name__)
+                    state.pi.discard()
+                    answer = reply('backend_down')
+                if answer == reply('backend_down') and state.pi.process is None:
+                    # Reconnect once, without repeating a possibly destructive prompt.
+                    with state.busy_lock:
+                        if not state.cancelled.is_set() and not state.revoked.is_set():
+                            try:
+                                state.pi.start()
+                                state.pi.arm_idle()
+                            except Exception as exc:
+                                logging.warning('Reconnect failed (%s)', type(exc).__name__)
+                if not state.cancelled.is_set():
+                    send_turn(state, answer)
         except Exception as exc:
             logging.error('Task reply failed (%s)', type(exc).__name__)
-        text, images = next_task(state), None
-        if text is None:
+        item, images = next_task(state), None
+        if item is None:
             return
 
 
@@ -1023,6 +1041,24 @@ def next_task(state):
         state.conversing = False
         state.busy.release()
         return None
+
+
+def queue_media_task(state, kind, value, caption=None):
+    """Start a small attachment's download/analysis, or queue it behind the turn."""
+    item = ('media', kind, value, caption, None)
+    notice = None
+    with state.busy_lock:
+        if state.busy.acquire(blocking=False):
+            state.conversing = True
+            threading.Thread(target=handle_task, args=(state, item), daemon=True).start()
+        elif not state.conversing:
+            notice = BUSY_TEXT
+        elif len(state.waiting) >= 5:
+            notice = reply('queue_full')
+        else:
+            state.waiting.append(item)
+            notice = reply('queued')
+    return notice
 
 
 def main():
@@ -1108,6 +1144,13 @@ def main():
                         continue
                     context = (text or '').strip() if promoted \
                         else with_quote(text or caption_of(msg) or '', msg).strip()
+                    # Small attachments are downloaded and analysed directly; only
+                    # large files need the user's y/n before spending bandwidth.
+                    if not media.needs_confirmation(size):
+                        notice = queue_media_task(state, kind, value, context or None)
+                        if notice:
+                            send_turn(state, notice)
+                        continue
                     code = remember_media(state, kind, value, context or None)
                     send(media.confirm_prompt(kind, size, code, context=context), chat_id)
                     continue

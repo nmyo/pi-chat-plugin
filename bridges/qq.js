@@ -144,7 +144,7 @@ function mediaPrompt(kind, filePath, caption, handling, frames) {
 // listed, marked "#N" so it can never be mistaken for one. The rule is mirrored in
 // shared/media.py, and tests/test_media.py pins the two together.
 function parseConfirmation(text) {
-  const m = /^\s*(?:处理|處理)(?=[\s:：,，]|$)\s*[:：,，]?\s*(?:([0-9a-fA-F]{8}|[0-9]{1,2})\s*)?(?:[，,。.、:：\-—]\s*)?([\s\S]*)$/.exec(String(text || ''));
+  const m = /^\s*(?:处理|處理|同意|yes|y|是)(?=[\s:：,，]|$)\s*[:：,，]?\s*(?:([0-9a-fA-F]{8}|[0-9]{1,2})\s*)?(?:[，,。.、:：\-—]\s*)?([\s\S]*)$/i.exec(String(text || ''));
   if (!m) return null;
   let code = m[1] ? m[1].toLowerCase() : null;
   if (code !== null && code.length < 8) code = '#' + code;
@@ -189,6 +189,8 @@ function imageMime(raw) {
   if (head[0] === 0x42 && head[1] === 0x4d) return 'image/bmp';
   return 'image/jpeg';
 }
+const CONFIRM_OVER_MB = Number(MEDIA_PROMPTS.confirm_over_mb || 10);
+const needsConfirmation = size => Number(size || 0) > CONFIRM_OVER_MB * 1024 * 1024;
 const confirmPrompt = (kind, size, token, context) => MEDIA_PROMPTS.confirm
   .split('{label}').join(mediaLabel(kind))
   .split('{mb}').join(((Number(size) || 0) / 1048576).toFixed(1))
@@ -736,6 +738,39 @@ function maintenanceLock() {
   }
 }
 
+async function handleAttachment(d, state, att, msg, caption, handling, turn) {
+  const received = await receiveAttachment(att);
+  if (turn.cancelled) return;
+  if (!received.path) return reply(d, received.reason);
+  const images = [];
+  let videoInfo = null;
+  if (mediaKindOf(att.content_type) === 'image') {
+    let size = 0;
+    try { size = fs.statSync(received.path).size; } catch {}
+    if (size > SOLVER_IMAGE_BYTES) return reply(d, mediaTooLargeReason());
+    try {
+      const raw = fs.readFileSync(received.path);
+      images.push({type: 'image', data: raw.toString('base64'), mimeType: imageMime(raw)});
+    } catch (err) {
+      console.error('Image encode failed: ' + (err && err.code ? err.code : 'error'));
+    }
+  } else if (mediaKindOf(att.content_type) === 'video') {
+    const extracted = await extractVideoFrames(received.path);
+    images.push(...extracted.images);
+    videoInfo = extracted.info;
+    if (turn.cancelled) return;
+  }
+  try {
+    if (turn.cancelled || !sameBot(loadStartupConfig())) return;
+    state.activeMessage = d;
+    const answer = await state.child.ask(
+      mediaPrompt(att.content_type, received.path, caption, handling, videoInfo), images);
+    if (!turn.cancelled) await reply(d, answer);
+  } catch {
+    if (!turn.cancelled) await reply(d, REPLIES.backend_down);
+  } finally { state.activeMessage = null; }
+}
+
 async function handle(d, state) {
   if (!d || !d.id) return;
   if (state.id!==owner) return;
@@ -753,6 +788,14 @@ async function handle(d, state) {
     const size = Number(att.size || 0);
     if (size > MAX_MEDIA_BYTES) return reply(d, '文件太大，无法接收。');
     if (!att.url) return reply(d, '拿不到这个文件，请重发一次。');
+    // Small attachments are downloaded and analysed directly; only large files
+    // wait for the user's y/n, so a normal chat image no longer needs approval.
+    if (!needsConfirmation(size)) {
+      return conversation.enqueue(state, async turn => {
+        if (!sameBot(loadStartupConfig())) return;
+        await handleAttachment(d, state, att, d, text, null, turn);
+      }, note => reply(d, note)).catch(()=>console.error('Attachment processing failed'));
+    }
     const token = rememberMedia(state, att, d, text);
     return reply(d, confirmPrompt(att.content_type, size, token, text));
   }
@@ -967,46 +1010,8 @@ async function connect() {
           return;
         }
         return submit(async turn => {
-          const received = await receiveAttachment(entry.att);
-          if (turn.cancelled) return;
-          if (!received.path) return reply(d, received.reason);
-          const images = [];
-          let videoInfo = null;
-          if (mediaKindOf(entry.att.content_type) === 'image') {
-            // The download cap is not a cap the model accepts. Anything above the
-            // shared limit is left as a path on disk and named as too large, rather
-            // than encoded into one request that would exhaust memory first.
-            let size = 0;
-            try { size = fs.statSync(received.path).size; } catch {}
-            if (size > SOLVER_IMAGE_BYTES) {
-              return reply(d, mediaTooLargeReason());
-            }
-            try {
-              const raw = fs.readFileSync(received.path);
-              // The declared type can be a bare tag ('image') or wrong; the bytes
-              // are the only reliable answer.
-              images.push({type: 'image', data: raw.toString('base64'), mimeType: imageMime(raw)});
-            } catch (err) {
-              console.error('Image encode failed: ' + (err && err.code ? err.code : 'error'));
-            }
-          } else if (mediaKindOf(entry.att.content_type) === 'video') {
-            const extracted = await extractVideoFrames(received.path);
-            images.push(...extracted.images);
-            videoInfo = extracted.info;
-            if (turn.cancelled) return;
-          }
-          try {
-            // The caption is part of the prompt: it is the user's real question, and
-            // dropping it answers something they never asked.
-            if(turn.cancelled || !sameBot(loadStartupConfig())) return;
-            state.activeMessage=d;
-            const answer=await state.child.ask(
-              mediaPrompt(entry.att.content_type, received.path, entry.caption, confirmation.handling, videoInfo),
-              images);
-            if(!turn.cancelled) await reply(d,answer);
-          } catch {
-            if(!turn.cancelled) await reply(d, REPLIES.backend_down);
-          } finally { state.activeMessage=null; }
+          await handleAttachment(d, state, entry.att, entry.msg, entry.caption,
+            confirmation.handling, turn);
         });
       } else if (confirmation || isDecline(word) || text === '忽略') {
         reply(d, REPLIES.no_pending_media).catch(()=>console.error('Media reply failed'));
