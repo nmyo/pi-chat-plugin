@@ -177,6 +177,61 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now pi-telegram.service
 ```
 
+### 模型配置同步
+
+终端 Pi 与桥接 worker 使用不同系统账号、各自 agent 目录时，可用 `bridges/model_sync.py` 把终端 `models.json` 同步到各平台 worker。服务必须以 root 运行，只读取 root 独占的终端配置与平台配置，并把目标 `models.json` 交给对应 worker 的 uid/gid；不要把它交给 worker 执行。
+
+示例单元按本机路径、worker 目录调整：
+
+```ini
+# /etc/systemd/system/pi-model-sync.service
+[Unit]
+Description=Sync terminal Pi model config to bridge workers
+After=local-fs.target
+RequiresMountsFor=/opt/pi-chat-plugin /root/.pi/agent /srv/piworkers
+Before=pi-telegram.service pi-qq.service pi-weixin.service
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+Environment=PI_MODEL_SYNC_SOURCE=/root/.pi/agent/models.json
+Environment=PI_MODEL_SYNC_PLATFORM_CONFIG=/etc/pi-chat-bridge/platforms.json
+Environment=PI_BRIDGE_STATE_DIR=/var/lib/pi-chat-bridge
+Environment=PI_MODEL_SYNC_RELAY_URL=http://127.0.0.1:18763/v1
+ExecStart=/usr/bin/python3 /opt/pi-chat-plugin/bridges/model_sync.py
+```
+
+```ini
+# /etc/systemd/system/pi-model-sync.path
+[Unit]
+Description=Watch terminal Pi models.json
+
+[Path]
+PathChanged=/root/.pi/agent/models.json
+PathModified=/root/.pi/agent/models.json
+Unit=pi-model-sync.service
+
+[Install]
+WantedBy=multi-user.target
+```
+
+配置和启用：
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now pi-model-sync.path
+sudo systemctl start pi-model-sync.service   # 立即同步一次，不等文件变化
+journalctl -u pi-model-sync.service -n 50 --no-pager
+```
+
+- `PI_MODEL_SYNC_SOURCE` 未设置时读取 `$PI_CODING_AGENT_DIR/models.json`，再退回 `~/.pi/agent/models.json`；`PI_MODEL_SYNC_PLATFORM_CONFIG` 未设置时读取 `PI_PLATFORM_CONFIG`，再退回 `/etc/pi-chat-bridge/platforms.json`；`PI_BRIDGE_STATE_DIR` 默认 `/var/lib/pi-chat-bridge`。每个启用平台的 `worker.uid/gid/agent_dir` 必须有效，否则整次同步失败并保留旧文件。
+- 设置了 `PI_MODEL_SYNC_RELAY_URL` 时，worker 只写入该代理地址和占位 key，不会拿到上游 `apiKey`；不设置时会把上游 provider 配置原样复制到 worker 可读的 `models.json`，只在接受该风险时使用。也可用 `PI_MODEL_SYNC_EXTRA_RESTART_UNITS` 追加需要一起重启的单元，例如模型代理 `pi-model-proxy.service`。
+- 脚本调用 `systemctl try-restart --no-block`，因此服务单元里的 `Before=` 不会与重启目标互相等待；`RequiresMountsFor` 要覆盖实际使用的终端配置、worker 目录和状态目录所在挂载点。修改单元或路径后重新 `daemon-reload`，并确认 `.path` 单元处于 enabled 且 active。
+
 ## 6. 验证
 
 ```bash

@@ -322,6 +322,14 @@ Node.js 最低版本为 22.19.0。默认跟随 Pi 的 `pi-node/current/bin/node`
 
 **测试**：`tests/test_telegram_multi.py`（别人忙时不受影响、各自一个子进程和一份会话目录、陌生人被拒、主用户批准或拒绝、过期或重放无效、访客不能重启或更新、附件待处理不跨会话、到上限只淘汰最久没用的空闲子进程）、`tests/test_qq_gateway.js`（旧名单不授权、群绑定撤销、管理员私聊与群聊隔离、群内拒绝交互请求）、`tests/test_weixin_bridge.js`（扫码那个账号被回复、其他账号被过滤）、`tests/test_weixin_accounts.js`（旧单账号布局仍是一台机器人、`weixin.user_ids` 被拒、坏条目点名第几个账号的哪个字段、两台机器人的目录与游标不会共用、一个桥接进程里开两台各自的锁、同一个状态目录的第二台被拒、一台读失败不影响另一台且不丢游标）、`tests/test_credential_args.mjs`（终端上打错子命令给出用法而不是去问凭据、空参数仍去问凭据/扫码）、`tests/test_wx_scan.mjs`（扫码等待期间命令已经返回、链接进 widget、等待中不重复申请二维码、`/wx cancel` 打断轮询且不写账号、扫码成功才登记并重启）、`tests/test_chat_state.js`（ID 到目录名的映射、群标识匹配、只淘汰空闲会话）、`tests/test_whitelist_commands.js`（三个平台的 deluser/user 走同一套解析：写盘后重启、凭据里的账号与不在名单里的不重启、拒绝非法 ID 且不改文件、非 root 不能删但能看、`adduser` 只给用法、旧写法仍认；微信删的是一整台机器人、最后一台被拒、`/wx user` 列账号而不是名单）、`tests/test_credential_commands.js`（名单从文件读、删除时落盘后权限与其他字段不变、凭据里的账号来自凭据文件、删掉后桥接不再回复）、`tests/test_pi_launch.py`（会话目录按 chat 拆开，非数字的 chat 值也认，路径形状仍被忽略）、`tests/test_schedule_cleanup.mjs`（提醒送到账号本身而不是会话目录名，非数字 id 不交给 notify.py）、`tests/test_notify.py`（`--chat` 路由与格式错误退出 2）、`tests/test_startup_config.py`（名单格式错给一行提示）。
 
+## 15. 模型配置同步
+
+**行为**：终端 Pi 的 `models.json` 更新后，可同步到每个平台 worker 的 `agent_dir/models.json`，并把仍指向已不存在模型的 `model-state.json` 改为当前 provider 的首个模型；正常的模型状态文件不改写。适用于终端 Pi 与聊天桥接使用不同系统账号、各自 agent 目录的隔离部署。同步由 root 管理的 systemd oneshot 服务加 path 单元触发，写入前校验终端配置恰好一个 `api=openai-completions` 且 `baseUrl=https://主机/v1` 的 provider、非空且不重复的模型 id、非空 apiKey，以及每个已配置平台的非 root worker uid/gid、存在且不是符号链接的规范绝对 `agent_dir`。校验失败时退出非零且不写入目标文件。`models.json` 以 0600 原子替换并保留目标属主；成功后提交已配置平台服务的异步重启，可额外指定需要一起重启的单元。部署示例与环境变量见 `docs/deployment.md` 第 5 节。
+
+**边界**：默认模式会把上游 provider 配置（包括 apiKey）复制到各 worker 可读的 `models.json`；仅应在确认 worker 已隔离且接受该风险时使用。存在本地模型代理时应设置 `PI_MODEL_SYNC_RELAY_URL`（例如 `http://127.0.0.1:18763/v1`），worker 只会得到代理地址和占位 key，上游密钥留在 root 可读的源配置中。同步服务以 root 运行，源文件和环境必须由 root 控制，不能指向 worker 可写路径；它不负责启动模型代理，也不替代聊天里的模型切换命令。未部署同步单元时不会自动同步。
+
+**测试**：`tests/test_model_sync.py`（relay 与非 relay 同步、状态修复、缺失与损坏状态、输入与 worker 配置校验、systemctl 异步重启调用、失败返回码与输出不泄露密钥）、`tests/test_features_doc.py`、`tests/test_package_zip.py`。
+
 ## 数据保留与清理
 
 自定义 `PI_BRIDGE_UPLOADS_DIR` 同样参与清理和备份排除。可配置定时运行 `shared/retention.py`，默认清理超过 30 天的上传文件和回收站普通文件；`PI_RETENTION_DAYS` 可调整期限。正常会话历史、符号链接和更深层的上传目录不在清理范围内。备份排除模式通过 `--exclude-patterns` 从同一清理目录清单派生。部署方法见 `docs/deployment.md`，测试见 `tests/test_retention.py`。

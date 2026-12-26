@@ -42,7 +42,7 @@ sh -n scripts/check-release-tag.sh
 "$NODE" tests/test_session_commands.mjs
 "$PYTHON" -m unittest -v \
   tests.test_telegram_gateway tests.test_telegram_multi tests.test_telegram_logging tests.test_pi_launch \
-  tests.test_model_switch tests.test_model_command tests.test_builtin_command tests.test_shared_modules \
+  tests.test_model_switch tests.test_model_command tests.test_model_sync tests.test_builtin_command tests.test_shared_modules \
   tests.test_command_catalog tests.test_purge_stale_model_claims \
   tests.test_media tests.test_media_wiring tests.test_retention \
   tests.test_bridge_env tests.test_config_parity tests.test_telegram_api tests.test_notify \

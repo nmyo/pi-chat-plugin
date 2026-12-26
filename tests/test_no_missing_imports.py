@@ -29,7 +29,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 PYTHON_MODULES = [
-    'bridges/telegram.py', 'bridges/notify.py',
+    'bridges/telegram.py', 'bridges/notify.py', 'bridges/model_sync.py',
     'shared/media.py', 'shared/retention.py',
     'shared/status.py', 'shared/telegram_api.py', 'shared/update.py',
     'lib/config.py',

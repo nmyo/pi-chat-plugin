@@ -16,6 +16,7 @@ REQUIRED = [
     'bridges/qq.js',
     'bridges/weixin.js',
     'bridges/telegram.py',
+    'bridges/model_sync.py',
     'shared/child-lifecycle.json',
     'shared/child-lifecycle.js',
     'shared/child_lifecycle.py',
