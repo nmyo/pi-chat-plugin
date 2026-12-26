@@ -19,6 +19,7 @@
     "lib/*.js",
     "lib/*.py",
     "extensions/*.ts",
+    "scripts/ensure-ffmpeg.sh",
     "pi-launch.js",
     "pi-defaults.example.json",
     "commands.json",

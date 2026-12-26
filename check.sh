@@ -27,6 +27,7 @@ fi
 "$NODE" --check shared/child-lifecycle.js
 sh -n scripts/package.sh
 sh -n scripts/check-release-tag.sh
+sh -n scripts/ensure-ffmpeg.sh
 "$NODE" tests/test_qq_gateway.js
 "$NODE" tests/test_qq_startup.js
 "$NODE" tests/test_progress.js
@@ -48,5 +49,6 @@ sh -n scripts/check-release-tag.sh
   tests.test_bridge_env tests.test_config_parity tests.test_telegram_api tests.test_notify \
   tests.test_cli tests.test_supervisor tests.test_features_doc tests.test_status_check \
   tests.test_reply_wording tests.test_no_missing_imports tests.test_startup_config tests.test_path_defaults tests.test_cli_agent tests.test_agent_setup_doc \
-  tests.test_progress tests.test_package_zip tests.test_update tests.test_pi_package_install
+  tests.test_progress tests.test_package_zip tests.test_update tests.test_pi_package_install \
+  tests.test_ensure_ffmpeg
 printf '\nOffline checks passed. Pi RPC and real platform tests were not run.\n'
