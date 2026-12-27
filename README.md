@@ -28,7 +28,7 @@ export BRIDGE="$PWD"
 node "$BRIDGE/bridges/cli.js" --help
 ```
 
-这一步只注册扩展，不代表机器人已经上线。
+建议把插件主体放在固定目录（例如 `/opt/pi-chat/plugin`），不要使用提交哈希或随机字符串目录；升级时直接覆盖该目录中的版本文件。这一步只注册扩展，不代表机器人已经上线。
 
 1. 按[部署手册](docs/deployment.md)配置任务账号、目录和服务。只准备要启用的平台。
 2. 在本机 Pi 终端设置凭据。Telegram 需要机器人令牌和主用户数字 ID；QQ 需要 AppID、AppSecret 和管理员私聊配对；微信扫码绑定。不要把凭据或配对码发给助手。

@@ -19,17 +19,20 @@
 
 ### 源码安装
 
-按 [README](../README.md#快速安装) 克隆并注册插件。下文用 `BRIDGE` 表示包根目录，例如 `/opt/pi-chat-plugin`。路径应由管理员控制，任务账号必须能穿越父目录、读取程序，不能修改它们。
+按 [README](../README.md#快速安装) 克隆并注册插件。下文用 `BRIDGE` 表示插件主体目录，固定示例为 `/opt/pi-chat/plugin`；Node 及 `node_modules` 等运行时依赖可放在父目录 `/opt/pi-chat` 下。路径应由管理员控制，任务账号必须能穿越父目录、读取程序，不能修改它们。目录名应稳定、语义明确，不要使用提交哈希或随机字符串；升级时在固定目录内覆盖版本文件。
 
 ### 从 zip 安装
 
 从受信的 Release 下载同一构建的 zip 和校验文件。私有仓库需先登录。以下在下载目录运行，确保目标目录尚不存在：
 
 ```bash
-sha256sum -c pi-chat-plugin-latest.zip.sha256 && unzip pi-chat-plugin-latest.zip -d /opt
+sha256sum -c pi-chat-plugin-latest.zip.sha256
+mkdir -p /opt/pi-chat
+unzip pi-chat-plugin-latest.zip -d /tmp/pi-release
+mv /tmp/pi-release/pi-chat-plugin /opt/pi-chat/plugin
 ```
 
-校验和解压均成功后，设置 `export BRIDGE=/opt/pi-chat-plugin`，运行 `pi install "$BRIDGE"`。校验值不能替代来源审核。使用 Python 解压时可能丢失可执行位，检查脚本可改用 `sh "$BRIDGE/check.sh"`。
+校验和解压均成功后，设置 `export BRIDGE=/opt/pi-chat/plugin`，运行 `pi install "$BRIDGE"`。校验值不能替代来源审核。使用 Python 解压时可能丢失可执行位，检查脚本可改用 `sh "$BRIDGE/check.sh"`。升级时直接覆盖 `/opt/pi-chat/plugin` 中的版本文件，不要按版本号或哈希另建目录。
 
 ### 视频工具
 
@@ -131,8 +134,8 @@ Group=root
 UMask=0077
 NoNewPrivileges=yes
 PrivateTmp=yes
-WorkingDirectory=/opt/pi-chat-plugin
-ExecStart=/usr/bin/python3 -u /opt/pi-chat-plugin/bridges/telegram.py
+WorkingDirectory=/opt/pi-chat/plugin
+ExecStart=/usr/bin/python3 -u /opt/pi-chat/plugin/bridges/telegram.py
 Restart=on-failure
 RestartSec=5
 
@@ -199,7 +202,7 @@ sudo systemctl enable --now pi-telegram.service
 [Unit]
 Description=Sync terminal Pi model config to bridge workers
 After=local-fs.target
-RequiresMountsFor=/opt/pi-chat-plugin /root/.pi/agent /srv/piworkers
+RequiresMountsFor=/opt/pi-chat/plugin /root/.pi/agent /srv/piworkers
 Before=pi-telegram.service pi-qq.service pi-weixin.service
 
 [Service]
@@ -213,7 +216,7 @@ Environment=PI_MODEL_SYNC_SOURCE=/root/.pi/agent/models.json
 Environment=PI_MODEL_SYNC_PLATFORM_CONFIG=/etc/pi-chat-bridge/platforms.json
 Environment=PI_BRIDGE_STATE_DIR=/var/lib/pi-chat-bridge
 Environment=PI_MODEL_SYNC_RELAY_URL=http://127.0.0.1:18763/v1
-ExecStart=/usr/bin/python3 /opt/pi-chat-plugin/bridges/model_sync.py
+ExecStart=/usr/bin/python3 /opt/pi-chat/plugin/bridges/model_sync.py
 ```
 
 ```ini
@@ -292,7 +295,7 @@ Description=Remove expired Pi attachments and trashed sessions
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 /opt/pi-chat-bridge/shared/retention.py
+ExecStart=/usr/bin/python3 /opt/pi-chat/plugin/shared/retention.py
 ```
 
 ```ini
@@ -342,7 +345,7 @@ tar -czf "$OUT" "${EXCLUDES[@]}" -C / -- "${TARGETS[@]}"
 - 新生成服务使用固定 PATH。已有单元不会自动覆盖，请核查解释器和 PATH，必要时用 drop-in 调整；重启后检查服务。自定义上传路径要给清理和备份任务传入同一规范绝对路径。
 
 1. 记录当前版本、包路径、单元及覆盖项。备份配置、凭据、状态和会话，限制备份访问权限。可选的 `pi-defaults.json` 默认位于包根，或由 `PI_DEFAULTS_FILE` 指定。
-2. 在新目录准备目标版本并完成离线检查和权限核对。核对 Pi 扩展注册路径、服务工作目录和入口是否指向同一版本。换到新主机时按第 1 节运行 `scripts/ensure-ffmpeg.sh` 补齐视频工具。
+2. 将目标版本直接覆盖到固定插件目录（例如 `/opt/pi-chat/plugin`），不要把提交哈希或随机字符串加入目录名，也不要新建版本目录。覆盖前完成离线检查和权限核对，并保留覆盖前备份用于失败回滚；不要覆盖 `pi-defaults.json`、本地配置、状态、会话和凭据。核对 Pi 扩展注册路径、服务工作目录和入口是否指向同一固定版本。换到新主机时按第 1 节运行 `scripts/ensure-ffmpeg.sh` 补齐视频工具。
 3. 在维护窗口内切换目标平台，单元变更后执行 `systemctl daemon-reload`，只重启受影响的服务。按第 6 节重新验收。
 4. 若验收失败，停止新实例，恢复原注册路径、单元及兼容配置，再启动旧实例复验。不要用旧备份直接覆盖升级后产生的会话。
 
