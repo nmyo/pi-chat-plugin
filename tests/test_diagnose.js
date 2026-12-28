@@ -115,6 +115,31 @@ test('two bots sharing one state directory is reported, because the lock would f
   assert.equal(item.blocking, true);
 });
 
+test('a WeChat session directory that the worker cannot enter is reported; doctor does not repair it', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'diagnose-worker-'));
+  fs.chmodSync(base, 0o755);
+  const worker = process.getuid() === 0
+    ? {uid: 23003, gid: 23003}
+    : {uid: process.getuid(), gid: process.getgid()};
+  const session = path.join(base, 's');
+  fs.mkdirSync(session, {mode: 0o755});
+  const weixin = {
+    worker: {...worker, work_dir: base, agent_dir: base},
+    accounts: [{account_file: account('worker.json', 'wxid_worker'), session_dir: session, state_dir: path.join(base, 'd')}],
+  };
+  try {
+    const before = itemFor({weixin}, 'weixin.accounts[0].session_dir');
+    assert.equal(before.ok, false);
+    assert.equal(before.blocking, true);
+    if (process.getuid() === 0) fs.chownSync(session, worker.uid, worker.gid);
+    fs.chmodSync(session, 0o700);
+    const after = itemFor({weixin}, 'weixin.accounts[0].session_dir');
+    assert.equal(after.ok, true);
+  } finally {
+    fs.rmSync(base, {recursive: true, force: true});
+  }
+});
+
 test('weixin.user_ids is refused: WeChat has accounts, not a list of people', () => {
   const item = itemFor({userIds: [123]}, 'weixin.accounts');
   assert.equal(item.ok, false);

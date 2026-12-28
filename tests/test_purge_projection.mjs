@@ -8,16 +8,44 @@
 // keeps dying on every subsequent turn, long after the script that wrote it.
 import assert from 'node:assert/strict';
 import {mkdtemp, readFile, writeFile} from 'node:fs/promises';
+import {existsSync, readFileSync, readdirSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 
 const ROOT = new URL('..', import.meta.url).pathname;
 const run = promisify(execFile);
-const pi = await import(
-  '/opt/pi-telegram/runtime/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js'
-);
+
+function piSessionManager() {
+  const relative = 'node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js';
+  if (process.env.PI_SESSION_MANAGER) return process.env.PI_SESSION_MANAGER;
+  const installs = [
+    process.env.PI_MANAGED_INSTALL_ROOT,
+    '/root/.pi/agent/install',
+    '/opt/pi-runtime/pi/install',
+  ].filter(Boolean);
+  const candidates = [];
+  for (const install of installs) {
+    try {
+      const version = readFileSync(join(install, 'current-version'), 'utf8').trim();
+      if (version) candidates.push(join(install, 'releases', version, relative));
+    } catch {}
+    try {
+      for (const version of readdirSync(join(install, 'releases')).sort().reverse()) {
+        candidates.push(join(install, 'releases', version, relative));
+      }
+    } catch {}
+  }
+  // Older deployments installed Pi directly under the runtime directory.
+  candidates.push(join('/opt/pi-telegram/runtime', relative));
+  const found = candidates.find((candidate) => existsSync(candidate));
+  if (!found) throw new Error('Pi session-manager.js not found; set PI_SESSION_MANAGER');
+  return found;
+}
+
+const pi = await import(pathToFileURL(piSessionManager()).href);
 
 // The purger decides what to hide; the fixture only has to contain one stale
 // claim it refuses to keep.

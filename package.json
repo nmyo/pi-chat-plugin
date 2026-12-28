@@ -61,7 +61,8 @@
     "extensions": [
       "./extensions/session-manager.mjs",
       "./extensions/credentials.mjs",
-      "./extensions/tool-guard.mjs"
+      "./extensions/tool-guard.mjs",
+      "./extensions/send-file.mjs"
     ]
   },
   "scripts": {

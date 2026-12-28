@@ -3,7 +3,7 @@ const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const {PassThrough} = require('node:stream');
 const {EventEmitter} = require('node:events');
-const {WeixinPi} = require('../bridges/weixin-rpc');
+const {WeixinPi, SEND_FILE_TITLE} = require('../bridges/weixin-rpc');
 function child() { const p = new EventEmitter(); p.stdout = new PassThrough(); p.stdin = new PassThrough(); p.exitCode = null; p.kill = () => {}; return p; }
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const replies=require('../shared/replies.json');
@@ -75,4 +75,62 @@ test('an idle child is handed back instead of staying resident', async () => {
   await again;
   delete process.env.PI_CHILD_IDLE_MS;
   pi.close();
+});
+
+test('RPC forwards image blocks to Pi', async () => {
+ const proc=child(), input=[];
+ proc.stdin.on('data', x=>{ for(const line of String(x).trim().split('\n')) if(line) input.push(JSON.parse(line)); });
+ const pi=new WeixinPi({spawn:()=>proc});
+ const images=[{type:'image',data:'AAAA',mimeType:'image/png'}];
+ const turn=pi.ask('看看这张图', images, {from_user_id:'owner',context_token:'ctx'});
+ await tick();
+ const prompt=input.find(e=>e.type==='prompt');
+ assert.equal(prompt.message,'看看这张图');
+ assert.deepEqual(prompt.images, images);
+ proc.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'ok'}]}})+'\n');
+ proc.stdout.write(JSON.stringify({type:'agent_settled'})+'\n');
+ assert.equal(await turn,'ok'); pi.close();
+});
+
+test('send_file confirmation is answered by the bridge for the owning message', async () => {
+ const proc=child(), input=[];
+ proc.stdin.on('data', x=>{ for(const line of String(x).trim().split('\n')) if(line) input.push(JSON.parse(line)); });
+ let fail=false; const seen=[];
+ const pi=new WeixinPi({spawn:()=>proc, onSendFile: async (payload, msg) => { seen.push({payload,msg}); if(fail) throw Error('upload failed'); }});
+ const ownerMsg={from_user_id:'owner',context_token:'ctx-send'};
+ const turn=pi.ask('把文件发给我', [], ownerMsg);
+ await tick();
+ proc.stdout.write(JSON.stringify({type:'extension_ui_request',id:'ui-1',method:'confirm',title:SEND_FILE_TITLE,
+   message:JSON.stringify({path:'/tmp/a.png',caption:'这是说明'})})+'\n');
+ for(let i=0;i<50 && !input.some(e=>e.type==='extension_ui_response');i++) await tick();
+ let response=input.find(e=>e.type==='extension_ui_response');
+ assert.equal(response.id,'ui-1');
+ assert.equal(response.confirmed,true);
+ assert.deepEqual(seen[0].payload,{path:'/tmp/a.png',caption:'这是说明'});
+ assert.equal(seen[0].msg,ownerMsg);
+ fail=true;
+ proc.stdout.write(JSON.stringify({type:'extension_ui_request',id:'ui-2',method:'confirm',title:SEND_FILE_TITLE,
+   message:JSON.stringify({path:'/tmp/b.png',caption:''})})+'\n');
+ for(let i=0;i<50 && !input.some(e=>e.id==='ui-2');i++) await tick();
+ response=input.find(e=>e.id==='ui-2');
+ assert.equal(response.confirmed,false,'a failed upload must not tell the model it sent the file');
+ proc.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'done'}]}})+'\n');
+ proc.stdout.write(JSON.stringify({type:'agent_settled'})+'\n');
+ assert.equal(await turn,'done'); pi.close();
+});
+
+test('other extension confirmations are still not shown and are cancelled', async () => {
+ const proc=child(), input=[];
+ proc.stdin.on('data', x=>{ for(const line of String(x).trim().split('\n')) if(line) input.push(JSON.parse(line)); });
+ const pi=new WeixinPi({spawn:()=>proc});
+ const turn=pi.ask('需要确认吗');
+ await tick();
+ proc.stdout.write(JSON.stringify({type:'extension_ui_request',id:'ui-other',method:'confirm',title:'Delete file?',message:'sure?'})+'\n');
+ const response=input.find(e=>e.type==='extension_ui_response');
+ assert.equal(response.id,'ui-other'); assert.equal(response.cancelled,true);
+ proc.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'answer'}]}})+'\n');
+ proc.stdout.write(JSON.stringify({type:'agent_settled'})+'\n');
+ const result=await turn;
+ assert.match(result, /answer/);
+ assert.ok(result.includes(replies.request_not_shown)); pi.close();
 });

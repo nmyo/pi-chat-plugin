@@ -4,8 +4,9 @@ const {idleMs: childIdleMs} = require('../shared/child-lifecycle');
 // Every sentence both bridges can send in the same situation has one home; the
 // model answers are shared with the Telegram bridge through lib/model-command.js.
 const REPLIES = require('../shared/replies.json');
+const SEND_FILE_TITLE = 'pi-chat-bridge:send-file';
 class WeixinPi {
-  constructor({spawn}) { this.spawn=spawn; this.proc=null; this.pending=null; this.idleTimer=null; }
+  constructor({spawn, onSendFile}) { this.spawn=spawn; this.onSendFile=onSendFile; this.proc=null; this.pending=null; this.idleTimer=null; }
   // Between messages the child is only the Pi runtime's memory: nothing in it is
   // needed to answer the next one, because ask() starts a fresh child when this
   // one is gone. Same operation as a reload's discard, on a timer.
@@ -29,6 +30,16 @@ class WeixinPi {
       const p=this.pending; if (this.proc!==proc || !p) return;
       if (event.type==='extension_ui_request') {
         if (event.method==='notify') { if (event.message) p.text.push(event.message); return; }
+        if (event.method==='confirm' && event.title===SEND_FILE_TITLE) {
+          let payload;
+          try { payload=JSON.parse(String(event.message||'')); } catch { payload=null; }
+          const respond=confirmed=>{
+            if (this.proc===proc && proc.stdin.writable) proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:event.id,confirmed:!!confirmed})+'\n');
+          };
+          if (!payload || typeof payload.path!=='string' || !p.msg || typeof this.onSendFile!=='function') { respond(false); return; }
+          Promise.resolve().then(()=>this.onSendFile(payload,p.msg)).then(()=>respond(true),()=>respond(false));
+          return;
+        }
         if (!['confirm','select','input','editor'].includes(event.method)) return;
         p.text.push(REPLIES.request_not_shown);
         if (proc.stdin.writable) proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:event.id,cancelled:true})+'\n');
@@ -95,14 +106,16 @@ class WeixinPi {
     return {current: state.data?.model, models: listed.data?.models || []};
   }
   setModel(provider, id) { return this.command({type:'set_model', provider, modelId:id}); }
-  ask(text) {
+  ask(text, images = [], msg = null) {
     this.clearIdle();
     if(this.pending) return Promise.resolve(REPLIES.busy);
     if(!this.proc) this.start();
     return new Promise(resolve=>{
       const timer=setTimeout(()=>{this.finish(REPLIES.turn_timeout);this.close();},require('../shared/turn-timeout.json').timeout_ms);
-      const pending=this.pending={resolve,timer,text:[],errors:false};
-      this.proc.stdin.write(JSON.stringify({id:'weixin',type:'prompt',message:text})+'\n',err=>{
+      const pending=this.pending={resolve,timer,text:[],errors:false,msg};
+      const payload={id:'weixin',type:'prompt',message:text};
+      if (Array.isArray(images) && images.length) payload.images=images;
+      this.proc.stdin.write(JSON.stringify(payload)+'\n',err=>{
         if(err && this.pending===pending) this.close();
       });
     });
@@ -119,4 +132,4 @@ class WeixinPi {
   }
   close() { this.clearIdle(); const p=this.proc;this.proc=null;if(p) p.kill('SIGTERM');this.finish(REPLIES.backend_down); }
 }
-module.exports={WeixinPi};
+module.exports={WeixinPi, SEND_FILE_TITLE};

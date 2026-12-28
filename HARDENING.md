@@ -23,8 +23,8 @@
 }
 ```
 
-预建 work_dir、agent_dir、session_dir，由 worker 持有，0700，规范绝对路径，不能使用符号链接。微信把 worker 放在 weixin 段，各账号使用各自的 session_dir；state_dir 仍归桥接。新绑定也须检查目录属主。只迁移必要的会话数据，不要复制 root 的整个 agent 目录。单独配置受限的模型访问方式；worker 能读到的模型凭据也可能被获准用户读到。不要交给它平台凭据。未配置时任务拒绝启动，不回退到 root；--describe 只展示计划，不能证明权限配置通过。
-4. 各桥接使用相同的、root 控制的本地 PI_BRIDGE_STATE_DIR 才能互斥。预建 uploads/telegram、uploads/qq，root 持有、组为对应 worker 私有组，0750，父路径仅允许必要的穿越权限，避免开放其他状态。新下载文件按组只读 0640。不要让 worker 写入上传目录。平台目录内普通下载按文件逻辑大小累计，Telegram 1 GiB、QQ 10 GiB，满额拒绝，不自动清理。另配磁盘、inode、CPU、内存和网络限制；这里不是全盘配额，也未证明 QQ URL 存在 SSRF。
+预建 work_dir、agent_dir、session_dir，由 worker 持有，0700，规范绝对路径，不能使用符号链接。微信把 worker 放在 weixin 段，各账号使用各自的 session_dir；state_dir 仍归桥接。`/wx` 绑定、保存平台配置和微信桥接启动时会自动把各账号的 session_dir（含共用的 weixin-sessions 父目录）递归 chown 给配置的 worker 并收紧到 0700，同时只给 root 持有的状态目录补最小穿越位，所以旧版本留下的 root 属主目录会在重启后自愈；work_dir、agent_dir 和 state_dir 不会自动交给 worker。`doctor` 只报告此类属主/权限或父路径穿越问题，不修改目录。只迁移必要的会话数据，不要复制 root 的整个 agent 目录。单独配置受限的模型访问方式；worker 能读到的模型凭据也可能被获准用户读到。不要交给它平台凭据。未配置时任务拒绝启动，不回退到 root；--describe 只展示计划，不能证明权限配置通过。
+4. 各桥接使用相同的、root 控制的本地 PI_BRIDGE_STATE_DIR 才能互斥。预建或由 `preparePlatform`/微信绑定自动准备 uploads/telegram、uploads/qq、uploads/weixin，root 持有、组为对应 worker 私有组，0750，父路径仅允许必要的穿越权限，避免开放其他状态。新下载文件按组只读 0640。不要让 worker 写入上传目录。平台目录内普通下载按文件逻辑大小累计，Telegram 1 GiB、QQ 10 GiB、微信 10 GiB，满额拒绝，不自动清理。另配磁盘、inode、CPU、内存和网络限制；这里不是全盘配额，也未证明 QQ URL 存在 SSRF。
 
 ## 上线前验证
 

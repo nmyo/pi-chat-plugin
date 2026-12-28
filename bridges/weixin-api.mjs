@@ -116,6 +116,16 @@ export async function withTyping(account, to, context, signal, work) {
     if (ticket) void send(2);
   }
 }
+export async function sendItem(account, to, context, item, signal) {
+  return request(account.baseUrl, '/ilink/bot/sendmessage', { token: account.token, signal, body: { msg: { from_user_id: '', to_user_id: to, client_id: randomUUID(), message_type: 2, message_state: 2, context_token: context, item_list: [item] }, base_info: { channel_version: '3.0.0-beta-1', bot_agent: 'Pi/1.0' } } });
+}
 export async function sendText(account, to, context, text, signal) {
-  return request(account.baseUrl, '/ilink/bot/sendmessage', { token: account.token, signal, body: { msg: { from_user_id: '', to_user_id: to, client_id: randomUUID(), message_type: 2, message_state: 2, context_token: context, item_list: [{ type: 1, text_item: { text } }] }, base_info: { channel_version: '3.0.0-beta-1', bot_agent: 'Pi/1.0' } } });
+  return sendItem(account, to, context, { type: 1, text_item: { text } }, signal);
+}
+export async function getUploadUrl(account, {to, mediaType, filekey, rawsize, rawfilemd5, filesize, aeskeyHex, signal}) {
+  return request(account.baseUrl, '/ilink/bot/getuploadurl', { token: account.token, signal, body: {
+    filekey, media_type: mediaType, to_user_id: to, rawsize, rawfilemd5, filesize,
+    no_need_thumb: true, aeskey: aeskeyHex,
+    base_info: { channel_version: '3.0.0-beta-1', bot_agent: 'Pi/1.0' },
+  } });
 }

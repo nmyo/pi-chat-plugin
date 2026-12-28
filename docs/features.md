@@ -1,10 +1,10 @@
 # 功能清单
 
-安全修订：见 [迁移条件](../HARDENING.md)。Linux 桥接服务仍为 root，Pi 任务必须经 setpriv 切换到平台专用非零 UID/GID，清空附加组、能力边界集、可继承和环境能力，并限制提权。未配置则拒绝执行。验证时应在与生产相同的 systemd 权限下启动任务，确认桥接仍能切换 UID，且任务的 CapInh、CapPrm、CapEff、CapBnd、CapAmb 全为零。附件目录累计预算：Telegram 1 GiB、QQ 10 GiB；不自动删除。微信解绑移入私有 revoked 目录，需另行撤销远端凭据。Telegram 撤权清理待处理附件、尝试结束进程组并复核回复授权。Telegram 和 QQ 维护请求对同一状态目录加非阻塞互斥锁；更新只传状态，不回显子进程输出。
+安全修订：见 [迁移条件](../HARDENING.md)。Linux 桥接服务仍为 root，Pi 任务必须经 setpriv 切换到平台专用非零 UID/GID，清空附加组、能力边界集、可继承和环境能力，并限制提权。未配置则拒绝执行。验证时应在与生产相同的 systemd 权限下启动任务，确认桥接仍能切换 UID，且任务的 CapInh、CapPrm、CapEff、CapBnd、CapAmb 全为零。附件目录累计预算：Telegram 1 GiB、QQ 10 GiB、微信 10 GiB；不自动删除。微信解绑移入私有 revoked 目录，需另行撤销远端凭据。Telegram 撤权清理待处理附件、尝试结束进程组并复核回复授权。Telegram 和 QQ 维护请求对同一状态目录加非阻塞互斥锁；更新只传状态，不回显子进程输出。
 
 Node.js 最低版本为 22.19.0。默认跟随 Pi 的 `pi-node/current/bin/node` 软链接，找不到时从 PATH 查找；可用 PI_NODE 指定绝对路径。切换版本后重启桥接服务即可使用新版本。
 
-本文件是插件功能的唯一真相源。各节说明当前行为、限制和测试依据。没有特别注明时，附件、定时和维护命令限 Telegram 与 QQ 私聊。操作步骤见[使用指南](usage.md)。
+本文件是插件功能的唯一真相源。各节说明当前行为、限制和测试依据。没有特别注明时，附件、定时和维护命令限 Telegram 与 QQ 私聊；微信的附件和文件发送见「微信桥接」与第 3 节。操作步骤见[使用指南](usage.md)。
 
 ## 术语
 
@@ -23,7 +23,9 @@ Node.js 最低版本为 22.19.0。默认跟随 Pi 的 `pi-node/current/bin/node`
 
 ## 微信桥接
 
-微信只处理绑定账号的私聊文字。支持 `/status`、`/new`、`/model`、`/thinking` 和 `/name`；未支持的斜杠命令不送模型。不接收附件，不跨平台发送提醒。消息游标在任务执行前保存，进程崩溃时未完成的消息可能丢失。
+微信处理绑定账号的私聊文字和附件（图片、视频、语音、文件，可带附言）。支持 `/status`、`/new`、`/model`、`/thinking` 和 `/name`；未支持的斜杠命令不送模型。大附件先确认再下载，规则与第 3 节相同；单条消息可同时带附言。微信任务可调用 `send_file` 工具把本机文件发回当前聊天（见第 3 节「发送文件」）。不跨平台发送提醒。消息游标在任务执行前保存，进程崩溃时未完成的消息可能丢失。
+
+**测试**：`tests/test_weixin_bridge.js`（授权、本地命令、长任务只回复结果）、`tests/test_weixin_media.js`（附件类型、CDN 白名单与解密、确认/拒绝/多附件、上传加密与 file_item）、`tests/test_send_file_extension.mjs`（仅微信注册发送工具、路径校验与确认）、`tests/test_weixin_rpc.js`（图片透传、发送文件确认、普通交互请求仍取消）。
 
 同一服务可运行多台机器人，绑定与移除见第 14 节。测试：`tests/test_weixin_bridge.js`、`tests/test_weixin_accounts.js`、`tests/test_weixin_rpc.js`、`tests/test_weixin_login.js`、`tests/test_wx_scan.mjs`。
 
@@ -71,7 +73,7 @@ Node.js 最低版本为 22.19.0。默认跟随 Pi 的 `pi-node/current/bin/node`
 
 ## 3. 附件（图片 / 视频 / 语音 / 文件）
 
-**触发**：发附件，可带附言。QQ 忙碌时确认已有附件会提示稍后再试，并保留尚未过期的附件供重试。
+**触发**：发附件，可带附言（Telegram、QQ、微信私聊）。QQ 忙碌时确认已有附件会提示稍后再试，并保留尚未过期的附件供重试。
 
 **行为**：小附件直接下载并分析；超过阈值（`shared/media-prompts.json` 的 `confirm_over_mb`，默认 **10MB**）才询问。桥接提示附件类型和大小，用户回复 `y` 确认后才下载：
 
@@ -86,17 +88,19 @@ Node.js 最低版本为 22.19.0。默认跟随 Pi 的 `pi-node/current/bin/node`
 - **确认后面可以直接写要求**：`y 提取兑换码`，或 `y 2 提取兑换码`。要求会被单独标注成「我的要求：」交给模型，与随文件发的附言（「你的附言：」）分开——它们是两条不同消息里的话。
 - 有待处理附件时，回复 `n` 会移除待处理条目，之后不能再下载该附件。
 - 确认词后面必须跟空白、分隔符、8 位确认码或行尾，所以「处理一下这个表格」仍然是一个普通任务，不会被当成确认。
-- 单文件上限：Telegram **20MB**（Bot API `getFile` 的硬限制），QQ 5GB（走自己的 HTTP 直链）。
-- **图片另有 20MB 上限**（`shared/media-prompts.json` 的 `solver_image_mb`），两个平台相同。文件可以大，因为模型只拿到路径；图片不行，桥接会把整张图 base64 塞进一次 RPC 请求。QQ 的 5GB 附件闸若也用在图片上，一张满额图片会分配出约 6.7GB 的字符串并把服务打死。超限时只报一行原因，不编码、不送模型。测试：`tests/test_media.py` 断言 `solver_image_mb` 是 20 且不大于 Telegram 的下载上限；`tests/test_telegram_gateway.py::test_an_image_larger_than_the_solver_cap_is_not_encoded` 与 `tests/test_qq_gateway.js` 的 `img-huge` 段驱动真实处理器，断言超限图片**不进** RPC 请求且回复点名 20MB。
+- 单文件上限：Telegram **20MB**（Bot API `getFile` 的硬限制），QQ 5GB（走自己的 HTTP 直链），微信 5GB（CDN 加密下载）。
+- **图片另有 20MB 上限**（`shared/media-prompts.json` 的 `solver_image_mb`），三个平台相同。文件可以大，因为模型只拿到路径；图片不行，桥接会把整张图 base64 塞进一次 RPC 请求。QQ 的 5GB 附件闸若也用在图片上，一张满额图片会分配出约 6.7GB 的字符串并把服务打死。超限时只报一行原因，不编码、不送模型。测试：`tests/test_media.py` 断言 `solver_image_mb` 是 20 且不大于 Telegram 的下载上限；`tests/test_telegram_gateway.py::test_an_image_larger_than_the_solver_cap_is_not_encoded` 与 `tests/test_qq_gateway.js` 的 `img-huge` 段驱动真实处理器，断言超限图片**不进** RPC 请求且回复点名 20MB。
 - **视频抽帧**：文件下载后，桥接调用 `shared/video.py`，用 ffmpeg/ffprobe 在整个视频时长内按时间顺序均匀抽帧（短于 `max_frames*interval_seconds` 的视频每 `interval_seconds` 秒抽一帧，更长的视频均匀抽 `max_frames` 帧；默认最多 60 帧、每秒 1 帧、每帧宽度不超过 960，配置在 `shared/media-prompts.json` 的 `video_frames`），没有截断抽帧的总时限，`frame_timeout_seconds` 只是单次 ffmpeg 调用的安全超时。中等时长视频（`batch_max_seconds` 以内）用一次 ffmpeg 批处理解码出全部帧，批处理失败或超时再逐帧定位补抽同一组时间点，仍覆盖完整时长。帧编码为 JPEG 放进 `images`，与图片一样交给模型，整批帧总大小不超过单图 20MB 上限；提示词写入视频时长、分辨率、帧数并让能力判断交给 `[能力]`。ffmpeg/ffprobe 缺失、探测失败、解码失败时，退回只传路径的提示词，明确说明看不到画面且禁止猜测内容，不发送 `images`。抽出的临时帧目录在发送前删除。测试：`tests/test_video.py`（抽帧数量、全时长覆盖、批处理回退、宽度上限、超时、坏帧、缺失工具）、`tests/test_media.py`、`tests/test_media_wiring.py`、`tests/test_telegram_gateway.py::test_video_frames_are_attached_with_metadata_in_the_prompt`、`test_video_without_frames_falls_back_to_path_only_prompt` 与 `tests/test_qq_gateway.js` 的 `vid-take`/`vid-fallback` 段。
 
 - 超限在**下载前**拒绝，并用上报的大小判断。旧版本先调 `getFile`，靠异常发现超限，于是 20MB～5GB 的文件被正常受理、发确认码、用户回复后才失败。
-- 磁盘剩余低于 2GB 拒绝接收。剩余空间按**文件落地的那块盘**算，不是根分区：上传目录可能单独挂载，这时根盘的余量说明不了这次下载装不装得下；两个平台共享上传目录锁，按实际字节限制写盘，查不到容量就拒绝。只用 HTTPS 和独占随机文件，异常中断清理本次文件。测试：`tests/test_telegram_gateway.py::test_the_free_space_check_looks_at_the_downloads_filesystem`（上传盘设为 0 字节、根盘充足时必须拒绝）、`tests/test_qq_gateway.js` 的「一次上传只查一次剩余空间」。
+- 磁盘剩余低于 2GB 拒绝接收。剩余空间按**文件落地的那块盘**算，不是根分区：上传目录可能单独挂载，这时根盘的余量说明不了这次下载装不装得下；各平台共享上传目录锁，按实际字节限制写盘，查不到容量就拒绝。只用 HTTPS 和独占随机文件，异常中断清理本次文件。测试：`tests/test_telegram_gateway.py::test_the_free_space_check_looks_at_the_downloads_filesystem`（上传盘设为 0 字节、根盘充足时必须拒绝）、`tests/test_qq_gateway.js` 的「一次上传只查一次剩余空间」。
 - 附言与文件一起交给模型，不会被丢弃。确认码后的要求同样保留，且与附言分开标注。
 - 解析规则只在 `shared/media.py` 的 `parse_confirmation` 写一次，`bridges/qq.js` 的 `parseConfirmation` 是逐字镜像，`tests/test_media.py::test_the_javascript_bridge_splits_the_same_way` 把两边钉在一起。
 - 确认提示里显示**附言和引用**，这是下载前最后一次能看到模型将收到什么的机会。
 
-**图文并存**：Telegram 的 `caption`、QQ 的图文同条消息都保留，不作为互斥分支。
+**图文并存**：Telegram 的 `caption`、QQ 和微信的图文同条消息都保留，不作为互斥分支。
+
+**发送文件（微信）**：微信任务可调用 `send_file` 工具发送本机文件（图片、视频、语音、文档等）；参数 `path` 必须是当前任务可读的规范真实普通文件，`caption` 可选，会先作为文字发出。桥接加密上传到微信 CDN，再以文件消息发回当前聊天；单文件上限 2GB，凭据和保护文件拒绝发送。上传失败或用户拒绝时工具会明确返回未发送，不会伪装成功。该工具只在微信平台注册。测试：`tests/test_send_file_extension.mjs`、`tests/test_weixin_media.js`、`tests/test_weixin_rpc.js`。
 
 **测试**：`tests/test_media.py`（文案与 MIME 嗅探）、`tests/test_media_wiring.py`（两桥接共用文案与视频抽帧接线）、`tests/test_video.py`（抽帧与回退）、`tests/test_telegram_gateway.py::test_an_oversized_file_is_refused_before_getFile`。
 
@@ -337,7 +341,7 @@ Node.js 最低版本为 22.19.0。默认跟随 Pi 的 `pi-node/current/bin/node`
 写在这里是为了不再被反复问起，也避免有人以为坏了：
 
 - 音频转写：没有该能力，提示词明确禁止猜测或复述其内容。
-- QQ 引用消息解析、微信附件和微信提醒。
+- QQ 引用消息解析和微信提醒。
 - 同平台用户之间的系统级隔离。不同会话仍共享平台 worker 的权限。
 
 ---

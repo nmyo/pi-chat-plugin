@@ -64,7 +64,7 @@ node "$BRIDGE/bridges/cli.js" init --json
 
 默认配置文件为 `/etc/pi-chat-bridge/platforms.json`，由 root 持有，权限 0600。只配置需要的平台。为每个平台合并[worker 示例](../HARDENING.md#迁移前提与阻断条件)，为会话预建不同的私有目录。桥接凭据保存在桥接 agent 目录的 `chat-bridge/credentials/`，平台配置只引用文件路径。
 
-在本机 Pi 终端操作。保存后可能自动启动或重启服务，先安排维护窗口，随后核对 worker、凭据路径和目录属主。
+在本机 Pi 终端操作。保存后可能自动启动或重启服务，先安排维护窗口，随后核对 worker、凭据路径和目录属主。配置了 worker 时，`/wx` 新绑定、保存平台配置和微信桥接启动会自动把账号会话目录交给 worker（0700），旧目录无需手工 chown；`doctor` 会报告它不自动修复的属主或父目录穿越问题。
 
 - Telegram：用 `/tg` 填写机器人令牌和主用户数字 ID。主用户可通过 `/allow`、`/deny` 审批申请；`telegram.user_ids` 是额外授权的正整数 ID 列表。获准私聊用户共享平台低权限账号，只有主用户可远程更新和重启。
 - QQ：用 `/qq` 输入 AppID 和 AppSecret。管理员在 5 分钟内私聊机器人发送终端显示的完整配对指令，回到本机核对并确认 OpenID。不要转发配对码。重新绑定前用 `/qq stop` 停止原实例，取消后可用 `/qq start` 恢复。
@@ -84,7 +84,7 @@ node "$BRIDGE/bridges/cli.js" init --json
   }
   ```
 
-  单账号也可用 `weixin.account_file`、`session_dir` 和 `state_dir`。不支持 `weixin.user_ids`。重复的状态目录会导致诊断失败。使用 `/wx user` 查看绑定；解绑和令牌撤销见[安全说明](../HARDENING.md)。
+  单账号也可用 `weixin.account_file`、`session_dir` 和 `state_dir`。全新安装可以预建 worker 持有的 `work_dir`、`agent_dir`，会话目录即使由 root 预建也会在绑定或服务启动时归 worker；`state_dir` 保持 root 持有。不支持 `weixin.user_ids`。重复的状态目录会导致诊断失败。使用 `/wx user` 查看绑定；解绑和令牌撤销见[安全说明](../HARDENING.md)。
 
 ### QQ 群聊
 
