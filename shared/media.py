@@ -154,7 +154,8 @@ def needs_confirmation(size):
     tiny image made the user approve what they had just intentionally sent.
     """
     return bool(size and size > CONFIRM_OVER_BYTES)
-VIDEO_FRAMES = dict({'max_frames': 6, 'max_width': 960, 'timeout_seconds': 20})
+VIDEO_FRAMES = dict({'max_frames': 60, 'interval_seconds': 1.0, 'max_width': 960,
+                       'frame_timeout_seconds': 30, 'batch_max_seconds': 600})
 VIDEO_FRAMES.update(PROMPTS.get('video_frames') or {})
 
 

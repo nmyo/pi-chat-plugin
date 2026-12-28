@@ -146,9 +146,12 @@ class SolverLimit(unittest.TestCase):
 
     def test_video_frames_limits_live_in_the_shared_data_file(self):
         settings = PROMPTS['video_frames']
-        self.assertEqual(settings['max_frames'], 6)
+        self.assertEqual(settings['max_frames'], 60)
+        self.assertEqual(settings['interval_seconds'], 1)
         self.assertEqual(settings['max_width'], 960)
-        self.assertEqual(settings['timeout_seconds'], 20)
+        self.assertEqual(settings['frame_timeout_seconds'], 30)
+        # No whole-video deadline: the old timeout_seconds=20 truncated extraction.
+        self.assertNotIn('timeout_seconds', settings)
 
     def test_the_cap_is_below_telegram_so_neither_platform_is_the_odd_one_out(self):
         telegram = (Path(__file__).resolve().parent.parent / 'bridges' / 'telegram.py').read_text(encoding='utf-8')

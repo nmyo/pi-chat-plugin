@@ -518,7 +518,7 @@ const MAX_MEDIA_BYTES = 5 * 1024 ** 3;
 const SOLVER_IMAGE_BYTES = (MEDIA_PROMPTS.solver_image_mb || 20) * 1024 * 1024;
 const MIN_FREE_BYTES = 2 * 1024 ** 3;
 
-// A video becomes a few JPEG frames, passed exactly like a photo. shared/video.py
+// A video becomes evenly spaced JPEG frames covering its whole duration, passed exactly like a photo. shared/video.py
 // owns ffmpeg/ffprobe and the limits from media-prompts.json; when tools are
 // missing or the file cannot be decoded this returns no frames and the bridge sends
 // the path-only prompt instead. Frames live in a temporary directory that is removed
@@ -529,11 +529,13 @@ async function extractVideoFrames(videoPath) {
     fs.mkdirSync(uploadsDir, {recursive: true, mode: 0o700});
     dir = fs.mkdtempSync(path.join(uploadsDir, '.video-'));
     const settings = MEDIA_PROMPTS.video_frames || {};
-    const timeoutSeconds = Number(settings.timeout_seconds) || 20;
-    const frameLimit = Number(settings.max_frames) || 6;
+    const frameLimit = Number(settings.max_frames) || 60;
+    // No outer wall-clock timeout here: shared/video.py enforces a per-ffmpeg-call
+    // safety timeout and samples the whole timeline, so a large frame count must
+    // not be killed by the bridge before extraction finishes.
     const {stdout} = await execFileAsync(paths.python,
       [path.join(ROOT, 'shared', 'video.py'), videoPath, dir],
-      {timeout: (timeoutSeconds + 5) * 1000, maxBuffer: 1024 * 1024});
+      {maxBuffer: 1024 * 1024});
     let result = {};
     try { result = JSON.parse(String(stdout || '').trim()); } catch {}
     if (!result.ok || !Array.isArray(result.frames) || !result.frames.length) {
@@ -550,7 +552,9 @@ async function extractVideoFrames(videoPath) {
       try { raw = fs.readFileSync(resolved); } catch { continue; }
       if (!raw.length || raw.length > SOLVER_IMAGE_BYTES) continue;
       total += raw.length;
-      if (total > SOLVER_IMAGE_BYTES * frameLimit) break;
+      // Keep the whole images block within one image's RPC budget instead of
+      // multiplying the 20MB cap by the frame count.
+      if (total > SOLVER_IMAGE_BYTES) break;
       images.push({type: 'image', data: raw.toString('base64'), mimeType: imageMime(raw)});
     }
     if (!images.length) return {images: [], info: null};

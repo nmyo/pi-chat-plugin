@@ -620,10 +620,16 @@ def video_frames(path):
             logging.warning('Video frames unavailable (%s)', result.get('reason', 'failed'))
             return [], None
         images = []
+        total = 0
         for frame in result['frames']:
             raw = Path(frame).read_bytes()
             if len(raw) > media.SOLVER_IMAGE_BYTES:
                 continue
+            total += len(raw)
+            # The whole images block must fit one RPC request: cap the combined
+            # size at the same 20MB limit used for a single image.
+            if total > media.SOLVER_IMAGE_BYTES:
+                break
             images.append({'type': 'image',
                            'data': base64.b64encode(raw).decode(),
                            'mimeType': media.image_mime(raw)})

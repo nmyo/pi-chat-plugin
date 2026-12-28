@@ -12,7 +12,7 @@
     "video": {
       "label": "视频",
       "body": "[收到视频] 文件已保存：{path}\n未能抽取视频画面（可能没有可用的视频处理工具，或文件无法解码）；无法查看视频画面，也没有音频转写能力；可以处理文件本身并使用文件名、大小等元数据，不要描述视频内容。",
-      "frames_body": "[收到视频] 文件已保存：{path}\n视频时长 {duration} 秒，分辨率 {width}x{height}；已按时间顺序抽取 {frames} 帧画面并随本条消息提供。能否查看画面以系统提示里 [能力] 的说明为准：说支持就依据画面回答，就不要说自己看不到；说不支持就明说看不到并请用户改用文字或上传截图。没有音频转写能力，不要猜测声音内容；也不要编造画面里没有的内容。"
+      "frames_body": "[收到视频] 文件已保存：{path}\n视频时长 {duration} 秒，分辨率 {width}x{height}；已按时间顺序均匀抽取 {frames} 帧画面，覆盖整个视频时长，并随本条消息提供。能否查看画面以系统提示里 [能力] 的说明为准：说支持就依据画面回答，就不要说自己看不到；说不支持就明说看不到并请用户改用文字或上传截图。没有音频转写能力，不要猜测声音内容；也不要编造画面里没有的内容。"
     },
     "audio": {
       "label": "语音",
@@ -43,9 +43,11 @@
   "ambiguous": "现在有 {count} 个文件等着处理：{listed}。\n回复“y 1”到“y {count}”指定哪一个，或者“n”全部丢弃。",
   "_ambiguous_comment": "Two or more files waiting and no number given. Listing them in arrival order is the only answer that is not a guess: a number can be counted, a code can only be copied.",
   "video_frames": {
-    "_comment": "视频抽帧设置。两个桥接和 shared/video.py 都读这里：最多抽 max_frames 帧，每帧宽度不超过 max_width 像素，整段抽帧的 ffmpeg 总时限 timeout_seconds 秒。",
-    "max_frames": 6,
+    "_comment": "视频抽帧设置。两个桥接和 shared/video.py 都读这里：短于 max_frames*interval_seconds 的视频每 interval_seconds 秒抽一帧，更长的视频在完整时长内均匀抽 max_frames 帧；没有截断抽帧的总时限。每帧宽度不超过 max_width 像素；frame_timeout_seconds 是单次 ffmpeg 调用的安全超时（不是整段视频的时限）；batch_max_seconds 以内的视频用一次 ffmpeg 批处理解码，失败或超时再逐帧定位补抽。",
+    "max_frames": 60,
+    "interval_seconds": 1,
     "max_width": 960,
-    "timeout_seconds": 20
+    "frame_timeout_seconds": 30,
+    "batch_max_seconds": 600
   }
 }
