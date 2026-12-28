@@ -1,10 +1,10 @@
 // Behavioural checks for /schedule, the one Pi command /help lists that lives in
-// extensions/session-manager.ts. /model and /new are bridge commands now: their
+// extensions/session-manager.mjs. /model and /new are bridge commands now: their
 // behaviour is checked where the RPC answers are interpreted (test_telegram_gateway.py,
 // test_qq_gateway.js, test_weixin_rpc.js, test_weixin_bridge.js). /sessions was removed
 // along with the rest of the session-inspection surface (see docs/usage.md).
 //
-// These handlers live in extensions/session-manager.ts and were only ever checked
+// These handlers live in extensions/session-manager.mjs and were only ever checked
 // for *registration* -- that a handler of the right shape existed. Nothing called
 // them, so their argument parsing, their refusal branches and the text they report
 // could break without a single test noticing.
@@ -35,9 +35,8 @@ const pi = {
   async setModel(model) { pi.lastModel = model; return pi.setModelResult ?? true; },
   setModelResult: true,
 };
-// A .mts copy loads as ESM even though the package itself has no "type": "module".
-const modulePath = join(dir, "session-manager.mts");
-await copyFile(join(ROOT, "extensions/session-manager.ts"), modulePath);
+const modulePath = join(dir, "session-manager.mjs");
+await copyFile(join(ROOT, "extensions/session-manager.mjs"), modulePath);
 const extension = await import(modulePath);
 extension.default(pi);
 
@@ -103,13 +102,13 @@ assert.match(await run("schedule", "once 5m"), /定时内容不能为空/, "an e
   process.env.PI_BRIDGE_ROOT = bridge;
   process.env.PI_PLATFORM = "telegram";
 
-  let source = await readFile(join(ROOT, "extensions/session-manager.ts"), "utf-8");
+  let source = await readFile(join(ROOT, "extensions/session-manager.mjs"), "utf-8");
   source = source.replace('const unitDir = "/etc/systemd/system";', `const unitDir = ${JSON.stringify(units)};`);
   source = source.replaceAll('"/usr/bin/systemctl"', JSON.stringify(systemctl));
   assert.notEqual(source.indexOf(units), -1, "the unit directory redirect took effect");
   assert.equal(source.indexOf('"/etc/systemd/system"'), -1, "no write can escape to the real system");
 
-  const schedModule = join(sched, "session-manager.mts");
+  const schedModule = join(sched, "session-manager.mjs");
   await writeFile(schedModule, source);
   const schedCommands = new Map();
   (await import(schedModule)).default({

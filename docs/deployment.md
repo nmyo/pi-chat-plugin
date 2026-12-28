@@ -52,6 +52,8 @@ sh "$BRIDGE/scripts/ensure-ffmpeg.sh"
 
 启动器先从服务 PATH 查找 Pi，再检查桥接 agent 目录的 `bin/pi`。可用 `pi-defaults.json` 覆盖自动值，平台配置的 `common` 同名字段优先。实际任务的工作目录和 agent 目录由 worker 指定。
 
+性能上，`cli` 应指向 Pi 包内的 `dist/bundle/cli.js`：同包的 `dist/cli.js` 是未打包入口，启动时会逐个加载大量模块，实测多花约 8 秒。桥接自带的扩展是 `.mjs`，Pi 会直接按原生 ESM 加载，不再触发 jiti/Babel 转译，可再省约 5 秒。
+
 如需创建配置骨架，使用以下命令。不要用空文件覆盖已有配置：
 
 ```bash
@@ -399,6 +401,6 @@ QQ 请检查管理员 openid 和群绑定；Telegram 请核对主用户或已批
 ## 安全边界
 
 - 本版桥接和执行账号使用不同的 agent 目录。桥接保留 root 权限，任务禁止使用 root。
-- `tool-guard.ts` 拦截直接访问敏感凭据的请求，不提供系统级隔离。
+- `tool-guard.mjs` 拦截直接访问敏感凭据的请求，不提供系统级隔离。
 - 不要把任务账号可读取的文件视为秘密；模型访问凭据也应限制权限和额度。
 - 身份验证只有平台侧的用户 ID 匹配。bot token 泄露等于控制权泄露，务必 0600 保存。

@@ -1,6 +1,6 @@
 {
   "node": "/usr/bin/node",
-  "cli": "/usr/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js",
+  "cli": "/usr/lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
   "work_dir": "/home/you",
   "agent_dir": "/root/.pi/agent",
   "provider": "anthropic",

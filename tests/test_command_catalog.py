@@ -83,7 +83,7 @@ class CommandCatalogTests(unittest.TestCase):
     def test_removed_commands_do_not_come_back(self):
         """/sessions listed session files on the host; it was removed on request."""
         self.assertNotIn('/sessions', self.names, 'the catalogue no longer offers it')
-        source = (EXTENSIONS / 'session-manager.ts').read_text(encoding='utf-8')
+        source = (EXTENSIONS / 'session-manager.mjs').read_text(encoding='utf-8')
         self.assertNotIn('registerCommand("sessions"', source,
                          'and nothing registers a handler for it either')
 

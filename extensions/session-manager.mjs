@@ -1,4 +1,4 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+
 import { randomBytes } from "node:crypto";
 import { lstat, readFile, access, writeFile, mkdir } from "node:fs/promises";
 import { execFile } from "node:child_process";
@@ -14,22 +14,22 @@ const execFileAsync = promisify(execFile);
 // the result down, so this module never re-derives endpoints or falls back to the
 // registry (that fallback was discarded by the next check, and a thrown auth error
 // was read as "reachable").
-export type Reach = "trusted" | "reachable" | "unreachable";
 
-function configuredEndpoints(): Record<string, string> {
-  try { return JSON.parse(process.env.PI_MODEL_ENDPOINTS || '{}') as Record<string, string>; } catch { return {}; }
+
+function configuredEndpoints()                         {
+  try { return JSON.parse(process.env.PI_MODEL_ENDPOINTS || '{}')                          ; } catch { return {}; }
 }
 
 // Open a TCP connection to the endpoint. Credentials in the URL are stripped before
 // anything is built, so a probe failure can never echo them into chat.
-export async function probeEndpoint(baseUrl: string): Promise<Reach> {
-  let url: URL;
+export async function probeEndpoint(baseUrl        )                 {
+  let url     ;
   try { url = new URL(baseUrl); } catch { return "unreachable"; }
   const port = Number(url.port || (url.protocol === "https:" ? 443 : 80));
   try {
-    await new Promise<void>((resolve, reject) => {
+    await new Promise      ((resolve, reject) => {
       const socket = connect({ host: url.hostname, port });
-      const done = (error?: Error) => { socket.destroy(); error ? reject(error) : resolve(); };
+      const done = (error        ) => { socket.destroy(); error ? reject(error) : resolve(); };
       socket.setTimeout(5000, () => done(new Error("timeout")));
       socket.once("connect", () => done());
       socket.once("error", done);
@@ -40,7 +40,7 @@ export async function probeEndpoint(baseUrl: string): Promise<Reach> {
 
 // No endpoint recorded for this provider means nothing to check: built-in providers
 // are trusted rather than reported broken.
-export async function probeProvider(providerId: string): Promise<Reach> {
+export async function probeProvider(providerId        )                 {
   const baseUrl = configuredEndpoints()[providerId];
   return baseUrl ? probeEndpoint(baseUrl) : "trusted";
 }
@@ -54,18 +54,18 @@ const BRIDGE_ROOT = process.env.PI_BRIDGE_ROOT || ".";
 const PYTHON = process.env.PI_PYTHON || "/usr/bin/python3";
 const NODE = process.env.PI_NODE || "node";
 // Each platform uses its own bridge entry point; no side implementation exists.
-const PLATFORM_SENDER: Record<string, {file: string; args: string}> = {
+const PLATFORM_SENDER                                               = {
   telegram: {file: `${BRIDGE_ROOT}/bridges/notify.py`, args: PYTHON},
   qq: {file: `${BRIDGE_ROOT}/bridges/qq.js`, args: NODE},
 };
 
-function schedulePlatform(): string {
+function schedulePlatform()         {
   return process.env.PI_PLATFORM || "telegram";
 }
 
-const unitArg = (value: string) => JSON.stringify(value.replaceAll('%','%%'));
+const unitArg = (value        ) => JSON.stringify(value.replaceAll('%','%%'));
 
-function parseDelay(value: string): number | undefined {
+function parseDelay(value        )                     {
   const match = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/.exec(value);
   if (!match || (!match[1] && !match[2] && !match[3])) return undefined;
   const [h, m, s] = [Number(match[1] || 0), Number(match[2] || 0), Number(match[3] || 0)];
@@ -77,7 +77,7 @@ function parseDelay(value: string): number | undefined {
 // directory and is a digest whenever the platform id is not a plain token, so it is
 // not an address: a reminder sent to a digest arrives nowhere. The bridges therefore
 // pass the id itself in `PI_CHAT_ID`, and that is the only value used here.
-export function reminderChat(env: Record<string, string | undefined>, platform: string): string {
+export function reminderChat(env                                    , platform        )         {
   const id = String(env.PI_CHAT_ID ?? "");
   // A newline or a quote would end the unit line it is written into, so anything
   // that is not a plain id is refused rather than escaped into something else.
@@ -87,7 +87,7 @@ export function reminderChat(env: Record<string, string | undefined>, platform: 
   return platform === "telegram" && !/^\d+$/.test(id) ? "" : id;
 }
 
-async function createSchedule(kind: "once" | "daily", when: string, text: string): Promise<{ok: boolean; message: string}> {
+async function createSchedule(kind                  , when        , text        )                                          {
   const platform = schedulePlatform();
   const sender = PLATFORM_SENDER[platform];
   if (!sender) return {ok: false, message: "当前平台不支持定时任务。"};
@@ -135,13 +135,13 @@ async function createSchedule(kind: "once" | "daily", when: string, text: string
     // Report the real fire time from systemd. One-off timers expose only a
     // monotonic deadline, so their next elapse is computed from the current time.
     let fireAt = "";
-    const format = (epochMs: number) => new Date(epochMs).toLocaleString("zh-CN", {hour12: false, timeZone: "Asia/Shanghai"});
+    const format = (epochMs        ) => new Date(epochMs).toLocaleString("zh-CN", {hour12: false, timeZone: "Asia/Shanghai"});
     try {
       if (kind === "once") {
         fireAt = format(Date.now() + (parseDelay(when) ?? 0));
       } else {
         const {stdout} = await execFileAsync("/usr/bin/systemctl", ["list-timers", `${name}.timer`, "--no-pager", "--output=json"]);
-        const entry = (JSON.parse(stdout || "[]") as {next?: string}[])[0];
+        const entry = (JSON.parse(stdout || "[]")                     )[0];
         const parsed = entry?.next ? Date.parse(entry.next) : NaN;
         if (Number.isFinite(parsed)) fireAt = format(parsed + new Date().getTimezoneOffset() * 60_000);
       }
@@ -159,7 +159,7 @@ async function createSchedule(kind: "once" | "daily", when: string, text: string
 // platforms, and a switch made through the bridge lands in the same place.
 const MODEL_STATE_FILE = process.env.PI_MODEL_STATE_FILE || "";
 
-async function recordModel(model: { provider: string; id: string } | undefined): Promise<void> {
+async function recordModel(model                                              )                {
   if (!MODEL_STATE_FILE || !model) return;
   try {
     const body = JSON.stringify({provider: model.provider, model: model.id, updatedAt: new Date().toISOString()}, null, 2) + "\n";
@@ -174,7 +174,7 @@ async function recordModel(model: { provider: string; id: string } | undefined):
   }
 }
 
-export default function (pi: ExtensionAPI) {
+export default function (pi              ) {
   // A resumed session carries whatever identity statements were recorded earlier.
   // Model self-reports in history are frequently wrong and keep being copied, so
   // every turn states the model that is really answering this request.
@@ -224,7 +224,7 @@ export default function (pi: ExtensionAPI) {
   pi.registerCommand("schedule", {
     description: "创建定时消息：/schedule once 5m 内容 | /schedule daily 09:30 内容",
     handler: async (args, ctx) => {
-      const notify = (text: string) => ctx.ui.notify(text, "info");
+      const notify = (text        ) => ctx.ui.notify(text, "info");
       const parts = args.trim().split(/\s+/);
       const [kind, when] = parts;
       const text = args.trim().slice((kind || "").length + (when || "").length + 2).trim();

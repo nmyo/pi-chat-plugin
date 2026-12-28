@@ -8,10 +8,9 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
 const ROOT = new URL('..', import.meta.url).pathname;
-// A .mts copy loads as ESM even though the package has no "type": "module".
 const dir = await mkdtemp(join(tmpdir(), 'probe-'));
-const modulePath = join(dir, 'session-manager.mts');
-await copyFile(join(ROOT, 'extensions/session-manager.ts'), modulePath);
+const modulePath = join(dir, 'session-manager.mjs');
+await copyFile(join(ROOT, 'extensions/session-manager.mjs'), modulePath);
 
 const {probeEndpoint, probeProvider} = await import(modulePath);
 
@@ -49,8 +48,10 @@ assert.equal(await probeEndpoint('not a url'), 'unreachable', 'a malformed endpo
 assert.equal(await probeEndpoint(''), 'unreachable', 'an empty endpoint is unreachable');
 
 // The production source must honestly downgrade a dead endpoint, not claim success.
-const source = await readFile(join(ROOT, 'extensions/session-manager.ts'), 'utf8');
-assert.ok(source.includes('"trusted" | "reachable" | "unreachable"'), 'the probe is tri-state');
+const source = await readFile(join(ROOT, 'extensions/session-manager.mjs'), 'utf8');
+for (const state of ['trusted', 'reachable', 'unreachable']) {
+  assert.ok(source.includes(`"${state}"`), `the probe is tri-state (missing ${state})`);
+}
 assert.ok(!/getProviderAuth/.test(source), 'the discarded registry fallback is gone');
 
 // The switch moved to the bridges (/model), so the refusal must live there, in both

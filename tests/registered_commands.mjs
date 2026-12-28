@@ -11,13 +11,11 @@ import {join} from 'node:path';
 const ROOT = new URL('..', import.meta.url).pathname;
 const dir = await mkdtemp(join(tmpdir(), 'registered-'));
 for (const name of await readdir(join(ROOT, 'extensions'))) {
-  if (!name.endsWith('.ts')) continue;
-  // The entry point is loaded as .mts, matching the other extension tests.
-  const target = ['session-manager.ts','tool-guard.ts'].includes(name) ? name.replace('.ts','.mts') : name;
-  await copyFile(join(ROOT, 'extensions', name), join(dir, target));
+  if (!name.endsWith('.mjs')) continue;
+  await copyFile(join(ROOT, 'extensions', name), join(dir, name));
 }
 
-const {default: install} = await import(join(dir, 'session-manager.mts'));
+const {default: install} = await import(join(dir, 'session-manager.mjs'));
 const names = new Set();
 install({
   on() {},
@@ -26,6 +24,6 @@ install({
 });
 process.env.PI_PLATFORM='telegram';
 process.env.PI_BRIDGE_ROOT=ROOT;
-const gate=await import(join(dir,'tool-guard.mts'));
+const gate=await import(join(dir,'tool-guard.mjs'));
 gate.default({on(){}, registerCommand:name=>names.add(name)});
 process.stdout.write(JSON.stringify([...names].sort()));

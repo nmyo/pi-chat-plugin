@@ -13,8 +13,8 @@ import {join} from 'node:path';
 
 const ROOT = new URL('..', import.meta.url).pathname;
 const dir = await mkdtemp(join(tmpdir(), 'identity-'));
-const modulePath = join(dir, 'session-manager.mts');
-await copyFile(join(ROOT, 'extensions/session-manager.ts'), modulePath);
+const modulePath = join(dir, 'session-manager.mjs');
+await copyFile(join(ROOT, 'extensions/session-manager.mjs'), modulePath);
 
 const {default: install} = await import(modulePath);
 

@@ -18,7 +18,7 @@
     "shared/*.json",
     "lib/*.js",
     "lib/*.py",
-    "extensions/*.ts",
+    "extensions/*.mjs",
     "scripts/ensure-ffmpeg.sh",
     "pi-launch.js",
     "pi-defaults.example.json",
@@ -59,9 +59,9 @@
   "homepage": "https://github.com/nmyo/pi-chat-plugin#readme",
   "pi": {
     "extensions": [
-      "./extensions/session-manager.ts",
-      "./extensions/credentials.ts",
-      "./extensions/tool-guard.ts"
+      "./extensions/session-manager.mjs",
+      "./extensions/credentials.mjs",
+      "./extensions/tool-guard.mjs"
     ]
   },
   "scripts": {

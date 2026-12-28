@@ -1,4 +1,4 @@
-import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+
 import { lstatSync, realpathSync } from 'node:fs';
 import { join, resolve, dirname, basename } from 'node:path';
 
@@ -17,7 +17,7 @@ const secret=/(?:bearer\s+\S+|(?:password|api[_-]?key|secret|token)["']?\s*[:=]\
 // the agent, not a root process that deliberately reads credentials.
 // A command mentions protected material when it names one of the files or the
 // agent directory variable at all.
-function mentionsSecret(command: string): boolean {
+function mentionsSecret(command        )          {
   return SECRET_PATHS.some((p) => command.includes(p)) ||
     SECRET_FILES.some((name) => command.includes(name)) ||
     command.includes('chat-bridge/credentials') ||
@@ -42,7 +42,7 @@ const NON_PRINTING = new Set([
   'realpath', 'readlink', 'basename', 'dirname',
 ]);
 
-function isNonPrinting(command: string): boolean {
+function isNonPrinting(command        )          {
   // A chain or a redirection hides a second command the allow-list never saw:
   // `ls /f && cat /f` is only as safe as the `cat`.
   if (/[;&|<>`\n]|\$\(/.test(command)) return false;
@@ -55,7 +55,7 @@ function isNonPrinting(command: string): boolean {
   return NON_PRINTING.has(words[0]);
 }
 
-function revealsContents(command: string): boolean {
+function revealsContents(command        )          {
   // A reader counts only when the protected file is one of its operands.
   const readsProtected = SECRET_PATHS.some((path) => command.includes(path)) ||
     SECRET_FILES.some((name) => new RegExp('(^|[\\s/\'"])(auth|models|models-store)\\.json').test(command)) ||
@@ -73,19 +73,19 @@ function revealsContents(command: string): boolean {
 // happens to be in one. Filtering it (printenv | grep PI_) is fine, which is why
 // this is checked separately from "does the command name a protected file": the
 // earlier version sat behind that check and could never run.
-function leaksEnvironment(command: string): boolean {
+function leaksEnvironment(command        )          {
   return /(^|[\s;&|(])(printenv|env)\b(?!\s*\|)/.test(command) || /\/proc\/\w+\/environ/.test(command);
 }
 
-function actualPath(value: string, cwd: string): string {
+function actualPath(value        , cwd        )         {
   if (/^@|^file:\/\/|[\\\u00A0\u2000-\u200A\u202F\u205F\u3000]/.test(value)) throw Error('请使用普通文件路径');
   let current = resolve(cwd, value.replace(/^~(?=\/)/,process.env.HOME || '~'));
-  const suffix: string[] = [];
+  const suffix           = [];
   for (;;) {
     try {
       lstatSync(current);
       break;
-    } catch (error: any) {
+    } catch (error     ) {
       if (error.code !== 'ENOENT' || dirname(current) === current) throw error;
       suffix.unshift(basename(current));
       current = dirname(current);
@@ -94,15 +94,15 @@ function actualPath(value: string, cwd: string): string {
   return join(realpathSync(current), ...suffix);
 }
 
-function credentialRisk(toolName: string, input: Record<string, unknown>, cwd: string): string | undefined {
-  const texts = Object.values(input).filter((value): value is string => typeof value === 'string');
+function credentialRisk(toolName        , input                         , cwd        )                     {
+  const texts = Object.values(input).filter((value)                  => typeof value === 'string');
   const pathText = typeof input.path === 'string' ? input.path : '';
   let hitsSecretPath = SECRET_PATHS.some(p=>pathText.includes(p)) || SECRET_NAME.test(pathText);
   if (pathText && ['read','write','edit','grep','glob','find','ls'].includes(toolName)) {
     try {
       const target = actualPath(pathText,cwd);
       if (sensitive.test(target) || /\/proc\/[^/]+\/environ$/.test(target) || target.includes('/bridge-review/')) return '禁止访问敏感路径。';
-      if (['edit','write'].includes(toolName) && /\/(?:tool-guard\.ts|pi-launch\.js)$/.test(target)) return '禁止直接修改保护组件。';
+      if (['edit','write'].includes(toolName) && /\/(?:tool-guard\.mjs|pi-launch\.js)$/.test(target)) return '禁止直接修改保护组件。';
       const credentials = actualPath(join(AGENT_DIR,'chat-bridge','credentials'),cwd);
       hitsSecretPath ||= SECRET_NAME.test(target) || target===credentials || target.startsWith(credentials+'/') ||
         target.includes('/chat-bridge/credentials/') || target.endsWith('/chat-bridge/credentials');
@@ -136,16 +136,16 @@ function credentialRisk(toolName: string, input: Record<string, unknown>, cwd: s
   return undefined;
 }
 
-export function decide(toolName: string, input: unknown, opts?: { cwd?: string }) {
+export function decide(toolName        , input         , opts                   ) {
   if (secret.test(JSON.stringify(input ?? {}))) return {action:'refuse', reason:'禁止传递敏感凭据。'};
-  const fields = (input ?? {}) as Record<string, unknown>;
+  const fields = (input ?? {})                           ;
   const cwd = opts?.cwd || process.cwd();
   const risk = credentialRisk(toolName, fields, cwd);
   if (risk) return { action: 'refuse', reason: risk };
   return {action:'allow'};
 }
 
-export default function (pi: ExtensionAPI) {
+export default function (pi              ) {
   if (!process.env.PI_PLATFORM) return;
   pi.on('tool_call', (event,ctx) => {
     if (process.env.PI_QQ_GROUP === '1') return {block:true,reason:'群聊禁用工具。'};

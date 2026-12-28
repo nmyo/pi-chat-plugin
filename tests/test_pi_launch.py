@@ -16,7 +16,7 @@ class LaunchContractTests(unittest.TestCase):
         package = json.loads((ROOT / 'package.json').read_text(encoding='utf-8'))
         self.assertEqual(package['peerDependencies']['@earendil-works/pi-coding-agent'], '1.10.0')
         entries = package['pi']['extensions']
-        self.assertEqual(set(entries), {'./extensions/session-manager.ts', './extensions/tool-guard.ts', './extensions/credentials.ts'})
+        self.assertEqual(set(entries), {'./extensions/session-manager.mjs', './extensions/tool-guard.mjs', './extensions/credentials.mjs'})
         for entry in entries:
             self.assertTrue((ROOT / entry).is_file(), entry)
 

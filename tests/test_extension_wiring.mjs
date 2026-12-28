@@ -12,8 +12,8 @@ import {join} from 'node:path';
 const ROOT = new URL('..', import.meta.url).pathname;
 const dir = await mkdtemp(join(tmpdir(), 'wiring-'));
 // Load the actual entry point with a stub host.
-await copyFile(join(ROOT, 'extensions/session-manager.ts'), join(dir, 'session-manager.mts'));
-const {default: install} = await import(join(dir, 'session-manager.mts'));
+await copyFile(join(ROOT, 'extensions/session-manager.mjs'), join(dir, 'session-manager.mjs'));
+const {default: install} = await import(join(dir, 'session-manager.mjs'));
 
 const memoryFile = join(dir, 'memory.json');
 process.env.PI_MEMORY_FILE = memoryFile;

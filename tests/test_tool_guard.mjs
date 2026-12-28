@@ -5,8 +5,8 @@ import assert from 'node:assert/strict';
 
 const ROOT = new URL('..', import.meta.url).pathname;
 const dir = await mkdtemp(join(tmpdir(), 'gate-'));
-await copyFile(join(ROOT, 'extensions/tool-guard.ts'), join(dir, 'tool-guard.mts'));
-const gate = await import(join(dir, 'tool-guard.mts'));
+await copyFile(join(ROOT, 'extensions/tool-guard.mjs'), join(dir, 'tool-guard.mjs'));
+const gate = await import(join(dir, 'tool-guard.mjs'));
 const {decide} = gate;
 
 let failures = 0;

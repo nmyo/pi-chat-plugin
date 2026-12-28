@@ -23,8 +23,8 @@ fs.mkdirSync(path.join(dir, 'lib'));
 for (const file of fs.readdirSync(path.join(ROOT, 'lib'))) {
   if (file !== 'service-manager.js') fs.symlinkSync(path.join(ROOT,'lib',file),path.join(dir,'lib',file));
 }
-fs.copyFileSync(path.join(ROOT, 'extensions', 'credentials.ts'),
-                path.join(dir, 'extensions', 'credentials.mts'));
+fs.copyFileSync(path.join(ROOT, 'extensions', 'credentials.mjs'),
+                path.join(dir, 'extensions', 'credentials.mjs'));
 fs.symlinkSync(path.join(ROOT, 'bridges', 'weixin-login.js'),
                path.join(dir, 'bridges', 'weixin-login.js'));
 fs.writeFileSync(path.join(dir, 'bridges', 'weixin-api.mjs'), `
@@ -81,7 +81,7 @@ const loginPath = require.resolve(path.join(dir, 'bridges', 'weixin-login.js'));
 const currentLogin = require(loginPath);
 require.cache[loginPath].exports = {...currentLogin, SCAN_WINDOW_MS: 180000,
   login: async () => { throw Error('旧扫码模块不应继续执行'); }};
-const {default: install} = await import(pathToFileURL(path.join(dir, 'extensions', 'credentials.mts')).href);
+const {default: install} = await import(pathToFileURL(path.join(dir, 'extensions', 'credentials.mjs')).href);
 const {controls} = require(managerPath);
 
 const commands = new Map();

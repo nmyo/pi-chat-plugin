@@ -15,7 +15,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
 const ROOT = new URL('..', import.meta.url).pathname;
-const SOURCE = readFileSync(join(ROOT, 'extensions/session-manager.ts'), 'utf8');
+const SOURCE = readFileSync(join(ROOT, 'extensions/session-manager.mjs'), 'utf8');
 
 // The unit bodies are assembled as strings inside createSchedule; read that block
 // rather than duplicating the wording here.
@@ -36,10 +36,9 @@ assert.match(body, /LoadCredential=/);
 assert.doesNotMatch(body, /PI_NOTIFY_CHAT|PI_NOTIFY_TEXT/);
 assert.match(body, /ExecStopPost=.*rm/);
 
-// A .mts copy loads as ESM even though the package has no "type": "module".
 const modDir = mkdtempSync(join(tmpdir(), 'sched-mod-'));
-const modulePath = join(modDir, 'session-manager.mts');
-copyFileSync(join(ROOT, 'extensions/session-manager.ts'), modulePath);
+const modulePath = join(modDir, 'session-manager.mjs');
+copyFileSync(join(ROOT, 'extensions/session-manager.mjs'), modulePath);
 const {reminderChat} = await import(modulePath);
 rmSync(modDir, {recursive: true, force: true});
 assert.equal(reminderChat({PI_CHAT_ID: 'Ab+C/D==', PI_CHAT_USER: '3e292a20e9e235f4'}, 'qq'),

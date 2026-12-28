@@ -153,7 +153,7 @@ class PackageManifest(unittest.TestCase):
     def test_a_registered_submodule_is_not_declared_as_an_extension(self):
         """The other half of the same rule."""
         declared = {Path(entry).name for entry in self.package['pi']['extensions']}
-        for path in (ROOT / 'extensions').glob('*.ts'):
+        for path in (ROOT / 'extensions').glob('*.mjs'):
             if path.name in declared:
                 continue
             lines = path.read_text(encoding='utf-8').splitlines()

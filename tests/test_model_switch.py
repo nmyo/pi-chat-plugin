@@ -67,7 +67,7 @@ class ModelSwitchTests(unittest.TestCase):
 
     def test_a_switch_request_file_is_no_longer_read(self):
         """The seam had no writer; /model covers the same need."""
-        source = (ROOT / "extensions" / "session-manager.ts").read_text(encoding="utf-8")
+        source = (ROOT / "extensions" / "session-manager.mjs").read_text(encoding="utf-8")
         launcher = (ROOT / "pi-launch.js").read_text(encoding="utf-8")
         bridges = [(ROOT / "bridges" / name).read_text(encoding="utf-8") for name in ("qq.js", "telegram.py")]
         for text in [source, launcher, *bridges]:
@@ -78,7 +78,7 @@ class ModelSwitchTests(unittest.TestCase):
         # the switch instead of claiming the model is active.
         spec = self.describe("telegram", {"PI_MODEL_ENDPOINTS": '{"api":"https://127.0.0.1:1/v1"}'})
         self.assertEqual(spec["model_switch"]["endpoints"].get("api"), "https://127.0.0.1:1/v1")
-        source = (ROOT / "extensions" / "session-manager.ts").read_text(encoding="utf-8")
+        source = (ROOT / "extensions" / "session-manager.mjs").read_text(encoding="utf-8")
         self.assertIn('(await probeProvider(active.provider)) === "unreachable"', source)
         # The switch itself is the bridge's now, so its refusal lives next to the
         # other /model answers, in both language copies.
@@ -88,19 +88,19 @@ class ModelSwitchTests(unittest.TestCase):
 
     def test_endpoints_are_not_merged_twice(self):
         """The launcher merges; the extension only reads the merged value."""
-        source = (ROOT / "extensions" / "session-manager.ts").read_text(encoding="utf-8")
+        source = (ROOT / "extensions" / "session-manager.mjs").read_text(encoding="utf-8")
         self.assertNotIn("getProviderAuth", source)
         self.assertIn("configuredEndpoints()[providerId]", source)
 
     def test_unusable_model_is_replaced_on_session_start(self):
-        source = (ROOT / "extensions" / "session-manager.ts").read_text(encoding="utf-8")
+        source = (ROOT / "extensions" / "session-manager.mjs").read_text(encoding="utf-8")
         self.assertIn("已切回", source)
         self.assertIn("PI_DEFAULT_PROVIDER", source)
         self.assertIn("PI_DEFAULT_MODEL", source)
         self.assertIn("不可用，已切回", source)
 
     def test_schedule_command_uses_the_calling_platform(self):
-        source = (ROOT / "extensions" / "session-manager.ts").read_text(encoding="utf-8")
+        source = (ROOT / "extensions" / "session-manager.mjs").read_text(encoding="utf-8")
         self.assertIn('pi.registerCommand("schedule"', source)
         self.assertIn("OnActiveSec=", source)
         self.assertIn("OnCalendar=", source)

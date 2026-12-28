@@ -109,7 +109,7 @@ Node.js 最低版本为 22.19.0。默认跟随 Pi 的 `pi-node/current/bin/node`
 **行为**：图片和视频抽出的帧都以 `{type:'image', data:<base64>, mimeType}` 放进 RPC 的 `images` 字段。
 
 **边界**：
-- **取决于模型能力**：`models.json` 里该模型声明 `"input": ["text", "image"]` 才送图。桥接不读凭据文件，判断在 `extensions/session-manager.ts` 里做，每轮把 `[能力]` 写进系统提示词。
+- **取决于模型能力**：`models.json` 里该模型声明 `"input": ["text", "image"]` 才送图。桥接不读凭据文件，判断在 `extensions/session-manager.mjs` 里做，每轮把 `[能力]` 写进系统提示词。
 - MIME 靠**魔数嗅探**，不信上报类型。QQ 只报 `image` 没有子类型，PNG 被标成 `image/jpeg` 会被拒或读错。
 - Pi 自身对超过 2000×2000 或 4.5MB 的图会缩放；**无法缩放时静默丢弃**并留下 `[Image omitted: ...]`。
 - 媒体提示词只说「不要编造内容」，能力判断**交给 `[能力]`**。旧版本另写一句「当前模型不一定能读取图片」，与 `[能力]` 直接矛盾，模型据近的那条否认自己能看图。视频帧同理：支持图片输入的模型能看帧，只接受文字的模型不会收到帧（桥接仍会送达 `images` 字段，由 Pi 按模型能力处理；提示词告知模型以 `[能力]` 为准）。
@@ -122,7 +122,7 @@ Node.js 最低版本为 22.19.0。默认跟随 Pi 的 `pi-node/current/bin/node`
 
 授权私聊任务直接执行命令、编辑和删除文件，权限为平台执行账号。QQ 群聊禁用工具和扩展。账号授权、群绑定和附件处理独立于工具执行。
 
-`extensions/tool-guard.ts` 拦截直接访问 Pi 和平台凭据、敏感路径及环境转储的请求，禁止绕过工具处理器的直接 Shell 入口。这是应用层保护，不是系统隔离。无法显示的交互式 RPC 请求会被取消，单向通知不需要答复。
+`extensions/tool-guard.mjs` 拦截直接访问 Pi 和平台凭据、敏感路径及环境转储的请求，禁止绕过工具处理器的直接 Shell 入口。这是应用层保护，不是系统隔离。无法显示的交互式 RPC 请求会被取消，单向通知不需要答复。
 
 测试：`tests/test_tool_guard.mjs`、`tests/test_qq_gateway.js`、`tests/test_telegram_gateway.py`、`tests/test_weixin_rpc.js`。
 

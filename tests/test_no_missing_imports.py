@@ -1,6 +1,6 @@
 """A name that is used but never imported.
 
-`extensions/session-manager.ts` called `writeFile` and `mkdir` without importing
+`extensions/session-manager.mjs` called `writeFile` and `mkdir` without importing
 them. Both were inside `try` blocks that turn any error into an ordinary failure
 message, so `/schedule` answered "创建定时任务失败。" on every single request and
 `recordModel` silently dropped every model switch. The unit level was green the
@@ -35,7 +35,7 @@ PYTHON_MODULES = [
     'lib/config.py',
 ]
 
-TS_MODULES = ['extensions/session-manager.ts', 'extensions/tool-guard.ts']
+TS_MODULES = ['extensions/session-manager.mjs', 'extensions/tool-guard.mjs']
 
 # The `node:fs` entry points the extensions use. An identifier from this list that
 # appears in the source without being imported is the bug described above.

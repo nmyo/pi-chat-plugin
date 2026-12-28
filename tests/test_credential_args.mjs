@@ -25,8 +25,8 @@ fs.mkdirSync(path.join(dir, 'lib'));
 for (const file of fs.readdirSync(path.join(ROOT, 'lib'))) {
   if (file !== 'service-manager.js') fs.symlinkSync(path.join(ROOT,'lib',file),path.join(dir,'lib',file));
 }
-fs.copyFileSync(path.join(ROOT, 'extensions', 'credentials.ts'),
-                path.join(dir, 'extensions', 'credentials.mts'));
+fs.copyFileSync(path.join(ROOT, 'extensions', 'credentials.mjs'),
+                path.join(dir, 'extensions', 'credentials.mjs'));
 
 process.env.PI_AGENT_DIR = dir;
 const managed = require(path.join(ROOT, 'lib', 'credentials.js')).credentialDirectory(dir);
@@ -61,7 +61,7 @@ fs.writeFileSync(managerPath, `
 const uid = process.getuid;
 process.getuid = () => 0;
 
-const {default: install} = await import(pathToFileURL(path.join(dir, 'extensions', 'credentials.mts')).href);
+const {default: install} = await import(pathToFileURL(path.join(dir, 'extensions', 'credentials.mjs')).href);
 const {controls} = require(managerPath);
 
 const commands = new Map();
