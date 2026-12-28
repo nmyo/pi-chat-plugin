@@ -51,7 +51,7 @@ sh "$BRIDGE/scripts/ensure-ffmpeg.sh"
 sh "$BRIDGE/scripts/ensure-ytdlp.sh"
 ```
 
-脚本可重复执行：`PI_YTDLP` 指定了路径，或本机 `$HOME/.local/bin`、`/usr/local/bin`、`$HOME/bin`、pipx 虚拟环境及 PATH 中已有 `yt-dlp` 时，直接读取并输出该路径，不改动安装；缺失时下载官方单文件版到 `~/.local/bin/yt-dlp`，并把该目录加入 `~/.bashrc` 的 PATH。下载先访问 GitHub，连不上 GitHub 时自动改用 `https://gh-proxy.org/` 镜像；需要 `curl` 和网络，不需要 root 权限。只检查不改动时加 `--check`。安装失败不影响桥接启动，只是无法用 `yt-dlp` 下载在线视频。若任务账号需要使用该文件，请确认所在路径对任务账号可读，必要时移到 `/usr/local/bin` 或用 `PI_YTDLP` 指定可访问路径。同一台主机升级插件时无需重复执行。
+脚本可重复执行：`PI_YTDLP` 指定了路径，或本机 `/usr/local/bin`、`$HOME/.local/bin`、`$HOME/bin`、pipx 虚拟环境及 PATH 中已有 `yt-dlp` 时，直接读取并输出该路径，不改动安装；缺失时下载官方单文件版到 `/usr/local/bin/yt-dlp`，供桥接和任务账号使用，写入该目录需要 root/管理员权限（没有权限时可用 `PI_YTDLP` 指定已有路径）。下载先访问 GitHub，连不上 GitHub 时自动改用 `https://gh-proxy.org/` 镜像；需要 `curl` 和网络，不需要修改 shell PATH。只检查不改动时加 `--check`。安装失败不影响桥接启动，只是无法用 `yt-dlp` 下载在线视频。同一台主机升级插件时无需重复执行。
 
 ### 维护者打包
 

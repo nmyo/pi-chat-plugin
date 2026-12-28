@@ -1,9 +1,9 @@
-"""scripts/ensure-ytdlp.sh provisions yt-dlp into the user's local bin directory.
+"""scripts/ensure-ytdlp.sh installs yt-dlp into the shared /usr/local/bin directory.
 
-The script runs during install/upgrade. These tests drive it with a fake PATH so
-they can check: existing installs are used without network, GitHub download is
-attempted first, gh-proxy is only used when GitHub fails, failed downloads are
-not masked, and ~/.bashrc gets the PATH line exactly once.
+The script runs during install/upgrade. These tests drive it with a fake PATH
+and a temporary shared bin directory so they can check: existing installs are
+used without network, GitHub download is attempted first, gh-proxy is only used
+when GitHub fails, failed downloads are not masked, and ~/.bashrc is untouched.
 """
 import shutil
 import subprocess
@@ -15,7 +15,6 @@ ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / 'scripts' / 'ensure-ytdlp.sh'
 DIRECT = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp'
 PROXY = 'https://gh-proxy.org/' + DIRECT
-PATH_LINE = 'export PATH="$HOME/.local/bin:$PATH"'
 
 
 class EnsureYtDlp(unittest.TestCase):
@@ -25,10 +24,11 @@ class EnsureYtDlp(unittest.TestCase):
         self.dir = Path(self.tmp.name)
         self.bin = self.dir / 'bin'
         self.bin.mkdir()
+        self.system_bin = self.dir / 'system-bin'
         self.log = self.dir / 'calls.log'
         # Keep the test PATH isolated from any host yt-dlp while still providing
         # the coreutils the script needs to install a downloaded file.
-        for name in ('mkdir', 'chmod', 'mv', 'rm', 'grep'):
+        for name in ('mkdir', 'chmod', 'mv', 'rm'):
             found = shutil.which(name)
             if found:
                 (self.bin / name).symlink_to(found)
@@ -41,6 +41,7 @@ class EnsureYtDlp(unittest.TestCase):
 
     def tool(self, directory=None, name='yt-dlp'):
         path = (directory or self.bin) / name
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text('#!/bin/sh\nexit 0\n', encoding='utf-8')
         path.chmod(0o755)
         return path
@@ -50,7 +51,7 @@ class EnsureYtDlp(unittest.TestCase):
             'PATH': str(self.bin),
             'HOME': str(self.dir),
             'CALL_LOG': str(self.log),
-            'BIN_DIR': str(self.bin),
+            'PI_YTDLP_SYSTEM_BIN': str(self.system_bin),
         }
         full_env.update(env or {})
         return subprocess.run(['/bin/sh', str(SCRIPT), *args], env=full_env,
@@ -93,10 +94,17 @@ exit 0
         self.assertIn(str(self.bin / 'yt-dlp'), result.stdout)
         self.assertEqual(self.calls(), '', 'network must not run when yt-dlp exists')
 
+    def test_existing_system_install_is_preferred(self):
+        ytdlp = self.tool(self.system_bin)
+        self.tool(self.dir / '.local' / 'bin')
+        self.stub('curl', '#!/bin/sh\nprintf "curl\\n" >> "$CALL_LOG"\nexit 1\n')
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(str(ytdlp), result.stdout)
+        self.assertEqual(self.calls(), '')
+
     def test_existing_local_install_is_used(self):
-        local_bin = self.dir / '.local' / 'bin'
-        local_bin.mkdir(parents=True)
-        ytdlp = self.tool(local_bin)
+        ytdlp = self.tool(self.dir / '.local' / 'bin')
         self.stub('curl', '#!/bin/sh\nprintf "curl\\n" >> "$CALL_LOG"\nexit 1\n')
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -104,25 +112,25 @@ exit 0
         self.assertEqual(self.calls(), '')
 
     def test_env_override_counts_as_available(self):
-        tools = self.dir / 'custom'
-        tools.mkdir()
-        ytdlp = self.tool(tools)
+        ytdlp = self.tool(self.dir / 'custom')
         result = self.run_script(env={'PI_YTDLP': str(ytdlp)})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(str(ytdlp), result.stdout)
 
     def test_missing_tool_downloads_from_github_directly(self):
+        bashrc = self.dir / '.bashrc'
+        bashrc.write_text('# existing\n', encoding='utf-8')
         self.fake_curl('ok')
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
-        target = self.dir / '.local' / 'bin' / 'yt-dlp'
+        target = self.system_bin / 'yt-dlp'
         self.assertTrue(target.is_file())
         self.assertTrue(target.stat().st_mode & 0o111)
         calls = self.calls()
         self.assertIn(DIRECT, calls)
         self.assertNotIn('gh-proxy.org', calls)
         self.assertIn(str(target), result.stdout)
-        self.assertEqual((self.dir / '.bashrc').read_text(), PATH_LINE + '\n')
+        self.assertEqual(bashrc.read_text(encoding='utf-8'), '# existing\n')
 
     def test_github_failure_falls_back_to_gh_proxy(self):
         self.fake_curl('direct-fails')
@@ -131,24 +139,16 @@ exit 0
         calls = self.calls()
         self.assertIn(DIRECT, calls)
         self.assertIn(PROXY, calls)
-        self.assertTrue((self.dir / '.local' / 'bin' / 'yt-dlp').is_file())
+        self.assertTrue((self.system_bin / 'yt-dlp').is_file())
 
     def test_both_download_failures_are_reported_not_masked(self):
         self.fake_curl('all-fail')
         result = self.run_script()
         self.assertEqual(result.returncode, 1)
         self.assertIn('下载 yt-dlp 失败', result.stderr)
-        target = self.dir / '.local' / 'bin' / 'yt-dlp'
+        target = self.system_bin / 'yt-dlp'
         self.assertFalse(target.exists())
-        self.assertEqual(list((self.dir / '.local' / 'bin').glob('yt-dlp.tmp.*')), [])
-
-    def test_existing_path_line_is_not_duplicated(self):
-        bashrc = self.dir / '.bashrc'
-        bashrc.write_text(PATH_LINE + '\n')
-        self.fake_curl('ok')
-        result = self.run_script()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(bashrc.read_text().count(PATH_LINE), 1)
+        self.assertEqual(list(self.system_bin.glob('yt-dlp.tmp.*')), [])
 
     def test_check_mode_reports_missing_without_downloading(self):
         self.stub('curl', '#!/bin/sh\nprintf "curl\\n" >> "$CALL_LOG"\nexit 0\n')
