@@ -920,6 +920,7 @@ async function connect() {
       if(!d || !d.id || (!group && (d.group_openid || d.author?.user_openid!==owner))) return;
       if(group && !validGroupEvent(d)) return;
       const text=typeof d.content==='string'?d.content.trim():'', word=text.toLowerCase();
+      const stopCommand=['停止','取消','/stop'].includes(text);
       // Never send a setup message to Pi, even if the old bridge is still running.
       if(text.startsWith('绑定QQ ')) return;
       const applying=group && text==='申请绑定' && !d.attachments?.length;
@@ -936,7 +937,7 @@ async function connect() {
       if(management) return reply(d,management).catch(()=>console.error('[qq] 群管理回复失败，请用 /groups 核实结果'));
       if(applying) return;
       const scheduleCommand=text.length<=4096?scheduleFromText(text):null;
-      if(group && (!text || d.attachments?.length || text.startsWith('/') || scheduleCommand)) {
+      if(group && (!text || d.attachments?.length || (text.startsWith('/') && !stopCommand) || scheduleCommand)) {
         return reply(d,'群内仅支持提问和申请绑定，管理命令请由管理员私聊发送。').catch(()=>console.error('[qq] 群提示发送失败，请检查群消息权限'));
       }
       // At capacity, existing conversations must still accept a stop or follow-up.
@@ -945,7 +946,7 @@ async function connect() {
         return reply(d,BUSY_TEXT).catch(()=>console.error('[qq] 群忙碌提示发送失败'));
       }
       const state=states.get(chat);
-      if(!d.attachments?.length && ['停止','取消'].includes(text)) {
+      if(!d.attachments?.length && stopCommand) {
         const result=conversation.stop(state,()=>{
           if(state.child.pending && !state.child.pending.raw) {
             state.child.discard();

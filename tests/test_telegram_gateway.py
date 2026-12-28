@@ -952,10 +952,22 @@ class TelegramGatewayTests(unittest.TestCase):
             time.sleep(0.01)
         self.assertEqual(child.prompts, ['first', 'second'])
         gateway.message(3, 'third')
-        gateway.message(4, '取消')
+        gateway.message(4, '/stop')
         gateway.wait_text(REPLIES['stopped'])
         self.assertTrue(child.killed)
         self.assertNotIn('third', child.prompts)
+        gateway.message(5, '/stop')
+        gateway.wait_text(REPLIES['nothing_running'])
+
+    def test_cancel_word_still_stops(self):
+        gateway = self.gateway()
+        FakeProcess.hold = True
+        gateway.message(1, 'first')
+        gateway.wait_prompt()
+        child = gateway.process()
+        gateway.message(2, '取消')
+        gateway.wait_text(REPLIES['stopped'])
+        self.assertTrue(child.killed)
 
     def test_a_failed_download_tells_the_user_to_resend(self):
         gateway = self.gateway()

@@ -5,7 +5,7 @@
 // and `/help` into a made-up list -- the other two bridges never do that. The
 // wording is here, not in shared/replies.json, because no other platform can
 // produce this situation (that file is for cross-platform sentences only).
-const NOT_HERE = '微信不支持这个命令；可用命令有 /status、/new、/model、/thinking、/name。';
+const NOT_HERE = '微信不支持这个命令；可用命令有 /stop、/status、/new、/model、/thinking、/name。';
 // A command is a slash followed by letters; "/etc/hosts" is a path.
 const isCommand = text => /^\/[A-Za-z][A-Za-z0-9_-]*(\s|$)/.test(text);
 // WeChat takes 3000 characters per message. Counting in code points keeps an emoji
@@ -86,7 +86,7 @@ function createHandler({users = [], ask, send, status, newSession, model, builti
       : text === '/status' ? 'route=status'
       : isCommand(text) ? 'route=command' : 'route=text');
     const chat = getChat(msg);
-    if (!mediaItems.length && (text === '停止' || text === '取消')) {
+    if (!mediaItems.length && (text === '停止' || text === '取消' || text === '/stop')) {
       return send(msg, conversation.stop(chat, () => chat.pi?.cancel()));
     }
     if (!mediaItems.length && isCommand(text)) {

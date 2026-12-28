@@ -37,6 +37,12 @@
       "menu": "查看系统状态"
     },
     {
+      "name": "/stop",
+      "owner": "bridge",
+      "help": "停止当前任务并清空排队消息",
+      "menu": "停止当前任务"
+    },
+    {
       "name": "/reload",
       "owner": "bridge",
       "help": "重新读取会话（不重启服务）",

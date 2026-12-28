@@ -171,6 +171,25 @@ test('follow-ups are bounded, ordered and cleared on stop', async () => {
   assert.ok(!prompts.includes('discard'));
 });
 
+test('/stop stops the task and clears the queue', async () => {
+  const prompts=[], sent=[];
+  let finish;
+  const handle=createHandler({users:['owner'],ask:async text=>{
+    prompts.push(text);
+    if(text==='work') await new Promise(resolve=>{finish=resolve;});
+    return text;
+  },send:async (msg,text)=>sent.push(text)});
+  const first=handle(askMsg('work'));
+  await handle(askMsg('queued'));
+  await handle(askMsg('/stop'));
+  finish(); await first;
+  assert.equal(sent.at(-1),REPLIES.stopped);
+  assert.ok(!prompts.includes('/stop'), 'the command must not reach the model');
+  assert.ok(!prompts.includes('queued'), 'the queue must be cleared');
+  await handle(askMsg('/stop'));
+  assert.equal(sent.at(-1),REPLIES.nothing_running);
+});
+
 test('natural breaks preserve text, emoji and the QQ reply budget',()=>{
   const {split}=require('../shared/conversation');
   const paragraph='甲'.repeat(2400)+'\n';

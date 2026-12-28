@@ -8,6 +8,7 @@
 - Python 3.9+
 - Node.js >= 22.19.0，优先使用 Pi 的 `pi-node/current/bin/node`，其次查找 PATH。
 - 可选：`ffmpeg` 和 `ffprobe`，用于从视频抽取画面帧供支持图片的模型查看；部署时可用 `scripts/ensure-ffmpeg.sh` 自动安装，未安装时视频仍可下载，但只传路径、无法分析画面。
+- 可选：`yt-dlp`，用于从在线视频网站下载视频；部署时可用 `scripts/ensure-ytdlp.sh` 自动安装，未安装时桥接仍可启动，但无法用 `yt-dlp` 下载在线视频。
 - 一个可用的 Pi 安装（`@earendil-works/pi-coding-agent`），且已配置好模型和凭据
 - 按所选平台准备：Telegram bot token，QQ 官方机器人的 AppID/Secret，或可扫码绑定的微信账号。
 
@@ -43,6 +44,14 @@ sh "$BRIDGE/scripts/ensure-ffmpeg.sh"
 ```
 
 脚本可重复执行：PATH 或 `PI_FFMPEG`/`PI_FFPROBE` 中已有两个工具时直接通过；缺失时用系统的 apt-get、dnf 或 apk 安装 ffmpeg 包，需要 root 权限和网络。只检查不改动时加 `--check`。安装失败不影响桥接启动，只是视频退回只传路径的提示词。同一台主机升级插件时无需重复执行。
+
+下载在线视频另需 `yt-dlp`，同样由部署脚本自动补齐，不打包进插件。在管理员终端运行：
+
+```bash
+sh "$BRIDGE/scripts/ensure-ytdlp.sh"
+```
+
+脚本可重复执行：PATH 或 `PI_YTDLP` 中已有 `yt-dlp` 时直接通过；缺失时用系统的 apt-get、dnf 或 apk 安装 `yt-dlp` 包（走系统软件源，不访问 GitHub），需要 root 权限和网络。只检查不改动时加 `--check`。安装失败不影响桥接启动，只是无法用 `yt-dlp` 下载在线视频。同一台主机升级插件时无需重复执行。
 
 ### 维护者打包
 
@@ -347,7 +356,7 @@ tar -czf "$OUT" "${EXCLUDES[@]}" -C / -- "${TARGETS[@]}"
 - 新生成服务使用固定 PATH。已有单元不会自动覆盖，请核查解释器和 PATH，必要时用 drop-in 调整；重启后检查服务。自定义上传路径要给清理和备份任务传入同一规范绝对路径。
 
 1. 记录当前版本、包路径、单元及覆盖项。备份配置、凭据、状态和会话，限制备份访问权限。可选的 `pi-defaults.json` 默认位于包根，或由 `PI_DEFAULTS_FILE` 指定。
-2. 将目标版本直接覆盖到固定插件目录（例如 `/opt/pi-chat/plugin`），不要把提交哈希或随机字符串加入目录名，也不要新建版本目录。覆盖前完成离线检查和权限核对，并保留覆盖前备份用于失败回滚；不要覆盖 `pi-defaults.json`、本地配置、状态、会话和凭据。核对 Pi 扩展注册路径、服务工作目录和入口是否指向同一固定版本。换到新主机时按第 1 节运行 `scripts/ensure-ffmpeg.sh` 补齐视频工具。
+2. 将目标版本直接覆盖到固定插件目录（例如 `/opt/pi-chat/plugin`），不要把提交哈希或随机字符串加入目录名，也不要新建版本目录。覆盖前完成离线检查和权限核对，并保留覆盖前备份用于失败回滚；不要覆盖 `pi-defaults.json`、本地配置、状态、会话和凭据。核对 Pi 扩展注册路径、服务工作目录和入口是否指向同一固定版本。换到新主机时按第 1 节运行 `scripts/ensure-ffmpeg.sh` 和 `scripts/ensure-ytdlp.sh` 补齐视频与下载工具。
 3. 在维护窗口内切换目标平台，单元变更后执行 `systemctl daemon-reload`，只重启受影响的服务。按第 6 节重新验收。
 4. 若验收失败，停止新实例，恢复原注册路径、单元及兼容配置，再启动旧实例复验。不要用旧备份直接覆盖升级后产生的会话。
 

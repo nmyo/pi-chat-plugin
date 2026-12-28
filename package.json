@@ -20,6 +20,7 @@
     "lib/*.py",
     "extensions/*.mjs",
     "scripts/ensure-ffmpeg.sh",
+    "scripts/ensure-ytdlp.sh",
     "pi-launch.js",
     "pi-defaults.example.json",
     "commands.json",

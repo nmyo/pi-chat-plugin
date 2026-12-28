@@ -1114,7 +1114,7 @@ def main():
                 if decide_access(chat_id, text):
                     continue
                 state = state_for(chat_id)
-                if (text or '').strip() in ('停止', '取消'):
+                if (text or '').strip() in ('停止', '取消', '/stop'):
                     with state.busy_lock:
                         stopping = state.conversing
                         if stopping:
