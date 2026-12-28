@@ -1,10 +1,11 @@
-"""scripts/ensure-ytdlp.sh provisions the optional video downloader without bundling it.
+"""scripts/ensure-ytdlp.sh provisions yt-dlp into the user's local bin directory.
 
-The script runs during install/upgrade on whatever host is being deployed. These
-tests drive it with a fake PATH so they can check the branches that matter:
-already installed (do nothing) and missing (use the system package manager), plus
-the refusal to elevate or echo misleading success when installation fails.
+The script runs during install/upgrade. These tests drive it with a fake PATH so
+they can check: existing installs are used without network, GitHub download is
+attempted first, gh-proxy is only used when GitHub fails, failed downloads are
+not masked, and ~/.bashrc gets the PATH line exactly once.
 """
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -12,6 +13,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / 'scripts' / 'ensure-ytdlp.sh'
+DIRECT = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp'
+PROXY = 'https://gh-proxy.org/' + DIRECT
+PATH_LINE = 'export PATH="$HOME/.local/bin:$PATH"'
 
 
 class EnsureYtDlp(unittest.TestCase):
@@ -22,7 +26,12 @@ class EnsureYtDlp(unittest.TestCase):
         self.bin = self.dir / 'bin'
         self.bin.mkdir()
         self.log = self.dir / 'calls.log'
-        self.stub('id', '#!/bin/sh\nprintf "0\\n"\n')
+        # Keep the test PATH isolated from any host yt-dlp while still providing
+        # the coreutils the script needs to install a downloaded file.
+        for name in ('mkdir', 'chmod', 'mv', 'rm', 'grep'):
+            found = shutil.which(name)
+            if found:
+                (self.bin / name).symlink_to(found)
 
     def stub(self, name, body):
         path = self.bin / name
@@ -50,13 +59,49 @@ class EnsureYtDlp(unittest.TestCase):
     def calls(self):
         return self.log.read_text(encoding='utf-8') if self.log.exists() else ''
 
+    def fake_curl(self, mode):
+        # mode: ok (both URLs work), direct-fails (only proxy works), all-fail
+        self.stub('curl', f'''#!/bin/sh
+printf '%s\\n' "$*" >> "$CALL_LOG"
+url=''
+for arg in "$@"; do
+  case "$arg" in
+    http*) url=$arg ;;
+  esac
+done
+case "{mode}" in
+  all-fail) exit 22 ;;
+  direct-fails)
+    case "$url" in https://gh-proxy.org/*) ;; *) exit 22 ;; esac
+    ;;
+esac
+while [ $# -gt 0 ]; do
+  if [ "$1" = "-o" ]; then
+    out=$2; shift 2; continue
+  fi
+  shift
+done
+printf '#!/bin/sh\\nexit 0\\n' > "$out"
+exit 0
+''')
+
     def test_existing_tool_is_left_alone(self):
         self.tool()
-        self.stub('apt-get', '#!/bin/sh\nexit 1\n')
+        self.stub('curl', '#!/bin/sh\nprintf "curl\\n" >> "$CALL_LOG"\nexit 1\n')
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(str(self.bin / 'yt-dlp'), result.stdout)
-        self.assertEqual(self.calls(), '', 'package manager must not run when yt-dlp exists')
+        self.assertEqual(self.calls(), '', 'network must not run when yt-dlp exists')
+
+    def test_existing_local_install_is_used(self):
+        local_bin = self.dir / '.local' / 'bin'
+        local_bin.mkdir(parents=True)
+        ytdlp = self.tool(local_bin)
+        self.stub('curl', '#!/bin/sh\nprintf "curl\\n" >> "$CALL_LOG"\nexit 1\n')
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(str(ytdlp), result.stdout)
+        self.assertEqual(self.calls(), '')
 
     def test_env_override_counts_as_available(self):
         tools = self.dir / 'custom'
@@ -66,46 +111,55 @@ class EnsureYtDlp(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(str(ytdlp), result.stdout)
 
-    def test_missing_tool_is_installed_through_apt_get(self):
-        self.stub('apt-get', '''#!/bin/sh
-printf '%s\\n' "$*" >> "$CALL_LOG"
-case "$*" in
-  *install*)
-    printf '#!/bin/sh\\nexit 0\\n' > "$BIN_DIR/yt-dlp"
-    /bin/chmod +x "$BIN_DIR/yt-dlp"
-    ;;
-esac
-exit 0
-''')
+    def test_missing_tool_downloads_from_github_directly(self):
+        self.fake_curl('ok')
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('install -y -qq yt-dlp', self.calls())
-        self.assertIn(str(self.bin / 'yt-dlp'), result.stdout)
+        target = self.dir / '.local' / 'bin' / 'yt-dlp'
+        self.assertTrue(target.is_file())
+        self.assertTrue(target.stat().st_mode & 0o111)
+        calls = self.calls()
+        self.assertIn(DIRECT, calls)
+        self.assertNotIn('gh-proxy.org', calls)
+        self.assertIn(str(target), result.stdout)
+        self.assertEqual((self.dir / '.bashrc').read_text(), PATH_LINE + '\n')
 
-    def test_install_failure_is_reported_not_masked(self):
-        self.stub('apt-get', '#!/bin/sh\ncase "$*" in *install*) exit 1;; esac\nexit 0\n')
+    def test_github_failure_falls_back_to_gh_proxy(self):
+        self.fake_curl('direct-fails')
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.calls()
+        self.assertIn(DIRECT, calls)
+        self.assertIn(PROXY, calls)
+        self.assertTrue((self.dir / '.local' / 'bin' / 'yt-dlp').is_file())
+
+    def test_both_download_failures_are_reported_not_masked(self):
+        self.fake_curl('all-fail')
         result = self.run_script()
         self.assertEqual(result.returncode, 1)
-        self.assertIn('安装 yt-dlp 失败', result.stderr)
+        self.assertIn('下载 yt-dlp 失败', result.stderr)
+        target = self.dir / '.local' / 'bin' / 'yt-dlp'
+        self.assertFalse(target.exists())
+        self.assertEqual(list((self.dir / '.local' / 'bin').glob('yt-dlp.tmp.*')), [])
 
-    def test_non_root_does_not_silently_escalate(self):
-        self.stub('id', '#!/bin/sh\nprintf "1000\\n"\n')
-        self.stub('apt-get', '#!/bin/sh\nprintf "%s\\n" "$*" >> "$CALL_LOG"\nexit 0\n')
+    def test_existing_path_line_is_not_duplicated(self):
+        bashrc = self.dir / '.bashrc'
+        bashrc.write_text(PATH_LINE + '\n')
+        self.fake_curl('ok')
         result = self.run_script()
-        self.assertEqual(result.returncode, 1)
-        self.assertIn('root', result.stderr)
-        self.assertEqual(self.calls(), '')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(bashrc.read_text().count(PATH_LINE), 1)
 
-    def test_missing_package_manager_gives_manual_instruction(self):
-        result = self.run_script()
-        self.assertEqual(result.returncode, 1)
-        self.assertIn('PI_YTDLP', result.stderr)
-
-    def test_check_mode_reports_missing_without_installing(self):
-        self.stub('apt-get', '#!/bin/sh\nprintf "%s\\n" "$*" >> "$CALL_LOG"\nexit 0\n')
+    def test_check_mode_reports_missing_without_downloading(self):
+        self.stub('curl', '#!/bin/sh\nprintf "curl\\n" >> "$CALL_LOG"\nexit 0\n')
         result = self.run_script('--check')
         self.assertEqual(result.returncode, 1)
         self.assertEqual(self.calls(), '')
+
+    def test_missing_curl_gives_instruction(self):
+        result = self.run_script()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('curl', result.stderr)
 
 
 if __name__ == '__main__':
