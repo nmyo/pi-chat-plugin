@@ -159,13 +159,15 @@ async function uploadQQFile({filePath, agentDir, openid, token, baseUrl = 'https
 
   const parts = [...prepared.parts].sort((a, b) => Number(a.index) - Number(b.index));
   const fd = fs.openSync(info.real, 'r');
+  let offset = 0;
   try {
     for (const part of parts) {
       const index = Number(part.index);
+      // QQ numbers parts from 1 (observed: a one-part upload has index 1), so
+      // offsets cannot be index * block_size; follow the returned order instead.
       if (!Number.isInteger(index) || index < 0) throw Error('QQ 上传分片序号无效');
-      const offset = index * blockSize;
       const requested = Number(part.block_size) || blockSize;
-      const length = Math.min(requested, blockSize, info.size - offset);
+      const length = Math.min(requested, info.size - offset);
       if (length <= 0) throw Error('QQ 上传分片大小无效');
       const chunk = await readPart(fd, offset, length);
       if (chunk.length !== length) throw Error('QQ 上传文件读取不完整');
@@ -178,7 +180,11 @@ async function uploadQQFile({filePath, agentDir, openid, token, baseUrl = 'https
         signal,
         timeoutMs: 10 * 60 * 1000,
       });
-      if (put.status < 200 || put.status >= 300) throw Error('QQ 分片上传 HTTP ' + put.status);
+      if (put.status < 200 || put.status >= 300) {
+        const error = Error('QQ 分片上传 HTTP ' + put.status);
+        error.status = put.status;
+        throw error;
+      }
       await apiCall(transport, baseUrl, prefix + '/upload_part_finish', {
         token, signal, payload: {
           upload_id: uploadId,
@@ -187,7 +193,9 @@ async function uploadQQFile({filePath, agentDir, openid, token, baseUrl = 'https
           md5: md5Hex(chunk),
         },
       });
+      offset += chunk.length;
     }
+    if (offset !== info.size) throw Error('QQ 上传分片未覆盖整个文件');
   } finally {
     fs.closeSync(fd);
   }

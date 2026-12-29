@@ -31,9 +31,9 @@ test('chunked QQ upload hashes, uploads parts in order and merges the file', asy
         upload_id: 'up-1',
         block_size: '4',
         parts: [
-          {index: 2, block_size: 2, presigned_url: 'https://cdn.example/part/2'},
-          {index: 0, block_size: 4, presigned_url: 'https://cdn.example/part/0'},
+          {index: 3, block_size: 2, presigned_url: 'https://cdn.example/part/3'},
           {index: 1, block_size: 4, presigned_url: 'https://cdn.example/part/1'},
+          {index: 2, block_size: 4, presigned_url: 'https://cdn.example/part/2'},
         ],
       }))};
     }
@@ -50,11 +50,11 @@ test('chunked QQ upload hashes, uploads parts in order and merges the file', asy
 
   assert.deepEqual(calls.map(c => c.method + ' ' + c.url), [
     'POST https://api.bot.qq.com/v2/users/user-1/upload_prepare',
-    'PUT https://cdn.example/part/0',
-    'POST https://api.bot.qq.com/v2/users/user-1/upload_part_finish',
     'PUT https://cdn.example/part/1',
     'POST https://api.bot.qq.com/v2/users/user-1/upload_part_finish',
     'PUT https://cdn.example/part/2',
+    'POST https://api.bot.qq.com/v2/users/user-1/upload_part_finish',
+    'PUT https://cdn.example/part/3',
     'POST https://api.bot.qq.com/v2/users/user-1/upload_part_finish',
     'POST https://api.bot.qq.com/v2/users/user-1/files',
   ]);
@@ -75,7 +75,7 @@ test('chunked QQ upload hashes, uploads parts in order and merges the file', asy
   for (const [i, chunk] of [['abcd', 4], ['efgh', 4], ['ij', 2]].entries()) {
     const finish = JSON.parse(calls[2 + i * 2].body);
     assert.equal(finish.upload_id, 'up-1');
-    assert.equal(finish.part_index, i);
+    assert.equal(finish.part_index, i + 1);
     assert.equal(finish.block_size, String(chunk[1]));
     assert.equal(finish.md5, md5(chunk[0]));
   }

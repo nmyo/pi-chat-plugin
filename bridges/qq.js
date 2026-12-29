@@ -439,7 +439,7 @@ class Pi {
             respond(false);
           } else {
             sendQQFile(payload, this.state?.activeMessage || p.msg).then(()=>respond(true), err=>{
-              console.error('[qq] 发送文件失败: ' + (err && (err.qqCode || err.status || err.code) || 'request'));
+              console.error('[qq] 发送文件失败: ' + (err && (err.qqCode || err.status || err.code || err.message) || 'request'));
               respond(false);
             });
           }
