@@ -219,10 +219,19 @@ def make_room(chat_id):
     live = [s for s in others if s.pi.process is not None and s.pi.process.poll() is None]
     if len(live) < MAX_CHILDREN:
         return
-    idle = sorted((s for s in live if not s.busy.locked()), key=lambda s: s.last_used)
-    for state in idle[:len(live) - MAX_CHILDREN + 1]:
-        logging.info('子进程数到上限，结束 %s 的空闲子进程', state.chat_id)
-        state.pi.discard()
+    excess = len(live) - MAX_CHILDREN + 1
+    for state in sorted(live, key=lambda s: s.last_used):
+        if not state.busy.acquire(blocking=False):
+            continue
+        try:
+            if state.pi.process is not None:
+                logging.info('子进程数到上限，结束 %s 的空闲子进程', state.chat_id)
+                state.pi.discard()
+                excess -= 1
+                if not excess:
+                    break
+        finally:
+            state.busy.release()
 
 
 def send_turn(state, text):
@@ -1037,6 +1046,41 @@ def handle_update(state, keep, lock_fd):
         state.busy.release()
 
 
+def reload_chat(state):
+    state.pi.discard()
+    state.pi.start()
+    return reply('reloaded')
+
+
+def start_chat_command(state, command, *args):
+    """Reserve this child before dispatch, without blocking other chats' updates."""
+    if not state.busy.acquire(blocking=False):
+        send_turn(state, BUSY_TEXT)
+        return
+
+    def run():
+        try:
+            if state.revoked.is_set():
+                return
+            try:
+                answer = command(*args)
+            except Exception as exc:
+                logging.error('Chat command failed (%s)', type(exc).__name__)
+                state.pi.discard()
+                answer = reply('backend_down')
+            send_turn(state, answer)
+        except Exception as exc:
+            logging.error('Command reply failed (%s)', type(exc).__name__)
+        finally:
+            state.busy.release()
+
+    try:
+        threading.Thread(target=run, daemon=True).start()
+    except Exception:
+        state.busy.release()
+        raise
+
+
 def handle_task(state, item, images=None):
     while True:
         try:
@@ -1268,36 +1312,11 @@ def main():
                 elif text == '/status':
                     send(system_status(), chat_id)
                 elif text == '/new':
-                    # A new conversation with the same child and model: only the session
-                    # is replaced. Refused while a turn runs, because the switch would
-                    # throw away the answer the user is still waiting for.
-                    if state.busy.locked():
-                        send(BUSY_TEXT, chat_id)
-                    else:
-                        send(state.pi.new_session(), chat_id)
+                    start_chat_command(state, state.pi.new_session)
                 elif text.split()[0] == '/model':
-                    # Pi's own /model is an interactive selector, so the list and the
-                    # switch are asked for over RPC. Refused while a turn runs: the
-                    # answer being waited for would land under a different model.
-                    if state.busy.locked():
-                        send(BUSY_TEXT, chat_id)
-                    else:
-                        send(model_answer(state, text), chat_id)
+                    start_chat_command(state, model_answer, state, text)
                 elif text == '/reload':
-                    # Refresh only this chat's child: it reads its session once at start,
-                    # so a repaired or rotated session is invisible until it is replaced.
-                    # The service and its poll offset survive,
-                    # which is the difference from /restart.
-                    # Only when idle: replacing a child mid-turn would discard the answer
-                    # the user is still waiting for.
-                    if state.busy.locked():
-                        send(BUSY_TEXT, chat_id)
-                    else:
-                        state.pi.discard()
-                        # Start the replacement now rather than on the next message: the
-                        # reply then means the session was actually re-read, not queued to.
-                        state.pi.start()
-                        send(reply('reloaded'), chat_id)
+                    start_chat_command(state, reload_chat, state)
                 elif text.split()[0] == '/update':
                     # Updating without restarting is a no-op here: the bridge resolves its
                     # Pi executable once at start, so the new files would sit unused. The
@@ -1336,8 +1355,8 @@ def main():
                     # ("/session" used to come back as 没有这个命令).
                     # A route that needs the child waits its turn like /model: one command
                     # per child at a time, or the two answers read each other's lines.
-                    if route['action'] and state.busy.locked():
-                        send(BUSY_TEXT, chat_id)
+                    if route['action']:
+                        start_chat_command(state, builtin_answer, state, route)
                     else:
                         send(builtin_answer(state, route), chat_id)
                 elif is_command(text) and text.split()[0] not in KNOWN_COMMANDS:

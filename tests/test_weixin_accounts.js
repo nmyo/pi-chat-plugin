@@ -20,6 +20,7 @@ const AGENT = tmp();
 const CREDS = path.join(AGENT, 'chat-bridge', 'credentials');
 fs.mkdirSync(CREDS, {recursive: true, mode: 0o700});
 process.env.PI_AGENT_DIR = AGENT;
+process.env.PI_BRIDGE_UPLOADS_DIR = path.join(AGENT, 'uploads');
 const credential = (name, body) => {
   const file = path.join(CREDS, name);
   fs.writeFileSync(file, JSON.stringify(body), {mode: 0o600});
@@ -175,6 +176,62 @@ test('two bots open in one process, each with its own lock and its own child', (
   assert.throws(() => openAccount({account_file: b, session_dir: path.join(dir, 's2'), state_dir: path.join(dir, 'shared')}, {api, abort}),
                 /微信锁/);
   s1.close();
+});
+
+test('two bound users execute concurrently; only a follow-up from the same user queues', {timeout:5000}, async t => {
+  const {openAccount}=require('../bridges/weixin');
+  const {PassThrough}=require('node:stream');
+  const {EventEmitter}=require('node:events');
+  const replies=require('../shared/replies.json');
+  const dir=tmp(), abort=new AbortController(), previous=process.env.PI_BRIDGE_CONFIG;
+  const entries=['alice','bob'].map(owner=>({
+    account_file:credential(owner+'.json',{owner,token:'fake-'+owner,baseUrl:'https://ilinkai.weixin.qq.com'}),
+    state_dir:path.join(dir,owner),session_dir:path.join(dir,'sessions'),
+  }));
+  process.env.PI_BRIDGE_CONFIG=JSON.stringify({weixin:{accounts:entries}});
+  t.after(()=>{if(previous===undefined) delete process.env.PI_BRIDGE_CONFIG; else process.env.PI_BRIDGE_CONFIG=previous;});
+  const children=new Map(), sent=[], prompts=[], seen=new Set();
+  function spawnPi(_node,_argv,{env}) {
+    const proc=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough(),kill(){this.stdout.end();}});
+    children.set(path.join(env.PI_SESSION_DIR,env.PI_CHAT_USER),proc);
+    proc.stdin.on('data',line=>prompts.push([env.PI_CHAT_USER,JSON.parse(line).message]));
+    return proc;
+  }
+  const api={
+    async getUpdates({owner}) {
+      if(seen.has(owner)) return new Promise(resolve=>abort.signal.addEventListener('abort',()=>resolve({msgs:[]}),{once:true}));
+      seen.add(owner);
+      return {msgs:(owner==='alice'?['a1','a2']:['b1']).map(text=>({from_user_id:owner,message_type:1,
+        context_token:text,item_list:[{type:1,text_item:{text}}]}))};
+    },
+    withTyping:(_a,_to,_ctx,_signal,work)=>work(),
+    async sendText({owner},to,ctx,text){sent.push([owner,to,ctx,text]);},
+  };
+  const bots=entries.map((entry,i)=>openAccount(entry,{api,abort,number:i+1,spawnPi}));
+  const loops=bots.map(bot=>bot.run());
+  const tick=()=>new Promise(resolve=>setImmediate(resolve));
+  async function finish(owner,text) {
+    const proc=children.get(path.join(dir,'sessions',owner));
+    proc.stdout.write(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text}]}})+'\n');
+    proc.stdout.write(JSON.stringify({type:'agent_settled'})+'\n');
+    await tick();
+  }
+  try {
+    await tick();
+    assert.equal(children.size,2);
+    assert.deepEqual(prompts,[['alice','a1'],['bob','b1']]);
+    assert.deepEqual(sent,[['alice','alice','a2',replies.queued]]);
+    await finish('bob','B');
+    assert.deepEqual(sent[1],['bob','bob','b1','B']);
+    await finish('alice','A');
+    assert.deepEqual(prompts[2],['alice','a2']);
+    await finish('alice','A2');
+    assert.deepEqual(sent.slice(2),[['alice','alice','a1','A'],['alice','alice','a2','A2']]);
+  } finally {
+    abort.abort();
+    for(const bot of bots) bot.close();
+    await Promise.all(loops);
+  }
 });
 
 test('bot diagnostics correlate filters and send results without exposing message data', async t => {

@@ -105,6 +105,39 @@ class AccountsAreIsolated(unittest.TestCase):
             self.assertNotIn(BUSY_TEXT, gateway.sent,
                              'the guest was refused because someone else was busy')
 
+            # Finish in reverse order. A guest must not wait for the owner,
+            # consume their answer, or send the answer back to the wrong chat.
+            for child, recipient, answer in [(guest_child, GUEST, 'guest result'),
+                                             (owner_child, OWNER, 'owner result')]:
+                child.emit({'type': 'message_end', 'message': {'role': 'assistant',
+                            'content': [{'type': 'text', 'text': answer}]}})
+                child.emit({'type': 'agent_settled'})
+                gateway.wait_body(lambda b: b['chat_id'] == recipient and b['text'] == answer, 2)
+            self.assertNotIn('guest result', gateway.sent_to(OWNER))
+            self.assertNotIn('owner result', gateway.sent_to(GUEST))
+
+    def test_slow_session_command_does_not_block_other_users_reply(self):
+        entered, release = threading.Event(), threading.Event()
+        write = RecordingProcess.write
+
+        def stall(child, data):
+            if json.loads(data).get('type') == 'new_session':
+                entered.set()
+                release.wait(6)
+            return write(child, data)
+
+        with MultiGateway(self) as gateway, patch.object(RecordingProcess, 'write', stall):
+            try:
+                gateway.message(1, '/new', chat_id=OWNER)
+                self.assertTrue(entered.wait(3))
+                gateway.message(2, 'guest question', chat_id=GUEST)
+                gateway.wait_body(lambda b: b['chat_id'] == GUEST and b['text'] == REPLIES['empty_answer'], 2)
+                self.assertNotIn(REPLIES['empty_answer'], gateway.sent_to(OWNER))
+                self.assertEqual(FakeProcess.instances[-1].prompts, ['guest question'])
+            finally:
+                release.set()
+            gateway.wait_body(lambda b: b['chat_id'] == OWNER and b['text'] == REPLIES['new_session'])
+
     def test_each_chat_gets_its_own_launch_environment(self):
         gateway = MultiGateway(self)
         with gateway:

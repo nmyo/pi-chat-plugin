@@ -12,7 +12,7 @@ const {poll}=require('./weixin-poll');
 const {readAccounts}=require('../lib/weixin-accounts');
 const {workerOf,prepareSessionDir,prepareUploadDir}=require('../lib/worker-dirs');
 const {readCredential}=require('../lib/credentials');
-const {ChatStates}=require('../lib/chat-state');
+const {chatToken}=require('../lib/chat-state');
 const modelCommand=require('../lib/model-command');
 const builtinCommand=require('../lib/builtin-command');
 const REPLIES=require('../shared/replies.json');
@@ -30,7 +30,7 @@ function errorCode(error) {
   return codes.length ? ' '+codes.join(' ') : '';
 }
 
-function openAccount(entry, {api, abort, number=1, worker}) {
+function openAccount(entry, {api, abort, number=1, worker, spawnPi=spawn}) {
   const account=JSON.parse(readCredential(config.agentDir,entry.account_file));
   if(typeof account.owner!=='string' || !account.owner || !account.token || !account.baseUrl) {
     throw Error(`微信账号文件 ${entry.account_file} 不完整，请在本机终端用 /wx 重新扫码绑定。`);
@@ -44,46 +44,42 @@ function openAccount(entry, {api, abort, number=1, worker}) {
   const release=acquire(entry.state_dir);
   const cursorPath=path.join(entry.state_dir,'cursor.json');
   const users=[account.owner];
-  // The bot only ever talks to the account that scanned it, so every conversation is
-  // that account and the pool holds one child. It stays a pool because closing and
-  // replumbing the child is what /new and shutdown need.
-  const states=new ChatStates({
-    max:1,
-    create:id=>{
-      const chat={id,busy:false};
-      chat.pi=new WeixinPi({
-        spawn:()=>{
-          const env=require('../lib/child-env').childEnv(true);
-          // 这个 bot 的会话目录就写在账号条目里：同一个进程里的另一个 bot 有另一个。
-          env.PI_SESSION_DIR=entry.session_dir;
-          return spawn(config.node,[path.join(ROOT,'pi-launch.js'),'weixin'],{cwd:ROOT,detached:true,stdio:['pipe','pipe','ignore'],env});
-        },
-        onSendFile:async (payload,msg)=>{
-          if(!authorized()) throw Error('当前账号未授权');
-          const uploaded=await weixinMedia.uploadWeixinFile({api,account,filePath:payload.path,agentDir:config.agentDir,signal:abort.signal});
-          const caption=typeof payload.caption==='string'?payload.caption.trim():'';
-          if(caption) {
-            for(const chunk of splitText(caption)) {
-              try { await api.sendText(account,msg.from_user_id,msg.context_token,chunk,abort.signal); }
-              catch(error) { trace(msg,'send=failed',error); }
-            }
-          }
-          await api.sendItem(account,msg.from_user_id,msg.context_token,weixinMedia.buildMediaItem(uploaded),abort.signal);
-          trace(msg,'send=accepted');
-        },
-      });
-      return chat;
+  // Each binding owns exactly one queue and RPC client. Never look up a
+  // different client between enqueue, execution and reply.
+  const chat={id:account.owner,busy:false,pendingMedia:new Map()};
+  chat.pi=new WeixinPi({
+    spawn:()=>{
+      const env=require('../lib/child-env').childEnv(true);
+      // 这个 bot 的会话目录就写在账号条目里：同一个进程里的另一个 bot 有另一个。
+      env.PI_SESSION_DIR=entry.session_dir;
+      env.PI_CHAT_USER=chatToken(account.owner);
+      return spawnPi(config.node,[path.join(ROOT,'pi-launch.js'),'weixin'],{cwd:ROOT,detached:true,stdio:['pipe','pipe','ignore'],env});
     },
-    dispose:chat=>chat.pi.close(),
-    active:chat=>chat.busy||Boolean(chat.pi.pending),
+    onSendFile:async (payload,msg)=>{
+      if(!authorized()) throw Error('当前账号未授权');
+      const uploaded=await weixinMedia.uploadWeixinFile({api,account,filePath:payload.path,agentDir:config.agentDir,signal:abort.signal});
+      const caption=typeof payload.caption==='string'?payload.caption.trim():'';
+      if(caption) {
+        for(const chunk of splitText(caption)) {
+          try { await api.sendText(account,msg.from_user_id,msg.context_token,chunk,abort.signal); }
+          catch(error) { trace(msg,'send=failed',error); }
+        }
+      }
+      await api.sendItem(account,msg.from_user_id,msg.context_token,weixinMedia.buildMediaItem(uploaded),abort.signal);
+      trace(msg,'send=accepted');
+    },
   });
-  const stateOf=msg=>states.get(msg.from_user_id);
+  const stateOf=msg=>{
+    if(msg.from_user_id!==chat.id) throw Error('微信会话与绑定账号不匹配');
+    return chat;
+  };
   // Only locally assigned numbers and fixed event labels enter the journal.
   const ids=new WeakMap();
   let sequence=0;
   const log=(event,error)=>console.error('[weixin] bot='+number+' '+event+errorCode(error));
   const trace=(msg,event,error)=>log('msg='+ids.get(msg)+' '+event,error);
   const send=async (msg,text)=>{
+    if(text===REPLIES.queued) trace(msg,'turn=queued');
     for(const chunk of splitText(text)) {
       try {
         await api.sendText(account,msg.from_user_id,msg.context_token,chunk,abort.signal);
@@ -107,10 +103,13 @@ function openAccount(entry, {api, abort, number=1, worker}) {
   const handler=createHandler({users,stateOf,authorized,trace,send,media:{
     receive:att=>weixinMedia.receiveWeixinMedia(att,{uploadsDir,gid:worker?.gid,signal:abort.signal}),
     analyze:(att,filePath)=>weixinMedia.analyzeWeixinMedia(att,filePath,{uploadsDir,python:config.python}),
-  },status:async()=>{const {stdout}=await execFileAsync(config.python,[path.join(ROOT,'shared','status.py')],{timeout:10000});return stdout.trim();},ask:(text,msg,turn,images)=>{
-    const chat=stateOf(msg);
-    return api.withTyping(account,msg.from_user_id,msg.context_token,abort.signal,()=>
-      turn.cancelled || !authorized() ? null : chat.pi.ask(text,images,msg));
+  },status:async()=>{const {stdout}=await execFileAsync(config.python,[path.join(ROOT,'shared','status.py')],{timeout:10000});return stdout.trim();},ask:async (text,msg,turn,images)=>{
+    stateOf(msg);
+    trace(msg,'turn=start');
+    try {
+      return await api.withTyping(account,chat.id,msg.context_token,abort.signal,()=>
+        turn.cancelled || !authorized() ? null : chat.pi.ask(text,images,msg));
+    } finally { trace(msg,'turn=end'); }
   },newSession:async msg=>{
     const chat=stateOf(msg);
     // A switch mid-turn would drop the answer being waited for.
@@ -147,7 +146,7 @@ function openAccount(entry, {api, abort, number=1, worker}) {
         trace(msg,'dispatch=failed');
       }
     },abort,log}),
-    close:()=>{try {for(const chat of states.all()) chat.pi.close();} finally {release();}},
+    close:()=>{try {chat.pi.close();} finally {release();}},
   };
 }
 

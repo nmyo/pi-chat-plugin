@@ -81,7 +81,7 @@ class LaunchContractTests(unittest.TestCase):
         """--continue on a shared directory resumes whoever wrote last.
 
         With several accounts on one bot, the session directory has to be per chat;
-        a single-account install must keep the flat layout it already has.
+        only diagnostics without a chat may inspect the base directory.
         """
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -101,24 +101,29 @@ class LaunchContractTests(unittest.TestCase):
                 args = json.loads(result.stdout)['args']
                 return args[args.index('--session-dir') + 1]
 
-            self.assertEqual(describe({}), str(base), 'a single account keeps the flat layout')
+            self.assertEqual(describe({}), str(base), 'diagnostic base only')
             self.assertEqual(describe({'PI_CHAT_USER': '7'}), str(base / '7'))
             # QQ openids and WeChat ids are not numbers: the token rule has to accept
             # them, or every guest shares the owner's session directory.
             self.assertEqual(describe({'PI_CHAT_USER': 'Ab-9_x'}), str(base / 'Ab-9_x'))
-            # The chat id becomes a path component, so a path is still ignored.
-            self.assertEqual(describe({'PI_CHAT_USER': '../etc'}), str(base))
-            self.assertEqual(describe({'PI_CHAT_USER': 'a/b'}), str(base))
-            self.assertEqual(describe({'PI_CHAT_USER': 'x' * 65}), str(base))
+            for token in ('', '../etc', 'a/b', 'x' * 65, None):
+                child_env = dict(env)
+                child_env.pop('PI_CHAT_USER', None)
+                if token is not None:
+                    child_env['PI_CHAT_USER'] = token
+                result = subprocess.run([NODE, str(ROOT / 'pi-launch.js'), 'telegram'],
+                                        env=child_env, capture_output=True, text=True, timeout=10)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('拒绝使用共享会话目录', result.stderr)
             # 微信一个账号一台机器人：platforms.json 的 weixin 段没有唯一的 session_dir，
             # 目录由桥接按账号传进来（只认 weixin，别的平台传了也不采信）。
             self.assertEqual(describe({'PI_SESSION_DIR': str(root / 'wx-a')}), str(base),
                              'PI_SESSION_DIR is a WeChat bridge signal, not a general override')
             result = subprocess.run([NODE, str(ROOT / 'pi-launch.js'), '--describe', 'weixin'],
-                                    env=dict(env, PI_SESSION_DIR=str(root / 'wx-a')), capture_output=True, text=True, timeout=10)
+                                    env=dict(env, PI_SESSION_DIR=str(root / 'wx-a'), PI_CHAT_USER='wx-owner'), capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
             args = json.loads(result.stdout)['args']
-            self.assertEqual(args[args.index('--session-dir') + 1], str(root / 'wx-a'))
+            self.assertEqual(args[args.index('--session-dir') + 1], str(root / 'wx-a' / 'wx-owner'))
 
     def test_launch_falls_back_to_the_agent_bin_when_path_has_no_pi(self):
         # systemd services get the default PATH, which lacks the shell profile that

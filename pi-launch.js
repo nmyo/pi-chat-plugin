@@ -28,7 +28,12 @@ const baseSession = (platform==='weixin' && process.env.PI_SESSION_DIR) || setti
 // Only a plain token is accepted, so this cannot address a directory outside it:
 // Telegram ids are numeric, QQ openids and WeChat ids are not, and llm-visible
 // digests are only used when the id needs one (see lib/chat-state.js::chatToken).
-const chatUser = /^[A-Za-z0-9_-]{1,64}$/.test(process.env.PI_CHAT_USER || '') ? process.env.PI_CHAT_USER : '';
+const describe = process.argv[2] === '--describe';
+const chatUser = process.env.PI_CHAT_USER;
+// Diagnostics can inspect the configured base. Never run --continue there.
+if (!(describe && chatUser === undefined) && !/^[A-Za-z0-9_-]{1,64}$/.test(chatUser || '')) {
+  console.error('缺少或无效的会话用户标识，拒绝使用共享会话目录。'); process.exit(1);
+}
 const qqGroup = platform==='qq' && process.env.PI_QQ_GROUP==='1';
 const session = qqGroup
   ? chatUser && baseSession && path.join(baseSession,'.groups',chatUser)
@@ -90,7 +95,7 @@ if (qqGroup) {
 }
 args.push('--no-mcp','--no-skills','--no-prompt-templates','--no-context-files','--agent-dir',common.agent_dir,'--session-dir',session,'--continue');
 if (activeProvider && activeModel) args.push('--provider',activeProvider,'--model',activeModel);
-if (process.argv[2] === '--describe') {
+if (describe) {
   console.log(JSON.stringify({executable,args,cwd:common.work_dir,model_switch:{platform,endpoints:{...modelEndpoints,...configuredEndpoints},provider:activeProvider,model:activeModel},model_state:{file:modelStateFile,used:!!selectedModel}}));
 } else {
     // The extensions read their locations from the environment, so the published
