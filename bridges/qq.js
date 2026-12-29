@@ -65,10 +65,23 @@ const seen = new Map();
 // Everything one conversation owns. A second account made the module-level copies
 // shared: one busy flag refused another person's message, and one set of pending
 // files let anybody claim somebody else's photo.
+let chatSequence = 0;
+function submitTurn(state, run, notify) {
+  const label = '[qq] chat=' + state.traceId + ' msg=' + (++state.sequence);
+  return conversation.enqueue(state, async turn => {
+    console.log(label + ' turn=start');
+    try { await run(turn); }
+    finally { console.log(label + ' turn=end'); }
+  }, note => {
+    if (note === REPLIES.queued) console.log(label + ' turn=queued');
+    return notify(note);
+  });
+}
+
 const states = new ChatStates({
   max: 3,
   // Never in the middle of a turn: the child keeps the answer being waited for.
-  create: id => ({id, child: new Pi(id), busy: false, activeMessage: null, pendingMedia: new Map(), lastUsed: Date.now()}),
+  create: id => ({id, child: new Pi(id), busy: false, traceId: ++chatSequence, sequence: 0, pendingMedia: new Map(), lastUsed: Date.now()}),
   dispose: state => state.child.discard(),
   // A child with a request in flight owns the answer being waited for, even for the
   // commands that are not a task (/new, /model): their replies arrive on its stream.
@@ -375,8 +388,6 @@ class Pi {
   // One child per chat: a shared child resumes whichever session was written last,
   // which is another person's conversation.
   constructor(chat) { this.chat = chat; this.proc = null; this.pending = null; this.idleTimer = null; }
-  // The chat's own record, without touching the LRU order: it is already alive here.
-  get state() { return states.get(this.chat); }
   // Between messages the child is only the Pi runtime's memory: nothing in it is
   // needed to answer the next one, because a message starts a fresh child anyway
   // when this one is gone. Same operation as /reload's discard, on a timer.
@@ -438,7 +449,7 @@ class Pi {
             console.error('[qq] 发送文件失败: invalid_request');
             respond(false);
           } else {
-            sendQQFile(payload, this.state?.activeMessage || p.msg).then(()=>respond(true), err=>{
+            sendQQFile(payload, p.msg).then(()=>respond(true), err=>{
               console.error('[qq] 发送文件失败: ' + (err && (err.qqCode || err.status || err.code || err.message) || 'request'));
               respond(false);
             });
@@ -533,12 +544,12 @@ class Pi {
     return {current: state.data?.model, models: listed.data?.models || []};
   }
   setModel(provider, id) { return this.command({type:'set_model', provider, modelId:id}); }
-  ask(text, images) {
+  ask(msg, text, images) {
     this.clearIdle();
     if (!this.proc || this.proc.exitCode!==null) this.start();
     return new Promise(resolve=>{
       const timer=setTimeout(()=>{ this.discard(); this.finish(REPLIES.turn_timeout); }, require(path.join(ROOT,'shared','turn-timeout.json')).timeout_ms);
-      const p=this.pending={resolve,timer,text:[],errors:[],msg:this.state?.activeMessage};
+      const p=this.pending={resolve,timer,text:[],errors:[],msg};
       const payload={id:'qq',type:'prompt',message:text};
       // Same shape as the Telegram bridge: an image reaches the model only when it
       // is sent as an `images` block, and only if the model declares image input.
@@ -823,13 +834,12 @@ async function handleAttachment(d, state, att, msg, caption, handling, turn) {
   }
   try {
     if (turn.cancelled || !sameBot(loadStartupConfig())) return;
-    state.activeMessage = d;
-    const answer = await state.child.ask(
+    const answer = await state.child.ask(d,
       mediaPrompt(att.content_type, received.path, caption, handling, videoInfo), images);
     if (!turn.cancelled) await reply(d, answer);
   } catch {
     if (!turn.cancelled) await reply(d, REPLIES.backend_down);
-  } finally { state.activeMessage = null; }
+  }
 }
 
 async function handle(d, state) {
@@ -852,7 +862,7 @@ async function handle(d, state) {
     // Small attachments are downloaded and analysed directly; only large files
     // wait for the user's y/n, so a normal chat image no longer needs approval.
     if (!needsConfirmation(size)) {
-      return conversation.enqueue(state, async turn => {
+      return submitTurn(state, async turn => {
         if (!sameBot(loadStartupConfig())) return;
         await handleAttachment(d, state, att, d, text, null, turn);
       }, note => reply(d, note)).catch(()=>console.error('Attachment processing failed'));
@@ -948,14 +958,13 @@ async function handle(d, state) {
   }
   if (text === '/start') return reply(d, REPLIES.connected);
   if (text === '/status') return reply(d, await systemStatus());
-  state.activeMessage = d;
   try {
-    const answer = await state.child.ask(text);
+    const answer = await state.child.ask(d, text);
     if(!state.turn?.cancelled) await reply(d, answer);
   } catch {
     // The task outcome must always be visible; details stay out of the chat.
     await reply(d, REPLIES.backend_down).catch(()=>{});
-  } finally { state.activeMessage = null; }
+  }
 }
 async function connect() {
   const auth=await getToken();
@@ -1012,7 +1021,7 @@ async function connect() {
         });
         return reply(d,result).catch(()=>console.error('Stop reply failed'));
       }
-      const submit=run=>conversation.enqueue(state,run,note=>reply(d,note))
+      const submit=run=>submitTurn(state,run,note=>reply(d,note))
         .catch(()=>console.error('Queue reply failed'));
       if(group) {
         return submit(async turn=>{
@@ -1023,11 +1032,8 @@ async function connect() {
             state.child.discard();
             state.child.groupModel=selected;
           }
-          state.activeMessage=d;
-          try {
-            const answer=await state.child.ask(text).catch(()=>REPLIES.backend_down);
-            if(!turn.cancelled && boundGroup(loadStartupConfig().config,d,appId,owner)) await reply(d,answer);
-          } finally { state.activeMessage=null; }
+          const answer=await state.child.ask(d,text).catch(()=>REPLIES.backend_down);
+          if(!turn.cancelled && boundGroup(loadStartupConfig().config,d,appId,owner)) await reply(d,answer);
         });
       }
       if(text.split(/\s+/)[0]==='/groupmodel') {

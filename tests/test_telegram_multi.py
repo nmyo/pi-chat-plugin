@@ -91,7 +91,10 @@ class AccountsAreIsolated(unittest.TestCase):
             owner_child = gateway.process()
             gateway.wait_prompt()
 
-            gateway.message(2, 'hello from the guest', chat_id=GUEST)
+            from tests.test_telegram_gateway import REPLIES
+            gateway.message(2, 'owner follow-up', chat_id=OWNER)
+            gateway.wait_body(lambda b: b['chat_id'] == OWNER and b['text'] == REPLIES['queued'])
+            gateway.message(3, 'hello from the guest', chat_id=GUEST)
             deadline = time.time() + 5
             while time.time() < deadline and len(FakeProcess.instances) < 2:
                 time.sleep(0.02)
@@ -113,6 +116,13 @@ class AccountsAreIsolated(unittest.TestCase):
                             'content': [{'type': 'text', 'text': answer}]}})
                 child.emit({'type': 'agent_settled'})
                 gateway.wait_body(lambda b: b['chat_id'] == recipient and b['text'] == answer, 2)
+                if recipient == GUEST:
+                    self.assertEqual(owner_child.prompts, ['long task'])
+            deadline = time.time() + 3
+            while time.time() < deadline and len(owner_child.prompts) < 2:
+                time.sleep(0.02)
+            self.assertEqual(owner_child.prompts, ['long task', 'owner follow-up'])
+            owner_child.emit({'type': 'agent_settled'})
             self.assertNotIn('guest result', gateway.sent_to(OWNER))
             self.assertNotIn('owner result', gateway.sent_to(GUEST))
 

@@ -173,6 +173,8 @@ class ChatState:
         self.busy = threading.Lock()
         self.busy_lock = threading.Lock()
         self.waiting = []
+        self.trace_id = secrets.token_hex(5)
+        self.sequence = 0
         self.conversing = False
         self.cancelled = threading.Event()
         self.pending_media = {}
@@ -733,19 +735,6 @@ def run_media_turn(state, kind, value, caption=None, handling=None):
         send_turn(state, answer)
 
 
-def handle_media(state, kind, value, caption=None, handling=None):
-    try:
-        try:
-            run_media_turn(state, kind, value, caption, handling)
-        except Exception as exc:
-            logging.error('Media task failed (%s)', type(exc).__name__)
-            send_turn(state, reply('backend_down'))
-    finally:
-        following = next_task(state)
-        if following is not None:
-            handle_task(state, following)
-
-
 def free_bytes(directory):
     """Free space on the filesystem `directory` lands on.
 
@@ -1081,8 +1070,10 @@ def start_chat_command(state, command, *args):
         raise
 
 
-def handle_task(state, item, images=None):
+def handle_task(state, task):
     while True:
+        sequence, item = task
+        logging.info('[telegram] chat=%s msg=%d turn=start', state.trace_id, sequence)
         try:
             if isinstance(item, tuple) and item and item[0] == 'media':
                 _, kind, value, caption, handling = item
@@ -1095,7 +1086,7 @@ def handle_task(state, item, images=None):
             else:
                 text = item
                 try:
-                    answer = ask_with_typing(state, text, images)
+                    answer = ask_with_typing(state, text)
                 except Exception as exc:
                     logging.error('Task failed (%s)', type(exc).__name__)
                     state.pi.discard()
@@ -1113,8 +1104,9 @@ def handle_task(state, item, images=None):
                     send_turn(state, answer)
         except Exception as exc:
             logging.error('Task reply failed (%s)', type(exc).__name__)
-        item, images = next_task(state), None
-        if item is None:
+        logging.info('[telegram] chat=%s msg=%d turn=end', state.trace_id, sequence)
+        task = next_task(state)
+        if task is None:
             return
 
 
@@ -1129,22 +1121,29 @@ def next_task(state):
         return None
 
 
-def queue_media_task(state, kind, value, caption=None):
-    """Start a small attachment's download/analysis, or queue it behind the turn."""
-    item = ('media', kind, value, caption, None)
-    notice = None
+def submit_turn(state, item, *, queueable=True, confirmation=None):
+    """Only this chat's worker drains its queue. Commands never join it."""
     with state.busy_lock:
-        if state.busy.acquire(blocking=False):
-            state.conversing = True
-            threading.Thread(target=handle_task, args=(state, item), daemon=True).start()
-        elif not state.conversing:
-            notice = BUSY_TEXT
-        elif len(state.waiting) >= 5:
-            notice = reply('queue_full')
-        else:
-            state.waiting.append(item)
-            notice = reply('queued')
-    return notice
+        state.sequence += 1
+        sequence = state.sequence
+        if not state.busy.acquire(blocking=False):
+            if not queueable or not state.conversing or confirmation is not None:
+                return BUSY_TEXT
+            if len(state.waiting) >= 5:
+                return reply('queue_full')
+            state.waiting.append((sequence, item))
+            logging.info('[telegram] chat=%s msg=%d turn=queued', state.trace_id, sequence)
+            return reply('queued')
+        try:
+            if confirmation is not None:
+                item = ('media', *take_media(state, confirmation), item)
+            state.conversing = queueable
+            threading.Thread(target=handle_task, args=(state, (sequence, item)), daemon=True).start()
+        except Exception:
+            state.conversing = False
+            state.busy.release()
+            raise
+    return None
 
 
 def main():
@@ -1233,7 +1232,7 @@ def main():
                     # Small attachments are downloaded and analysed directly; only
                     # large files need the user's y/n before spending bandwidth.
                     if not media.needs_confirmation(size):
-                        notice = queue_media_task(state, kind, value, context or None)
+                        notice = submit_turn(state, ('media', kind, value, context or None, None))
                         if notice:
                             send_turn(state, notice)
                         continue
@@ -1274,14 +1273,10 @@ def main():
                         elif live is None:
                             send(media.no_pending_prompt() if code is None
                                  else reply('stale_media'), chat_id)
-                        elif state.busy.locked():
-                            send(BUSY_TEXT, chat_id)
                         else:
-                            state.busy.acquire()
-                            state.conversing = True
-                            threading.Thread(target=handle_media,
-                                             args=(state, *take_media(state, live), handling or None),
-                                             daemon=True).start()
+                            notice = submit_turn(state, handling or None, confirmation=live)
+                            if notice:
+                                send_turn(state, notice)
                 elif text == '忽略' or confirmation or declining:
                     # Reached only when nothing is waiting: a waiting attachment claimed
                     # these words above. Saying so is the point -- the alternative was
@@ -1292,15 +1287,9 @@ def main():
                     # Answered by the bridge so it works even if the model does not call
                     # /schedule itself. Parsed once: the helper is pure today, and calling
                     # it in both the test and the body lets the two disagree later.
-                    busy_notice = False
-                    with state.busy_lock:
-                        if state.busy.acquire(blocking=False):
-                            threading.Thread(target=handle_task, args=(state, command),
-                                             daemon=True).start()
-                        else:
-                            busy_notice = True
-                    if busy_notice:
-                        send(BUSY_TEXT, chat_id)
+                    notice = submit_turn(state, command, queueable=False)
+                    if notice:
+                        send_turn(state, notice)
                 # Built-in commands are answered before anything is handed to the model,
                 # in the same order as the QQ bridge: media, reminders, built-ins, then
                 # the task. Keeping one order means the same message gets the same
@@ -1364,19 +1353,7 @@ def main():
                     # /var/log are ordinary messages and reach the model.
                     send(reply('unknown_command'), chat_id)
                 else:
-                    prompt = with_quote(text, msg)
-                    notice = None
-                    with state.busy_lock:
-                        if state.busy.acquire(blocking=False):
-                            state.conversing = not is_command(text)
-                            threading.Thread(target=handle_task, args=(state, prompt), daemon=True).start()
-                        elif not state.conversing or is_command(text):
-                            notice = BUSY_TEXT
-                        elif len(state.waiting) >= 5:
-                            notice = reply('queue_full')
-                        else:
-                            state.waiting.append(prompt)
-                            notice = reply('queued')
+                    notice = submit_turn(state, with_quote(text, msg), queueable=not is_command(text))
                     if notice:
                         send_turn(state, notice)
         except telegram_api.RateLimited as exc:
