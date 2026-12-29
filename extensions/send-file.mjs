@@ -8,15 +8,14 @@ export const SEND_FILE_TITLE = 'pi-chat-bridge:send-file';
 
 export default function (pi) {
   const platform = process.env.PI_PLATFORM;
-  const qqPrivate = platform === 'qq' && process.env.PI_QQ_GROUP !== '1';
-  if (platform !== 'weixin' && !qqPrivate) return;
+  const qqGroup = platform === 'qq' && process.env.PI_QQ_GROUP === '1';
+  const names = {weixin: '微信', qq: 'QQ', telegram: 'Telegram'};
+  if (!names[platform] || qqGroup) return;
   pi.registerTool({
     name: 'send_file',
     label: '发送文件',
-    description: (platform === 'qq'
-      ? '通过 QQ 把本机文件（图片、视频、语音、文档等）发送给当前聊天用户。'
-      : '通过微信把本机文件（图片、视频、语音、文档等）发送给当前聊天用户。') +
-      'path 必须是当前任务可读的规范真实文件（相对路径按任务目录解析）；caption 可选，作为文件说明先发送。',
+    description: '通过 ' + names[platform] + ' 把本机文件（图片、视频、语音、文档等）发送给当前聊天用户。' +
+      'path 必须是当前任务可读的规范真实文件（相对路径按任务目录解析）；caption 可选，作为文件说明发送。',
     parameters: {
       type: 'object',
       properties: {

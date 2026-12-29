@@ -2,7 +2,7 @@
 
 面向已经在用的部署。安装和 systemd 配置见 [deployment.md](deployment.md)。
 
-以下命令以 Telegram 和 QQ 私聊为主。微信支持绑定用户发送文字和附件，以及 `/stop`、`/status`、`/new`、`/model`、`/thinking`、`/name`；不支持提醒。QQ 群聊仅限绑定申请和文字问答。
+以下命令以 Telegram、QQ 和微信私聊为主。微信支持绑定用户发送文字和附件，以及 `/stop`、`/status`、`/new`、`/model`、`/thinking`、`/name`；不支持提醒。QQ 群聊仅限绑定申请和文字问答。
 
 ## 第一条消息
 
@@ -95,7 +95,7 @@ Pi 终端自带的斜杠命令，聊天里只接了这两个——桥接把它�
 - QQ：`<state>/uploads/qq/`
 - 微信：`<state>/uploads/weixin/`
 
-微信和 QQ 私聊任务还可以把本机文件发给你：让模型“把生成的文件发给我”即可，模型会调用 `send_file` 工具，必要时附上说明。文件必须是当前任务能读取的普通文件；微信单文件不超过 2GB，QQ 单文件不超过 200MB。QQ 群聊和 Telegram 暂不支持这个发送工具。
+Telegram、QQ 和微信私聊任务都可以把本机文件发给你：让模型“把生成的文件发给我”即可，模型会调用 `send_file` 工具，必要时附上说明。文件必须是当前任务能读取的普通文件；Telegram 单文件不超过 50MB，微信不超过 2GB，QQ 不超过 200MB。QQ 群聊不支持这个发送工具。
 
 `<state>` 默认是 `/var/lib/pi-chat-bridge`，由 `PI_BRIDGE_STATE_DIR` 决定。
 

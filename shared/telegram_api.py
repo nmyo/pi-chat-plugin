@@ -7,6 +7,7 @@ message cannot drift from an interactive reply.
 """
 import json
 import http.client
+import secrets
 import select
 import socket
 import sys
@@ -176,6 +177,23 @@ class RateLimited(RuntimeError):
         self.retry_after = min(seconds, 60)
 
 
+def _rate_limit(error):
+    if error.code == 429:
+        try:
+            retry_after = json.load(error).get('parameters', {}).get('retry_after')
+        except (ValueError, OSError, AttributeError):
+            retry_after = None
+        if isinstance(retry_after, int) and not isinstance(retry_after, bool) and retry_after > 0:
+            raise RateLimited(retry_after) from None
+
+
+def _decode(response):
+    result = json.load(response)
+    if not result.get('ok'):
+        raise RuntimeError('Telegram request failed: ' + str(result.get('description', 'unknown')))
+    return result.get('result')
+
+
 def api(method, data):
     request = urllib.request.Request(
         'https://api.telegram.org/bot' + token() + '/' + method,
@@ -184,19 +202,43 @@ def api(method, data):
     )
     try:
         with _post(request, timeout=45) as response:
-            result = json.load(response)
+            return _decode(response)
     except urllib.error.HTTPError as error:
-        if error.code == 429:
-            try:
-                retry_after = json.load(error).get('parameters', {}).get('retry_after')
-            except (ValueError, OSError, AttributeError):
-                retry_after = None
-            if isinstance(retry_after, int) and not isinstance(retry_after, bool) and retry_after > 0:
-                raise RateLimited(retry_after) from None
+        _rate_limit(error)
         raise
-    if not result.get('ok'):
-        raise RuntimeError('Telegram request failed: ' + str(result.get('description', 'unknown')))
-    return result.get('result')
+
+
+def api_upload(method, fields, file_field, filename, data, content_type='application/octet-stream', timeout=120):
+    """POST one file as multipart/form-data; the token still travels in the URL."""
+    # Quote the filename so a file named `a"; x="` cannot add form fields. The
+    # boundary is random per request so file bytes cannot terminate the body.
+    boundary = '----PiChatBridge' + secrets.token_hex(16)
+    safe_name = str(filename).replace('\\', '\\\\').replace('"', '\\"').replace('\r', '').replace('\n', '')
+    safe_type = str(content_type or 'application/octet-stream').replace('\r', '').replace('\n', '')
+    body = bytearray()
+    for key, value in fields.items():
+        if value is None:
+            continue
+        body.extend(('--' + boundary + '\r\n').encode())
+        body.extend(('Content-Disposition: form-data; name="' + str(key) + '"\r\n\r\n').encode())
+        body.extend(str(value).encode())
+        body.extend(b'\r\n')
+    body.extend(('--' + boundary + '\r\n').encode())
+    body.extend(('Content-Disposition: form-data; name="' + str(file_field) + '"; filename="' + safe_name + '"\r\n').encode())
+    body.extend(('Content-Type: ' + safe_type + '\r\n\r\n').encode())
+    body.extend(data)
+    body.extend(('\r\n--' + boundary + '--\r\n').encode())
+    request = urllib.request.Request(
+        'https://api.telegram.org/bot' + token() + '/' + method,
+        data=bytes(body),
+        headers={'Content-Type': 'multipart/form-data; boundary=' + boundary},
+    )
+    try:
+        with _post(request, timeout=timeout) as response:
+            return _decode(response)
+    except urllib.error.HTTPError as error:
+        _rate_limit(error)
+        raise
 
 
 def send_message(text, chat_id=None):

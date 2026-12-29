@@ -4,7 +4,7 @@
 
 Node.js 最低版本为 22.19.0。默认跟随 Pi 的 `pi-node/current/bin/node` 软链接，找不到时从 PATH 查找；可用 PI_NODE 指定绝对路径。切换版本后重启桥接服务即可使用新版本。
 
-本文件是插件功能的唯一真相源。各节说明当前行为、限制和测试依据。没有特别注明时，附件、定时和维护命令限 Telegram 与 QQ 私聊；微信的附件和文件发送见「微信桥接」与第 3 节。操作步骤见[使用指南](usage.md)。
+本文件是插件功能的唯一真相源。各节说明当前行为、限制和测试依据。没有特别注明时，附件、文件发送、定时和维护命令限三个平台的私聊；QQ 群聊仅限绑定申请和文字问答。微信的附件和文件发送另见「微信桥接」与第 3 节。操作步骤见[使用指南](usage.md)。
 
 ## 术语
 
@@ -25,7 +25,7 @@ Node.js 最低版本为 22.19.0。默认跟随 Pi 的 `pi-node/current/bin/node`
 
 微信处理绑定账号的私聊文字和附件（图片、视频、语音、文件，可带附言）。支持 `/stop`、`/status`、`/new`、`/model`、`/thinking` 和 `/name`；未支持的斜杠命令不送模型。大附件先确认再下载，规则与第 3 节相同；单条消息可同时带附言。微信任务可调用 `send_file` 工具把本机文件发回当前聊天（见第 3 节「发送文件」）。不跨平台发送提醒。消息游标在任务执行前保存，进程崩溃时未完成的消息可能丢失。
 
-**测试**：`tests/test_weixin_bridge.js`（授权、本地命令、长任务只回复结果）、`tests/test_weixin_media.js`（附件类型、CDN 白名单与解密、确认/拒绝/多附件、上传加密与 video_item）、`tests/test_send_file_extension.mjs`（微信/QQ 私聊注册发送工具、路径校验与确认）、`tests/test_weixin_rpc.js`（图片透传、发送文件确认、普通交互请求仍取消）。
+**测试**：`tests/test_weixin_bridge.js`（授权、本地命令、长任务只回复结果）、`tests/test_weixin_media.js`（附件类型、CDN 白名单与解密、确认/拒绝/多附件、上传加密与 video_item）、`tests/test_send_file_extension.mjs`（三端私聊注册发送工具、路径校验与确认）、`tests/test_weixin_rpc.js`（图片透传、发送文件确认、普通交互请求仍取消）。
 
 同一服务可运行多台机器人，绑定与移除见第 14 节。测试：`tests/test_weixin_bridge.js`、`tests/test_weixin_accounts.js`、`tests/test_weixin_rpc.js`、`tests/test_weixin_login.js`、`tests/test_wx_scan.mjs`。
 
@@ -100,7 +100,7 @@ Node.js 最低版本为 22.19.0。默认跟随 Pi 的 `pi-node/current/bin/node`
 
 **图文并存**：Telegram 的 `caption`、QQ 和微信的图文同条消息都保留，不作为互斥分支。
 
-**发送文件（微信/QQ 私聊）**：任务可调用 `send_file` 工具发送本机文件（图片、视频、语音、文档等）；参数 `path` 必须是当前任务可读的规范真实普通文件，`caption` 可选，会先作为文字发出。微信桥接加密上传到微信 CDN，视频以 `video_item` 发回当前聊天，其他文件以文件消息发回，单文件上限 2GB；QQ 私聊桥接使用官方分片上传接口，视频（mp4）以 `msg_type=7` 富媒体消息发回，单文件上限 200MB。凭据和保护文件拒绝发送；上传失败或用户拒绝时工具会明确返回未发送，不会伪装成功。工具只在微信和 QQ 私聊注册，QQ 群聊与 Telegram 不使用。测试：`tests/test_send_file_extension.mjs`、`tests/test_weixin_media.js`、`tests/test_weixin_rpc.js`、`tests/test_qq_media.js`、`tests/test_qq_gateway.js`。
+**发送文件（Telegram / QQ / 微信私聊）**：任务可调用 `send_file` 工具发送本机文件（图片、视频、语音、文档等）；参数 `path` 必须是当前任务可读的规范真实普通文件，`caption` 可选。微信桥接加密上传到微信 CDN，视频以 `video_item` 发回当前聊天，其他文件以文件消息发回，单文件上限 2GB；QQ 私聊桥接使用官方分片上传接口，视频（mp4）以 `msg_type=7` 富媒体消息发回，单文件上限 200MB；Telegram 使用 Bot API multipart 上传，视频（mp4 等）走 `sendVideo`、GIF 走 `sendAnimation`、图片走 `sendPhoto`（超过 10MB 降级为 `sendDocument`）、语音/音频按类型发送，其他文件走 `sendDocument`，单文件上限 50MB（Bot API 上传限制），附言随媒体作为 caption 发送（截断到 1024 字符）。微信和 QQ 的 `caption` 先作为文字发出。凭据和保护文件拒绝发送；上传失败或用户拒绝时工具会明确返回未发送，不会伪装成功。工具只在三端私聊注册，QQ 群聊不使用。测试：`tests/test_send_file_extension.mjs`、`tests/test_weixin_media.js`、`tests/test_weixin_rpc.js`、`tests/test_qq_media.js`、`tests/test_qq_gateway.js`、`tests/test_telegram_media.py`、`tests/test_telegram_api.py`、`tests/test_telegram_gateway.py`。
 
 **测试**：`tests/test_media.py`（文案与 MIME 嗅探）、`tests/test_media_wiring.py`（两桥接共用文案与视频抽帧接线）、`tests/test_video.py`（抽帧与回退）、`tests/test_telegram_gateway.py::test_an_oversized_file_is_refused_before_getFile`。
 

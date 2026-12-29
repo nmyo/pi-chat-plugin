@@ -68,6 +68,32 @@ class ApiTests(unittest.TestCase):
         self.assertNotIn('TESTTOKEN', json.dumps(seen['body']))
         self.assertEqual(result, {'message_id': 7})
 
+    def test_upload_sends_multipart_body_with_file(self):
+        seen = {}
+
+        def fake_post(request, timeout=None):
+            seen['url'] = request.full_url
+            seen['content_type'] = request.headers.get('Content-type')
+            seen['body'] = request.data
+            seen['timeout'] = timeout
+            return FakeResponse({'ok': True, 'result': {'message_id': 9}})
+
+        with patch.object(telegram_api, '_post', fake_post):
+            result = telegram_api.api_upload('sendVideo', {'chat_id': '42', 'caption': 'hi'},
+                                             'video', 'clip.mp4', b'VIDEO', 'video/mp4')
+        self.assertTrue(seen['url'].endswith('/botTESTTOKEN/sendVideo'), seen['url'])
+        self.assertNotIn('TESTTOKEN', seen['url'].replace('/botTESTTOKEN/', ''))
+        self.assertTrue(seen['content_type'].startswith('multipart/form-data; boundary=----PiChatBridge'),
+                        seen['content_type'])
+        body = seen['body']
+        self.assertIn(b'name="chat_id"\r\n\r\n42', body)
+        self.assertIn(b'name="caption"\r\n\r\nhi', body)
+        self.assertIn(b'name="video"; filename="clip.mp4"', body)
+        self.assertIn(b'Content-Type: video/mp4', body)
+        self.assertIn(b'VIDEO', body)
+        self.assertEqual(seen['timeout'], 120)
+        self.assertEqual(result, {'message_id': 9})
+
     def test_a_rejected_request_raises_with_the_description(self):
         with patch.object(telegram_api, '_post',
                    lambda request, timeout=None: FakeResponse({'ok': False, 'description': 'chat not found'})):

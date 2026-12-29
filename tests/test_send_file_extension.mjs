@@ -22,6 +22,8 @@ try {
   assert.equal(installFor('qq').size, 1, 'QQ private chat registers send_file');
   assert.ok(installFor('qq').get('send_file').description.includes('QQ'));
   assert.equal(installFor('qq', {PI_QQ_GROUP: '1'}).size, 0, 'QQ groups must not expose file sending');
+  assert.equal(installFor('telegram').size, 1, 'Telegram registers send_file');
+  assert.ok(installFor('telegram').get('send_file').description.includes('Telegram'));
   const tools = installFor('weixin');
   const tool = tools.get('send_file');
   assert.ok(tool, 'WeChat registers send_file');

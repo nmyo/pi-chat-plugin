@@ -24,6 +24,8 @@ import tempfile
 import threading
 import time
 import unittest
+from email import policy
+from email.parser import BytesParser
 from pathlib import Path
 from lib.config import config as bridge_config
 from unittest import mock
@@ -275,7 +277,22 @@ class Gateway:
             # every other download 20MB.
             return FileResponse(getattr(self, 'oversize_download', None) or PNG_BYTES)
         method = url.rsplit('/', 1)[-1]
-        body = json.loads(request.data) if request.data else {}
+        content_type = request.get_header('Content-type') if hasattr(request, 'get_header') else ''
+        if content_type.startswith('multipart/form-data'):
+            message = BytesParser(policy=policy.default).parsebytes(
+                ('Content-Type: ' + content_type + '\r\nMIME-Version: 1.0\r\n\r\n').encode() + request.data)
+            body = {}
+            for part in message.iter_parts():
+                name = part.get_param('name', header='content-disposition')
+                filename = part.get_filename()
+                payload = part.get_payload(decode=True)
+                if filename:
+                    body[name] = {'filename': filename, 'content_type': part.get_content_type(),
+                                  'data': payload}
+                else:
+                    body[name] = payload.decode()
+        else:
+            body = json.loads(request.data) if request.data else {}
         self.calls.append((method, body))
         if method == 'getUpdates':
             if body.get('timeout') == 0:
@@ -833,6 +850,50 @@ class TelegramGatewayTests(unittest.TestCase):
         gateway.wait_text(UNSUPPORTED_TEXT)
         time.sleep(0.2)
         self.assertEqual(FakeProcess.instances, [], 'nothing to hand the model: Pi must not start')
+
+    def test_send_file_confirmation_uploads_video_to_the_current_chat(self):
+        gateway = self.gateway()
+        path = os.path.join(gateway.dir, 'clip.mp4')
+        with open(path, 'wb') as handle:
+            handle.write(b'fake-mp4-bytes')
+        gateway.emit_next({
+            'type': 'extension_ui_request', 'method': 'confirm',
+            'id': 'ui-file', 'title': 'pi-chat-bridge:send-file',
+            'message': json.dumps({'path': path, 'caption': '看视频'}),
+        })
+        gateway.message(1, '把视频发给我')
+        process = gateway.process()
+        deadline = time.time() + 5
+        while time.time() < deadline and not process.responses:
+            time.sleep(0.02)
+        self.assertTrue(process.responses, 'send_file confirmation was never answered')
+        self.assertTrue(process.responses[0].get('confirmed'), 'upload must confirm the tool call')
+        self.assertFalse(process.responses[0].get('cancelled'))
+        self.assertNotIn(REPLIES['request_not_shown'], '\n'.join(gateway.sent))
+        calls = [body for method, body in gateway.calls if method == 'sendVideo']
+        self.assertEqual(len(calls), 1, 'video must use Telegram sendVideo')
+        self.assertEqual(calls[0]['chat_id'], '42')
+        self.assertEqual(calls[0]['caption'], '看视频')
+        self.assertEqual(calls[0]['supports_streaming'], 'true')
+        self.assertEqual(calls[0]['video']['filename'], 'clip.mp4')
+        self.assertEqual(calls[0]['video']['content_type'], 'video/mp4')
+        self.assertEqual(calls[0]['video']['data'], b'fake-mp4-bytes')
+
+    def test_send_file_confirmation_refuses_missing_file(self):
+        gateway = self.gateway()
+        gateway.emit_next({
+            'type': 'extension_ui_request', 'method': 'confirm',
+            'id': 'ui-missing', 'title': 'pi-chat-bridge:send-file',
+            'message': json.dumps({'path': os.path.join(gateway.dir, 'missing.mp4')}),
+        })
+        gateway.message(1, '发一个不存在的文件')
+        process = gateway.process()
+        deadline = time.time() + 5
+        while time.time() < deadline and not process.responses:
+            time.sleep(0.02)
+        self.assertTrue(process.responses, 'failed send_file confirmation was never answered')
+        self.assertFalse(process.responses[0].get('confirmed'))
+        self.assertFalse([m for m in gateway.methods() if m in ('sendVideo', 'sendDocument')])
 
     def test_a_prompt_the_channel_cannot_show_is_cancelled_and_reported(self):
         gateway = self.gateway()

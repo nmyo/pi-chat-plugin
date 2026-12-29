@@ -23,7 +23,7 @@ from lib.config import config, read_settings
 from lib.access import grant, revoke
 from lib.credential_path import validate_credential_path
 from lib import builtin_command, model_command
-from shared import media, telegram_api, update as pi_update, video
+from shared import media, telegram_api, telegram_media, update as pi_update, video
 from shared.child_lifecycle import idle_ms as child_idle_ms
 from shared.turn_timeout import turn_timeout
 from shared.status import status_text as system_status
@@ -122,6 +122,7 @@ logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s')
 # channel does not have; cancelling them produced a "a request was skipped" message
 # on every web-search status update.
 INTERACTIVE_METHODS = {'confirm', 'select', 'input', 'editor'}
+SEND_FILE_TITLE = 'pi-chat-bridge:send-file'
 
 api = telegram_api.api
 
@@ -481,6 +482,8 @@ class Pi:
             if event.get('type') == 'extension_ui_request':
                 if event.get('method') == 'notify':
                     texts.append(event.get('message', ''))
+                elif event.get('method') == 'confirm' and event.get('title') == SEND_FILE_TITLE:
+                    self._handle_send_file(event)
                 elif event.get('method') in INTERACTIVE_METHODS:
                     # A prompt this channel cannot show (no buttons, no free-text box)
                     # is cancelled so the turn does not wait forever, and saying so is
@@ -522,6 +525,39 @@ class Pi:
                 return reply('empty_answer')
         self.discard()
         return reply('backend_down')
+
+    def _handle_send_file(self, event):
+        """Upload a local file for the child's send_file tool and answer its confirm.
+
+        The tool blocks the turn until this response arrives. The bridge keeps the
+        recipient (this chat), so a prompt cannot redirect the file to another chat.
+        """
+        def respond(confirmed):
+            try:
+                self.process.stdin.write(json.dumps({
+                    'type': 'extension_ui_response', 'id': event.get('id'),
+                    'confirmed': bool(confirmed), 'cancelled': False,
+                }) + '\n')
+                self.process.stdin.flush()
+            except (BrokenPipeError, OSError, ValueError):
+                pass
+
+        try:
+            payload = json.loads(event.get('message') or '')
+            if not isinstance(payload, dict) or not isinstance(payload.get('path'), str) or not payload['path']:
+                raise ValueError('请求无效')
+            if self.chat.revoked.is_set() or not authorized(self.chat.chat_id):
+                raise PermissionError('授权已撤销')
+            caption = payload.get('caption') if isinstance(payload.get('caption'), str) else ''
+            worker = CONFIG.get('worker') if isinstance(CONFIG.get('worker'), dict) else {}
+            roots = [config.agent_dir]
+            if worker.get('agent_dir'):
+                roots.append(worker['agent_dir'])
+            telegram_media.send_local_file(payload['path'], caption, self.chat.chat_id, roots)
+            respond(True)
+        except Exception as exc:  # noqa: BLE001 - failure is reported through the tool
+            logging.warning('发送文件失败 (%s)', str(exc)[:160])
+            respond(False)
 
 UPLOAD_DIR = config.uploads_for('telegram')
 # Telegram serves files up to 20MB through getFile; a larger file can be described but
