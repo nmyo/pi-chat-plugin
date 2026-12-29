@@ -68,7 +68,7 @@ function openAccount(entry, {api, abort, number=1, worker}) {
               catch(error) { trace(msg,'send=failed',error); }
             }
           }
-          await api.sendItem(account,msg.from_user_id,msg.context_token,weixinMedia.buildFileItem(uploaded),abort.signal);
+          await api.sendItem(account,msg.from_user_id,msg.context_token,weixinMedia.buildMediaItem(uploaded),abort.signal);
           trace(msg,'send=accepted');
         },
       });

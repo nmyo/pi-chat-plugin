@@ -25,7 +25,7 @@ Node.js 最低版本为 22.19.0。默认跟随 Pi 的 `pi-node/current/bin/node`
 
 微信处理绑定账号的私聊文字和附件（图片、视频、语音、文件，可带附言）。支持 `/stop`、`/status`、`/new`、`/model`、`/thinking` 和 `/name`；未支持的斜杠命令不送模型。大附件先确认再下载，规则与第 3 节相同；单条消息可同时带附言。微信任务可调用 `send_file` 工具把本机文件发回当前聊天（见第 3 节「发送文件」）。不跨平台发送提醒。消息游标在任务执行前保存，进程崩溃时未完成的消息可能丢失。
 
-**测试**：`tests/test_weixin_bridge.js`（授权、本地命令、长任务只回复结果）、`tests/test_weixin_media.js`（附件类型、CDN 白名单与解密、确认/拒绝/多附件、上传加密与 file_item）、`tests/test_send_file_extension.mjs`（仅微信注册发送工具、路径校验与确认）、`tests/test_weixin_rpc.js`（图片透传、发送文件确认、普通交互请求仍取消）。
+**测试**：`tests/test_weixin_bridge.js`（授权、本地命令、长任务只回复结果）、`tests/test_weixin_media.js`（附件类型、CDN 白名单与解密、确认/拒绝/多附件、上传加密与 video_item）、`tests/test_send_file_extension.mjs`（微信/QQ 私聊注册发送工具、路径校验与确认）、`tests/test_weixin_rpc.js`（图片透传、发送文件确认、普通交互请求仍取消）。
 
 同一服务可运行多台机器人，绑定与移除见第 14 节。测试：`tests/test_weixin_bridge.js`、`tests/test_weixin_accounts.js`、`tests/test_weixin_rpc.js`、`tests/test_weixin_login.js`、`tests/test_wx_scan.mjs`。
 
@@ -100,7 +100,7 @@ Node.js 最低版本为 22.19.0。默认跟随 Pi 的 `pi-node/current/bin/node`
 
 **图文并存**：Telegram 的 `caption`、QQ 和微信的图文同条消息都保留，不作为互斥分支。
 
-**发送文件（微信）**：微信任务可调用 `send_file` 工具发送本机文件（图片、视频、语音、文档等）；参数 `path` 必须是当前任务可读的规范真实普通文件，`caption` 可选，会先作为文字发出。桥接加密上传到微信 CDN，再以文件消息发回当前聊天；单文件上限 2GB，凭据和保护文件拒绝发送。上传失败或用户拒绝时工具会明确返回未发送，不会伪装成功。该工具只在微信平台注册。测试：`tests/test_send_file_extension.mjs`、`tests/test_weixin_media.js`、`tests/test_weixin_rpc.js`。
+**发送文件（微信/QQ 私聊）**：任务可调用 `send_file` 工具发送本机文件（图片、视频、语音、文档等）；参数 `path` 必须是当前任务可读的规范真实普通文件，`caption` 可选，会先作为文字发出。微信桥接加密上传到微信 CDN，视频以 `video_item` 发回当前聊天，其他文件以文件消息发回，单文件上限 2GB；QQ 私聊桥接使用官方分片上传接口，视频（mp4）以 `msg_type=7` 富媒体消息发回，单文件上限 200MB。凭据和保护文件拒绝发送；上传失败或用户拒绝时工具会明确返回未发送，不会伪装成功。工具只在微信和 QQ 私聊注册，QQ 群聊与 Telegram 不使用。测试：`tests/test_send_file_extension.mjs`、`tests/test_weixin_media.js`、`tests/test_weixin_rpc.js`、`tests/test_qq_media.js`、`tests/test_qq_gateway.js`。
 
 **测试**：`tests/test_media.py`（文案与 MIME 嗅探）、`tests/test_media_wiring.py`（两桥接共用文案与视频抽帧接线）、`tests/test_video.py`（抽帧与回退）、`tests/test_telegram_gateway.py::test_an_oversized_file_is_refused_before_getFile`。
 

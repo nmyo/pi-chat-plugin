@@ -13,6 +13,7 @@ const {config: paths, readSettings} = require(path.join(ROOT, 'lib', 'config.js'
 const {readCredential} = require(path.join(ROOT, 'lib', 'credentials.js'));
 const {chatToken, validGroupEvent, boundGroup, ChatStates} = require(path.join(ROOT, 'lib', 'chat-state.js'));
 const modelCommand = require(path.join(ROOT, 'lib', 'model-command.js'));
+const qqMedia = require('./qq-media');
 // Everything below assumes the host is configured. When it is not, say which
 // file is wrong and how to fix it, then stop: a stack trace on stderr reads as a
 // crash to a person and gives an agent nothing to act on.
@@ -218,6 +219,9 @@ const BRIDGE_ENV = ['PI_MODEL_ENDPOINTS', 'PI_DEFAULT_PROVIDER', 'PI_DEFAULT_MOD
 // have. Listing them means a new RPC method falls through to the visible refusal
 // instead of being silently answered with a fabricated response.
 const INTERACTIVE_METHODS = new Set(['confirm','select','input','editor']);
+// Shared with extensions/send-file.mjs: the model asks to send a local file, and the
+// bridge intercepts this confirmation to upload and send it instead of showing a UI.
+const SEND_FILE_TITLE = 'pi-chat-bridge:send-file';
 // Replies are sent after the model finishes, which routinely takes longer than the
 // global fetch pool keeps an idle connection (measured: reuse stops at ~4s, and a
 // stuck reply then costs a new DNS lookup and TLS handshake, 0.7-1.6s). A dedicated
@@ -322,6 +326,42 @@ async function reply(msg, text) {
 // Scheduled QQ messages cannot reply to a user message (the passive id expires),
 // so they use the active-send endpoint. It requires the bot to have been granted
 // active-message permission; failure is reported, never silently dropped.
+// The send_file tool runs inside the child and blocks on an RPC confirmation. The
+// bridge intercepts that confirmation, uploads the local file with QQ's chunked
+// media API and sends msg_type=7 to the user who started this turn.
+async function sendQQFile(payload, msg) {
+  if (!msg || !msg.id) throw Error('没有正在处理的 QQ 消息');
+  if (msg.group_openid) throw Error('QQ 群聊暂不支持发送文件');
+  const inspected = qqMedia.inspectOutboundFile(payload.path, paths.agentDir);
+  const remainingBefore = REPLY_MAX_CHUNKS - (replySeq.get(msg.id) || 0);
+  // A media reply and the task's final text each need a passive reply slot.
+  if (remainingBefore < 2) throw Error('QQ 回复次数不足，无法发送文件');
+  const auth = await getToken();
+  const uploaded = await qqMedia.uploadQQFile({
+    filePath: inspected.real, agentDir: paths.agentDir, openid: owner, token: auth,
+  });
+  const to = 'users/' + encodeURIComponent(owner);
+  const caption = typeof payload.caption === 'string' ? payload.caption.trim() : '';
+  if (caption && remainingBefore >= 3) {
+    const seq = nextSeq(msg.id);
+    try { await postReply(auth, to, msg.id, seq, fitOne(caption)); }
+    catch (err) { console.error('[qq] 文件说明发送失败: ' + (err && err.code ? err.code : 'request')); }
+  }
+  const remaining = REPLY_MAX_CHUNKS - (replySeq.get(msg.id) || 0);
+  if (remaining < 1) throw Error('QQ 回复次数不足，无法发送文件');
+  const postMedia = seq => http('https://api.bot.qq.com/v2/' + to + '/messages', {
+    method: 'POST',
+    headers: {Authorization: 'QQBot ' + auth, 'Content-Type': 'application/json'},
+    body: JSON.stringify({msg_type: 7, media: {file_info: uploaded.fileInfo}, msg_id: msg.id, msg_seq: seq}),
+  });
+  try { await postMedia(nextSeq(msg.id)); }
+  catch (err) {
+    console.error('[qq] 媒体回复失败，重试: ' + (err && err.code ? err.code : 'request'));
+    await postMedia(nextSeq(msg.id));
+  }
+  return uploaded;
+}
+
 async function notifyActive(text, to) {
   const auth = await getToken();
   if (to!==owner) throw Error('invalid recipient');
@@ -387,6 +427,23 @@ class Pi {
         // Anything that is neither a notify nor waiting for a human is ignored the
         // same way.
         else if(!INTERACTIVE_METHODS.has(e.method)) {}
+        else if(e.method==='confirm' && e.title===SEND_FILE_TITLE) {
+          const respond = confirmed => {
+            if(this.proc!==proc || this.pending!==p) return;
+            try { proc.stdin.write(JSON.stringify({type:'extension_ui_response',id:e.id,confirmed:!!confirmed,cancelled:false})+'\n'); } catch {}
+          };
+          let payload=null;
+          try { payload=JSON.parse(e.message || ''); } catch {}
+          if(!payload || typeof payload.path!=='string' || !payload.path) {
+            console.error('[qq] 发送文件失败: invalid_request');
+            respond(false);
+          } else {
+            sendQQFile(payload, this.state?.activeMessage || p.msg).then(()=>respond(true), err=>{
+              console.error('[qq] 发送文件失败: ' + (err && (err.qqCode || err.status || err.code) || 'request'));
+              respond(false);
+            });
+          }
+        }
         else {
           // A request that cannot be presented is refused explicitly so the task
           // does not wait forever; the reason is surfaced in the task result.
@@ -481,7 +538,7 @@ class Pi {
     if (!this.proc || this.proc.exitCode!==null) this.start();
     return new Promise(resolve=>{
       const timer=setTimeout(()=>{ this.discard(); this.finish(REPLIES.turn_timeout); }, require(path.join(ROOT,'shared','turn-timeout.json')).timeout_ms);
-      const p=this.pending={resolve,timer,text:[],errors:[]};
+      const p=this.pending={resolve,timer,text:[],errors:[],msg:this.state?.activeMessage};
       const payload={id:'qq',type:'prompt',message:text};
       // Same shape as the Telegram bridge: an image reaches the model only when it
       // is sent as an `images` block, and only if the model declares image input.

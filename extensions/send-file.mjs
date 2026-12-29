@@ -1,17 +1,22 @@
 import { accessSync, constants, realpathSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-// Only the WeChat bridge implements the RPC side of the send-file confirmation.
-// Registering the tool on platforms that cannot send files would let the model
-// promise something the user never receives.
+// Only bridges that implement the RPC side of the send-file confirmation may
+// register the tool. Registering it on platforms that cannot send files would let
+// the model promise something the user never receives.
 export const SEND_FILE_TITLE = 'pi-chat-bridge:send-file';
 
 export default function (pi) {
-  if (process.env.PI_PLATFORM !== 'weixin') return;
+  const platform = process.env.PI_PLATFORM;
+  const qqPrivate = platform === 'qq' && process.env.PI_QQ_GROUP !== '1';
+  if (platform !== 'weixin' && !qqPrivate) return;
   pi.registerTool({
     name: 'send_file',
     label: '发送文件',
-    description: '通过微信把本机文件（图片、视频、语音、文档等）发送给当前聊天用户。path 必须是当前任务可读的规范真实文件（相对路径按任务目录解析）；caption 可选，作为文件说明先发送。',
+    description: (platform === 'qq'
+      ? '通过 QQ 把本机文件（图片、视频、语音、文档等）发送给当前聊天用户。'
+      : '通过微信把本机文件（图片、视频、语音、文档等）发送给当前聊天用户。') +
+      'path 必须是当前任务可读的规范真实文件（相对路径按任务目录解析）；caption 可选，作为文件说明先发送。',
     parameters: {
       type: 'object',
       properties: {

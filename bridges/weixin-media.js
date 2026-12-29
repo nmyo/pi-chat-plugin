@@ -389,6 +389,19 @@ async function hashFile(filePath) {
   });
 }
 
+async function probeVideoDuration(filePath) {
+  try {
+    const {stdout} = await execFileAsync(process.env.PI_FFPROBE || 'ffprobe', [
+      '-v', 'error', '-show_entries', 'format=duration',
+      '-of', 'default=noprint_wrappers=1:nokey=1', filePath,
+    ], {timeout: 5000, maxBuffer: 64 * 1024});
+    const seconds = Number(String(stdout || '').trim().split(/\s+/)[0]);
+    return Number.isFinite(seconds) && seconds > 0 ? seconds : 0;
+  } catch {
+    return 0;
+  }
+}
+
 async function inspectOutboundFile(filePath, agentDir) {
   if (typeof filePath !== 'string' || !path.isAbsolute(filePath)) throw Error('文件路径必须是绝对路径');
   const real = fs.realpathSync(filePath);
@@ -412,6 +425,8 @@ async function uploadWeixinFile({api, account, filePath, agentDir, signal}) {
   const key = crypto.randomBytes(16);
   const filekey = crypto.randomBytes(16).toString('hex');
   const rawfilemd5 = await hashFile(info.real);
+  const mediaType = uploadMediaType(info.filename);
+  const duration = mediaType === 2 ? await probeVideoDuration(info.real) : 0;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-wx-send-'));
   const cipherPath = path.join(dir, 'cipher');
   try {
@@ -419,16 +434,16 @@ async function uploadWeixinFile({api, account, filePath, agentDir, signal}) {
     await pipeline(fs.createReadStream(info.real), cipher, fs.createWriteStream(cipherPath, {flags: 'wx', mode: 0o600}));
     const cipherSize = fs.statSync(cipherPath).size;
     const upload = await api.getUploadUrl(account, {
-      to: account.owner, mediaType: uploadMediaType(info.filename), filekey, rawsize: info.size, rawfilemd5,
+      to: account.owner, mediaType, filekey, rawsize: info.size, rawfilemd5,
       filesize: paddedSize(info.size), aeskeyHex: key.toString('hex'), signal,
     });
     const uploadParam = typeof upload?.upload_param === 'string' ? upload.upload_param : '';
     const uploadFull = typeof upload?.upload_full_url === 'string' ? upload.upload_full_url : '';
     let uploadUrl;
-    if (uploadParam) {
-      uploadUrl = trustedCdnUrl(CDN_BASE + '/upload?encrypted_query_param=' + encodeURIComponent(uploadParam) + '&filekey=' + encodeURIComponent(filekey));
-    } else if (uploadFull) {
+    if (uploadFull) {
       uploadUrl = trustedCdnUrl(uploadFull);
+    } else if (uploadParam) {
+      uploadUrl = trustedCdnUrl(CDN_BASE + '/upload?encrypted_query_param=' + encodeURIComponent(uploadParam) + '&filekey=' + encodeURIComponent(filekey));
     } else {
       throw Error('微信上传接口没有返回地址');
     }
@@ -447,6 +462,9 @@ async function uploadWeixinFile({api, account, filePath, agentDir, signal}) {
       aesKeyForApi: Buffer.from(key.toString('hex'), 'utf8').toString('base64'),
       ciphertextSize: cipherSize,
       plaintextSize: info.size,
+      plaintextMd5: rawfilemd5,
+      mediaType,
+      duration,
       filename: info.filename,
     };
   } finally {
@@ -454,16 +472,26 @@ async function uploadWeixinFile({api, account, filePath, agentDir, signal}) {
   }
 }
 
-function buildFileItem({filename, encryptedQueryParam, aesKeyForApi, plaintextSize}) {
+function buildMediaItem({filename, encryptedQueryParam, aesKeyForApi, ciphertextSize, plaintextSize, plaintextMd5, mediaType, duration}) {
+  const name = safeFilename(filename);
+  const media = {encrypt_query_param: encryptedQueryParam, aes_key: aesKeyForApi, encrypt_type: 1};
+  const isVideo = mediaType === 2 || VIDEO_EXTENSIONS.has(path.extname(name).toLowerCase());
+  if (isVideo) {
+    const video = {media, video_size: ciphertextSize};
+    if (plaintextMd5) video.video_md5 = plaintextMd5;
+    if (Number(duration) > 0) video.play_length = Math.max(1, Math.round(Number(duration)));
+    return {type: 5, video_item: video};
+  }
   return {
     type: 4,
     file_item: {
-      media: {encrypt_query_param: encryptedQueryParam, aes_key: aesKeyForApi, encrypt_type: 1},
-      file_name: safeFilename(filename),
+      media,
+      file_name: name,
       len: String(plaintextSize),
     },
   };
 }
+const buildFileItem = buildMediaItem;
 
 module.exports = {
   CDN_BASE, MEDIA_PROMPTS, MEDIA_TTL_MS, MAX_MEDIA_BYTES,
@@ -473,5 +501,5 @@ module.exports = {
   isDecline, AMBIGUOUS, selectPending, liveMediaCodes, liveMediaCode,
   liveMediaLabels, ambiguousPrompt, rememberMedia, takeMedia,
   receiveWeixinMedia, analyzeWeixinMedia, extractVideoFrames,
-  uploadWeixinFile, uploadMediaType, buildFileItem, inspectOutboundFile,
+  uploadWeixinFile, uploadMediaType, buildFileItem, buildMediaItem, inspectOutboundFile,
 };

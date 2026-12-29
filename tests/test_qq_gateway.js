@@ -9,6 +9,15 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const REPLIES = JSON.parse(fs.readFileSync(__dirname+'/../shared/replies.json','utf8'));
 const realRequire = require;
+const realQQMedia = realRequire(__dirname + '/../bridges/qq-media.js');
+const qqUploadCalls = [];
+const qqMediaStub = {
+  ...realQQMedia,
+  uploadQQFile: async options => {
+    qqUploadCalls.push(options);
+    return {fileInfo: 'FILE_INFO_TEST', ttl: 3600, fileUuid: 'file-uuid', filename: 'clip.mp4', fileType: 2, size: 9};
+  },
+};
 const {makeHttps} = require('./fake_https.js');
 const replies = [];
 const sockets = [];
@@ -154,7 +163,7 @@ function execFile(file, args, options, callback) {
 // console.error, because a later block swaps that out to check log redaction.
 const rejectedLogs = [];
 const capturingConsole = {...console, error: (...args) => { rejectedLogs.push(args.map(String).join(' ')); console.error(...args); }};
-const context = {__dirname: require('node:path').join(__dirname, '..', 'bridges'), require(name) { if(name==='fs') return fakeFs; if(name==='child_process') return {spawn,execFile}; if(name==='https') return https; if(name.startsWith('.')) return realRequire(require('node:path').resolve(context.__dirname, name)); return realRequire(name); }, console:capturingConsole, WebSocket:FakeWebSocket, AbortSignal, URL, Buffer, setTimeout, clearTimeout, setInterval, clearInterval, process};
+const context = {__dirname: require('node:path').join(__dirname, '..', 'bridges'), require(name) { if(name==='fs') return fakeFs; if(name==='child_process') return {spawn,execFile}; if(name==='https') return https; if(name==='./qq-media') return qqMediaStub; if(name.startsWith('.')) return realRequire(require('node:path').resolve(context.__dirname, name)); return realRequire(name); }, console:capturingConsole, WebSocket:FakeWebSocket, AbortSignal, URL, Buffer, setTimeout, clearTimeout, setInterval, clearInterval, process};
 // The bridge resolves its config through lib/config.js, which reads the real
 // environment. Point it at the fake platform record so the test never touches
 // the host's credentials.
@@ -729,6 +738,34 @@ const tick = () => new Promise(r=>setTimeout(r,20));
   delete process.env.PI_CHILD_IDLE_MS;
   await new Promise(r=>setTimeout(r,60));
 
+  // --- send_file is intercepted, uploaded and sent as QQ rich media -------
+  const videoPath = path.join(uploadsRoot, 'outbound.mp4');
+  fs.writeFileSync(videoPath, Buffer.from('fake mp4'));
+  send('file-turn', '发一个视频'); await tick();
+  const fileOffset = newInputFor(child).length;
+  child.stdout.write(JSON.stringify({type: 'extension_ui_request', id: 'ui-file', method: 'confirm',
+    title: 'pi-chat-bridge:send-file', message: JSON.stringify({path: videoPath, caption: '看视频'})}) + '\n');
+  const fileDeadline = Date.now() + 3000;
+  while (Date.now() < fileDeadline && !(newInputFor(child).slice(fileOffset).includes('"confirmed":true') &&
+    replies.some(r => r.msg_id === 'file-turn' && r.msg_type === 7))) {
+    await new Promise(r => setTimeout(r, 20));
+  }
+  const fileInput = newInputFor(child).slice(fileOffset);
+  assert.match(fileInput, /"confirmed":true/, 'send_file confirmation is answered');
+  assert.ok(!fileInput.includes(REPLIES.request_not_shown), 'send_file is not reported as an unshown UI request');
+  assert.equal(qqUploadCalls.length, 1, 'local file goes through QQ chunked upload');
+  assert.equal(qqUploadCalls[0].openid, 'owner');
+  assert.equal(qqUploadCalls[0].filePath, videoPath);
+  const fileReplies = replies.filter(r => r.msg_id === 'file-turn');
+  assert.ok(fileReplies.some(r => r.msg_type === 0 && r.content === '看视频'), 'caption is sent before media');
+  const mediaReply = fileReplies.find(r => r.msg_type === 7);
+  assert.ok(mediaReply, 'a msg_type=7 media message is sent: ' + JSON.stringify(fileReplies));
+  assert.deepEqual(mediaReply.media, {file_info: 'FILE_INFO_TEST'});
+  assert.equal(mediaReply.destination, '/v2/users/owner/messages');
+  assert.equal(mediaReply.msg_seq, 2, 'caption and media each spend one passive reply slot');
+  child.stdout.write(JSON.stringify({type: 'agent_settled'}) + '\n');
+  await new Promise(r => setTimeout(r, 100));
+
   child.kill(); console.log('QQ gateway busy regression passed');
 
   // A legacy list is not permission. Group identities are scoped to their group.
@@ -796,7 +833,7 @@ const tick = () => new Promise(r=>setTimeout(r,20));
     assert.match(team.written,/群问题/); assert.doesNotMatch(priv.written,/群问题/);
     team.stdout.write(JSON.stringify({type:'extension_ui_request',id:'x',method:'confirm',title:'confirm',message:'PRIVATE'})+'\n');
     await tick(); assert.match(team.written,/"confirmed":false/);
-    assert.ok(!replies.some(r=>r.content.includes('PRIVATE')));
+    assert.ok(!replies.some(r=>String(r.content||'').includes('PRIVATE')));
     settle(team); await tick();
     group('member','普通成员','other'); await tick();
     const member=siblings.at(-1);

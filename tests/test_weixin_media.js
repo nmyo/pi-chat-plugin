@@ -184,8 +184,11 @@ test('an encrypted CDN download is decrypted into the shared uploads directory',
   assert.match(rejected.reason, /拿不到这个文件/);
 });
 
-test('an outbound file is encrypted, uploaded and wrapped as a file_item', async t => {
+test('an outbound video is encrypted, uploaded and wrapped as a video_item', async t => {
   const dir = temp();
+  const oldFfprobe = process.env.PI_FFPROBE;
+  process.env.PI_FFPROBE = '/bin/false';
+  t.after(() => { if (oldFfprobe === undefined) delete process.env.PI_FFPROBE; else process.env.PI_FFPROBE = oldFfprobe; });
   t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
   const filePath = path.join(dir, '示例 视频.mp4');
   const plain = Buffer.concat([Buffer.from('outbound video bytes'), crypto.randomBytes(37)]);
@@ -205,7 +208,7 @@ test('an outbound file is encrypted, uploaded and wrapped as a file_item', async
   assert.match(uploadUrl, /encrypted_query_param=UPLOAD-PARAM/);
   assert.match(uploadUrl, /filekey=/);
   assert.equal(options.to, owner);
-  assert.equal(options.mediaType, 2, 'videos use the VIDEO upload pipeline even as file_item');
+  assert.equal(options.mediaType, 2, 'videos use the VIDEO upload pipeline');
   assert.equal(options.rawsize, plain.length);
   assert.equal(options.filesize, Math.floor(plain.length / 16) * 16 + 16);
   assert.equal(options.rawfilemd5, crypto.createHash('md5').update(plain).digest('hex'));
@@ -214,15 +217,51 @@ test('an outbound file is encrypted, uploaded and wrapped as a file_item', async
   assert.equal(result.aesKeyForApi, Buffer.from(options.aeskeyHex, 'utf8').toString('base64'));
   const decipher = crypto.createDecipheriv('aes-128-ecb', Buffer.from(options.aeskeyHex, 'hex'), null);
   assert.deepEqual(Buffer.concat([decipher.update(uploadedCipher), decipher.final()]), plain);
-  const item = media.buildFileItem(result);
+  assert.equal(result.plaintextMd5, crypto.createHash('md5').update(plain).digest('hex'));
+  assert.equal(result.mediaType, 2);
+  const item = media.buildMediaItem(result);
   assert.deepEqual(item, {
+    type: 5,
+    video_item: {
+      media: {encrypt_query_param: 'DOWNLOAD-PARAM', aes_key: result.aesKeyForApi, encrypt_type: 1},
+      video_size: result.ciphertextSize,
+      video_md5: result.plaintextMd5,
+    },
+  });
+  const withDuration = media.buildMediaItem({...result, duration: 12.4});
+  assert.equal(withDuration.video_item.play_length, 12);
+  const fileResult = {...result, filename: '报告.pdf', mediaType: 3};
+  assert.deepEqual(media.buildFileItem(fileResult), {
     type: 4,
     file_item: {
       media: {encrypt_query_param: 'DOWNLOAD-PARAM', aes_key: result.aesKeyForApi, encrypt_type: 1},
-      file_name: '示例 视频.mp4',
+      file_name: '报告.pdf',
       len: String(plain.length),
     },
   });
+});
+
+test('outbound upload prefers upload_full_url returned by WeChat', async t => {
+  const dir = temp();
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const filePath = path.join(dir, 'clip.mp4');
+  fs.writeFileSync(filePath, 'video bytes');
+  const oldFfprobe = process.env.PI_FFPROBE;
+  process.env.PI_FFPROBE = '/bin/false';
+  t.after(() => { if (oldFfprobe === undefined) delete process.env.PI_FFPROBE; else process.env.PI_FFPROBE = oldFfprobe; });
+  let uploadUrl;
+  const api = {getUploadUrl: async () => ({
+    upload_param: 'SHOULD-NOT-BE-USED',
+    upload_full_url: 'https://novac2c.cdn.weixin.qq.com/c2c/upload?encrypted_query_param=FULL&filekey=K',
+  })};
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    uploadUrl = String(url);
+    for await (const _chunk of init.body) {}
+    return new Response(null, {status: 200, headers: {'x-encrypted-param': 'FULL-PARAM'}});
+  });
+  const result = await media.uploadWeixinFile({api, account: {owner}, filePath, agentDir: dir});
+  assert.equal(uploadUrl, 'https://novac2c.cdn.weixin.qq.com/c2c/upload?encrypted_query_param=FULL&filekey=K');
+  assert.equal(result.encryptedQueryParam, 'FULL-PARAM');
 });
 
 test('outbound upload refuses untrusted upload URLs and protected credential files', async t => {

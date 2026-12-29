@@ -6,17 +6,22 @@ import {join} from 'node:path';
 const {default: install, SEND_FILE_TITLE} = await import('../extensions/send-file.mjs');
 const dir = await mkdtemp(join(tmpdir(), 'wx-send-file-'));
 try {
-  const installFor = platform => {
-    const previous = process.env.PI_PLATFORM;
+  const installFor = (platform, extra = {}) => {
+    const previous = {PI_PLATFORM: process.env.PI_PLATFORM, PI_QQ_GROUP: process.env.PI_QQ_GROUP};
     if (platform === undefined) delete process.env.PI_PLATFORM; else process.env.PI_PLATFORM = platform;
+    if (extra.PI_QQ_GROUP === undefined) delete process.env.PI_QQ_GROUP; else process.env.PI_QQ_GROUP = extra.PI_QQ_GROUP;
     const tools = new Map();
     install({registerTool: tool => tools.set(tool.name, tool)});
-    if (previous === undefined) delete process.env.PI_PLATFORM; else process.env.PI_PLATFORM = previous;
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
     return tools;
   };
 
   assert.equal(installFor(undefined).size, 0, 'no platform, no file tool');
-  assert.equal(installFor('qq').size, 0, 'QQ does not implement the bridge confirmation');
+  assert.equal(installFor('qq').size, 1, 'QQ private chat registers send_file');
+  assert.ok(installFor('qq').get('send_file').description.includes('QQ'));
+  assert.equal(installFor('qq', {PI_QQ_GROUP: '1'}).size, 0, 'QQ groups must not expose file sending');
   const tools = installFor('weixin');
   const tool = tools.get('send_file');
   assert.ok(tool, 'WeChat registers send_file');
